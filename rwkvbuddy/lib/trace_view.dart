@@ -5,6 +5,48 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'agent_controller.dart';
 
+class InputCoverage extends StatelessWidget {
+  const InputCoverage({super.key, required this.coverage});
+  final Json coverage;
+
+  @override
+  Widget build(BuildContext context) {
+    final excluded = coverage['excluded'] as List? ?? [];
+    final unread = coverage['unread'] as List? ?? [];
+    final incomplete = coverage['incomplete'] as List? ?? [];
+    final duplicates = coverage['duplicates'] as List? ?? [];
+    return Card(
+      color: coverage['partial'] == true
+          ? const Color(0xFFFFF8E9)
+          : const Color(0xFFF1F7F3),
+      child: ExpansionTile(
+        title: Text(
+          '分析范围 · 共 ${coverage['total']} 个文件',
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+        ),
+        subtitle: Text(
+          '已解析 ${coverage['parsed']} · 已提供正文 ${coverage['provided']} · '
+          '未读取 ${unread.length} · 部分正文 ${incomplete.length} · 未分析 ${excluded.length}'
+          '${coverage['partial'] == true ? '\n本轮仅覆盖部分资料，不能据此判断全部文件无风险。' : ''}',
+          style: const TextStyle(fontSize: 12),
+        ),
+        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        expandedCrossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final item in excluded)
+            SelectableText('未分析：${item['path']} · ${item['reason']}'),
+          for (final path in unread) SelectableText('未读取：$path'),
+          for (final path in incomplete) SelectableText('仅部分正文：$path'),
+          for (final group in duplicates)
+            SelectableText(
+              '相同内容资料：${(group as List).join('、')}。避免重复加总；这不代表重复入账。',
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Actual reads, model requests and tools in execution order.
 class TraceView extends StatefulWidget {
   const TraceView({
@@ -13,11 +55,17 @@ class TraceView extends StatefulWidget {
     required this.onExport,
     this.turn,
     this.showAnswerDraft = true,
+    this.traceIds,
+    this.sharedOnly = false,
+    this.showHeading = true,
   });
   final AgentController agent;
   final VoidCallback onExport;
   final Json? turn;
   final bool showAnswerDraft;
+  final Set<String>? traceIds;
+  final bool sharedOnly;
+  final bool showHeading;
 
   @override
   State<TraceView> createState() => _TraceViewState();
@@ -28,6 +76,10 @@ class _TraceViewState extends State<TraceView> {
   Json? get turn => widget.turn;
   final expandedLists = <String>{};
   Timer? _clock;
+
+  bool _includes(Json trace) =>
+      (!widget.sharedOnly || trace['roleId'] == null) &&
+      (widget.traceIds == null || widget.traceIds!.contains(trace['id']));
 
   @override
   void initState() {
@@ -47,7 +99,10 @@ class _TraceViewState extends State<TraceView> {
     final running =
         (turn ?? agent.run)?['status'] == 'running' &&
         records.any(
-          (trace) => trace['kind'] == 'model' && trace['status'] == 'running',
+          (trace) =>
+              _includes(Map<String, dynamic>.from(trace as Map)) &&
+              trace['kind'] == 'model' &&
+              trace['status'] == 'running',
         );
     if (running) {
       _clock ??= Timer.periodic(const Duration(seconds: 1), (_) {
@@ -92,7 +147,7 @@ class _TraceViewState extends State<TraceView> {
       trace['input']?['reuse'] == true
           ? '读取上一轮资料和成果'
           : parsed(trace['output'])['project'] == true
-          ? '建立项目目录索引'
+          ? '准备目录资料'
           : trace['input']?['sourceMode'] == 'text'
           ? '整理提问上下文'
           : '读取资料',
@@ -114,7 +169,10 @@ class _TraceViewState extends State<TraceView> {
     final current = turn == null || turn!['id'] == agent.runId;
     final traces =
         (current ? agent.traces : (turn!['traces'] as List? ?? []).cast<Json>())
-            .where((trace) => trace['name'] != 'snapshot.inspect')
+            .where(
+              (trace) =>
+                  trace['name'] != 'snapshot.inspect' && _includes(trace),
+            )
             .map(
               (trace) =>
                   trace['status'] == 'running' &&
@@ -123,9 +181,10 @@ class _TraceViewState extends State<TraceView> {
                   : trace,
             )
             .toList();
-    final events = current
+    final allEvents = current
         ? agent.events
         : (turn!['events'] as List? ?? []).cast<Json>();
+    final events = widget.traceIds != null ? <Json>[] : allEvents;
     // Pair a read with its actual completion, preserving duplicate filenames.
     final reads = <Json>[];
     for (final event in events) {
@@ -179,23 +238,24 @@ class _TraceViewState extends State<TraceView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            const Expanded(
-              child: Text(
-                '处理过程',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        if (widget.showHeading)
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  '处理过程',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
               ),
-            ),
-            if (current && agent.runId.isNotEmpty)
-              IconButton(
-                tooltip: '导出处理记录',
-                visualDensity: VisualDensity.compact,
-                onPressed: widget.onExport,
-                icon: const Icon(Icons.download_outlined, size: 16),
-              ),
-          ],
-        ),
+              if (current && agent.runId.isNotEmpty)
+                IconButton(
+                  tooltip: '导出处理记录',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: widget.onExport,
+                  icon: const Icon(Icons.download_outlined, size: 16),
+                ),
+            ],
+          ),
         if (traces.isEmpty && reads.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 10),
@@ -358,6 +418,17 @@ class _TraceViewState extends State<TraceView> {
     final name = trace['name'];
     final rows = <Widget>[];
     if (trace['kind'] == 'model') {
+      final generation = parsed(trace['generation']);
+      final tokens = generation['completionTokens'] as num? ?? 0;
+      if (tokens > 0) {
+        final prefix = generation['source'] == 'estimated' ? '≈ ' : '';
+        final speed = generation['tokensPerSecond'];
+        rows.add(
+          _note(
+            '$prefix${tokens.toInt()} tokens${speed is num ? ' · $prefix${speed.toStringAsFixed(1)} tokens/s' : ''}',
+          ),
+        );
+      }
       final project = input['project'] is Map;
       if (input['jsonRecovery'] == true) {
         rows.add(_note('返回格式不符合要求，已启用 JSON 输出模式重新请求'));
@@ -415,6 +486,7 @@ class _TraceViewState extends State<TraceView> {
         final stage = switch (trace['phase']) {
           'queued' => '等待模型请求资源',
           'requesting' => '请求已发出，等待服务端响应',
+          'streaming' when tokens > 0 => '已收到生成 token，等待可展示正文',
           _ => '正在等待模型响应',
         };
         rows.add(
@@ -544,7 +616,11 @@ class _TraceViewState extends State<TraceView> {
         rows.add(_note('目录：${input['workspace']}'));
       }
       if (output['project'] == true) {
-        rows.add(_note('已索引 ${output['entryCount']} 个目录项 · 正文按需读取'));
+        rows.add(
+          _note(
+            '已索引 ${output['entryCount']} 个目录项 · 已解析 ${output['fileCount']} 个文件；模型收到的正文范围见分析范围。',
+          ),
+        );
       } else if (output['fileCount'] != null) {
         rows.add(_note('已将 ${output['fileCount']} 个文件读入本地快照；模型分析范围见下方记录。'));
       }

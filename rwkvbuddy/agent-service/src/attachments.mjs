@@ -39,6 +39,16 @@ function decodeText(bytes) {
   try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
   catch { throw new Error('文本编码不支持，请另存为 UTF-8 后重试'); }
 }
+// Shared by selected attachments and secure, indexed directory reads.
+export async function parseDocument(bytes, extension, signal) {
+  const parsed = ['.pdf', '.docx', '.xlsx'].includes(extension)
+    ? await extract(bytes, extension, signal) : { content: decodeText(bytes), warnings: [] };
+  checkAbort(signal);
+  const content = parsed.content.replace(/^\uFEFF/, '').replaceAll('\r\n', '\n');
+  if (!content.trim()) throw new Error('文件没有可分析的文字（扫描件需先 OCR）');
+  if (Buffer.byteLength(content) > 1024 * 1024) throw new Error('单文件提取文本超过 1 MB，请拆分后重试');
+  return { ...parsed, content };
+}
 export async function readAttachments(paths, directory, signal, send = () => {}) {
   if (!Array.isArray(paths) || !paths.length || paths.length > 20) throw new Error('请选择 1–20 个文件');
   const files = {};
@@ -68,8 +78,7 @@ export async function readAttachments(paths, directory, signal, send = () => {})
       if (totalBytes + stat.size > 20 * 1024 * 1024) throw new Error('本次文件总大小超过 20 MB');
       const bytes = await readFile(source);
       totalBytes += bytes.length;
-      const parsed = ['.pdf', '.docx', '.xlsx'].includes(extension) ? await extract(bytes, extension, signal)
-        : { content: decodeText(bytes), warnings: [] };
+      const parsed = await parseDocument(bytes, extension, signal);
       checkAbort(signal);
       const content = parsed.content.replace(/^\uFEFF/, '').replaceAll('\r\n', '\n');
       const size = Buffer.byteLength(content, 'utf8');

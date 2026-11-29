@@ -1278,6 +1278,30 @@ class _WorkspacePageState extends State<WorkspacePage>
     ),
   );
 
+  String _generationLabel() {
+    final metrics = agent.generationSpeed;
+    if (agent.run?['team'] is Map) {
+      final tokens = (metrics?['completionTokens'] as num? ?? 0).toInt();
+      final count = tokens > 0
+          ? '${metrics?['source'] == 'estimated' ? '≈ ' : ''}$tokens tokens'
+          : '等待首个 token';
+      final rate = metrics?['tokensPerSecond'];
+      final phase = rate is num
+          ? '${metrics?['speedEstimated'] == true ? '≈ ' : ''}${rate.toStringAsFixed(1)} tokens/s'
+          : tokens > 0
+          ? (metrics?['queuedRequests'] ?? 0) ==
+                        (metrics?['activeRequests'] ?? 0) &&
+                    (metrics?['activeRequests'] as num? ?? 0) > 0
+                ? '排队中'
+                : '等待生成'
+          : '';
+      return phase.isEmpty ? count : '$count · $phase';
+    }
+    return metrics?['tokensPerSecond'] is num
+        ? '${metrics?['source'] == 'estimated' ? '≈ ' : ''}${(metrics!['tokensPerSecond'] as num).toStringAsFixed(1)} tokens/s'
+        : '-- tokens/s';
+  }
+
   Widget _runContent() => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
@@ -1294,13 +1318,13 @@ class _WorkspacePageState extends State<WorkspacePage>
               (agent.run!['mode'] == 'rwkv' ||
                   agent.traces.any((trace) => trace['kind'] == 'model'))) ...[
             Tooltip(
-              message: agent.generationSpeed?['source'] == 'estimated'
+              message: agent.run?['team'] is Map
+                  ? '本轮各角色累计生成 token（含分工和重试），速度合计仅包含正在生成的请求。≈ 表示估算，收到实际用量后更新；排队和等待首个 token 时不虚构计数。'
+                  : agent.generationSpeed?['source'] == 'estimated'
                   ? '接口暂未返回 token 数，此值为估算；收到实际用量后更新。'
                   : '最近一次模型请求的平均生成速度，不含排队和等待首个 token 的时间。',
               child: Text(
-                agent.generationSpeed?['tokensPerSecond'] is num
-                    ? '${agent.generationSpeed?['source'] == 'estimated' ? '≈ ' : ''}${(agent.generationSpeed!['tokensPerSecond'] as num).toStringAsFixed(1)} tokens/s'
-                    : '-- tokens/s',
+                _generationLabel(),
                 key: const Key('generation-speed'),
                 style: const TextStyle(fontSize: 11, color: muted),
               ),
@@ -1374,6 +1398,10 @@ class _WorkspacePageState extends State<WorkspacePage>
             ),
           ),
         ),
+        if (turn['coverage'] is Map)
+          InputCoverage(
+            coverage: Map<String, dynamic>.from(turn['coverage'] as Map),
+          ),
         if (turn['team'] is Map)
           TeamConversation(
             agent: agent,
@@ -1386,7 +1414,9 @@ class _WorkspacePageState extends State<WorkspacePage>
               turn: turn,
               onExport: exportTrace,
               showAnswerDraft: false,
+              sharedOnly: true,
             ),
+            onExportTrace: exportTrace,
             onExport: turn['id'] == agent.runId && agent.report.isNotEmpty
                 ? exportReport
                 : null,

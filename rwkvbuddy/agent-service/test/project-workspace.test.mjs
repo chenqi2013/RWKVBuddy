@@ -124,7 +124,8 @@ test('nested tool requests execute real reads and preserve raw responses alongsi
   } };
   const run = new AgentRun({ question: '分析工程功能', workspace: project, mode: 'rwkv' }, join(root, 'runs'), () => {}, { provider });
   const state = await run.execute();
-  assert.equal(state.status, 'completed', state.error);
+  assert.equal(state.status, 'partial', state.error);
+  assert.deepEqual(state.coverage.unread, ['src/main.dart']);
   const read = state.traces.find((trace) => trace.kind === 'tool');
   assert.equal(read.name, 'read_file');
   assert.equal(read.status, 'completed');

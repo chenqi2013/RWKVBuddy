@@ -19,7 +19,7 @@ export class GenerationMetrics {
       if (Array.isArray(logs) && logs.length) exact += logs.length;
       else if (Array.isArray(ids) && ids.length) exact += ids.length;
       const piece = choice.delta?.content || choice.message?.content || choice.text || '';
-      const reasoning = choice.delta?.reasoning_content || '';
+      const reasoning = choice.delta?.reasoning_content || choice.delta?.reasoning || '';
       // A fallback only: tokenizers differ by model and language.
       estimated += Buffer.byteLength(piece + reasoning, 'utf8') / 3;
     }

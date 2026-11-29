@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'agent_controller.dart';
 import 'team_builder.dart';
+import 'trace_view.dart';
 
 const _memberColors = [
   Color(0xFF7667A0),
@@ -75,12 +76,14 @@ class TeamConversation extends StatelessWidget {
     required this.trace,
     this.files,
     this.onExport,
+    this.onExportTrace,
   });
   final AgentController agent;
   final Json turn;
   final Widget trace;
   final Widget? files;
   final VoidCallback? onExport;
+  final VoidCallback? onExportTrace;
 
   @override
   Widget build(BuildContext context) {
@@ -89,6 +92,20 @@ class TeamConversation extends StatelessWidget {
         ? agent.traces
         : (turn['traces'] as List? ?? []).cast<Json>();
     final team = turn['team'] as Map;
+    final planning = records.where(_isPlanning).toList();
+    final visibleMessages = [
+      if (planning.isNotEmpty)
+        <String, dynamic>{
+          'id': 'planning-${turn['id']}',
+          'roleId': 'host',
+          'name': '主持人',
+          'kind': 'planning',
+          'status': planning.last['status'],
+          'content':
+              turn['assignmentSummary'] ?? planning.last['progress'] ?? '',
+        },
+      ...messages,
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -152,8 +169,8 @@ class TeamConversation extends StatelessWidget {
               ],
             ),
           ),
-        for (var index = 0; index < messages.length; index++)
-          _message(context, messages[index], records, index),
+        for (var index = 0; index < visibleMessages.length; index++)
+          _message(context, visibleMessages[index], records, index),
         if (turn['status'] != 'running' &&
             (turn['error'] as String? ?? '').isNotEmpty)
           Padding(
@@ -165,7 +182,7 @@ class TeamConversation extends StatelessWidget {
           ),
         ExpansionTile(
           tilePadding: EdgeInsets.zero,
-          title: const Text('查看执行过程', style: TextStyle(fontSize: 12)),
+          title: const Text('公共资料准备', style: TextStyle(fontSize: 12)),
           children: [trace],
         ),
         if (onExport != null)
@@ -180,6 +197,11 @@ class TeamConversation extends StatelessWidget {
       ],
     );
   }
+
+  bool _isPlanning(Json record) =>
+      record['roleId'] == 'host' &&
+      record['kind'] == 'model' &&
+      record['input']?['members'] is List;
 
   String _memberStatus(String id, List<Json> messages) {
     final matches = messages.where((message) => message['roleId'] == id);
@@ -209,10 +231,18 @@ class TeamConversation extends StatelessWidget {
   ) {
     final running =
         message['status'] == 'running' && turn['status'] == 'running';
-    final models = records.where(
-      (record) =>
-          record['roleId'] == message['roleId'] && record['kind'] == 'model',
-    );
+    final ownRecords = records
+        .where(
+          (record) =>
+              record['roleId'] == message['roleId'] &&
+              (message['kind'] == 'planning'
+                  ? _isPlanning(record)
+                  : !_isPlanning(record)) &&
+              (record['messageId'] == null ||
+                  record['messageId'] == message['id']),
+        )
+        .toList();
+    final models = ownRecords.where((record) => record['kind'] == 'model');
     final latest = models.isEmpty ? <String, dynamic>{} : models.last;
     final content = message['content'] as String? ?? '';
     final draft = running ? latest['answerPreview'] as String? ?? '' : '';
@@ -225,6 +255,7 @@ class TeamConversation extends StatelessWidget {
         : _memberColors[(memberIndex < 0 ? index : memberIndex) %
               _memberColors.length];
     return Padding(
+      key: ValueKey('role-message-${message['id']}'),
       padding: const EdgeInsets.only(top: 20, bottom: 4),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -254,7 +285,11 @@ class TeamConversation extends StatelessWidget {
                     const SizedBox(width: 8),
                     Text(
                       running
-                          ? '正在发言'
+                          ? message['kind'] == 'planning'
+                                ? '正在分工'
+                                : latest['phase'] == 'queued'
+                                ? '等待模型资源'
+                                : '正在处理'
                           : message['status'] == 'running'
                           ? '已中断'
                           : statusLabel(message['status'] as String?),
@@ -262,6 +297,31 @@ class TeamConversation extends StatelessWidget {
                     ),
                   ],
                 ),
+                if (ownRecords.isNotEmpty)
+                  ExpansionTile(
+                    key: ValueKey(
+                      'role-process-${turn['id']}-${message['id']}',
+                    ),
+                    tilePadding: EdgeInsets.zero,
+                    initiallyExpanded: running,
+                    title: Text(
+                      '执行过程 · ${ownRecords.length} 步',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    children: [
+                      TraceView(
+                        key: ValueKey('role-traces-${message['id']}'),
+                        agent: agent,
+                        turn: turn,
+                        traceIds: ownRecords
+                            .map((record) => record['id'] as String)
+                            .toSet(),
+                        showHeading: false,
+                        showAnswerDraft: false,
+                        onExport: onExportTrace ?? () {},
+                      ),
+                    ],
+                  ),
                 Container(
                   width: double.infinity,
                   margin: const EdgeInsets.only(top: 7),

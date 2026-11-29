@@ -3,6 +3,11 @@ import { resolve, join, relative, extname, dirname, basename, isAbsolute } from 
 import { skip, extensions, manifestNames, sourcePriority, ignoredPaths, hash } from './workspace.mjs';
 import { calculate } from './analysis-tools.mjs';
 import { checkAbort } from './runtime.mjs';
+import { parseDocument } from './attachments.mjs';
+
+const documents = new Set(['.pdf', '.docx', '.xlsx']);
+const prose = new Set(['.txt', '.md', '.csv', '.tsv', '.pdf', '.docx', '.xlsx']);
+const pendingReads = new WeakMap();
 
 export function promptWorkspace(question) {
   const text = question.trim();
@@ -53,12 +58,19 @@ export async function indexProject(path, signal, send = () => {}) {
         else warnings.push(`已达到目录深度上限：${name}`);
       } else if (entry.isFile()) {
         const stat = await lstat(join(root, name));
-        index[name] = { type: 'file', bytes: stat.size, readable: extensions.has(extname(name).toLowerCase()) || manifestNames.test(entry.name) };
+        const extension = extname(name).toLowerCase();
+        const supported = extensions.has(extension) || documents.has(extension) || manifestNames.test(entry.name);
+        const reason = !supported ? /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(name) ? '图片尚未进行 OCR，未分析图中文字'
+          : extension === '.xls' ? '旧版 XLS 暂不支持，请另存为 XLSX' : '暂不支持此文件格式'
+          : stat.size > (documents.has(extension) ? 10 : 1) * 1024 * 1024 ? '文件超过读取大小上限' : '';
+        index[name] = { type: 'file', bytes: stat.size, readable: !reason, ...(reason ? { reason } : {}) };
       }
     }
   }
   send('input.indexed', { root, entryCount: Object.keys(index).length, warnings, summary: '目录索引完成；文件正文将按需读取' });
-  return { project: true, root, index, files: {}, warnings, inputHashes: {}, snapshotHash: hash(JSON.stringify(index)) };
+  const sourceFiles = Object.keys(index).filter(p => index[p].readable && !prose.has(extname(p).toLowerCase()));
+  const workspaceKind = sourceFiles.length ? 'source' : 'documents';
+  return { project: true, workspaceKind, root, index, files: {}, warnings, inputHashes: {}, snapshotHash: hash(JSON.stringify(index)) };
 }
 const bounded = (n, fallback, max) => Math.max(1, Math.min(max, Math.floor(Number(n) || fallback)));
 function localPath(value = '.') {
@@ -72,6 +84,14 @@ function page(items, args, max = 100) {
   return { entries, total: items.length, offset, hasMore: offset + limit < items.length, nextOffset: offset + limit < items.length ? offset + limit : null };
 }
 async function content(snapshot, path, signal) {
+  let pending = pendingReads.get(snapshot);
+  if (!pending) { pending = new Map(); pendingReads.set(snapshot, pending); }
+  if (pending.has(path)) return pending.get(path);
+  const operation = loadContent(snapshot, path, signal);
+  pending.set(path, operation);
+  try { return await operation; } finally { pending.delete(path); }
+}
+async function loadContent(snapshot, path, signal) {
   checkAbort(signal);
   if (snapshot.files[path]) return snapshot.files[path];
   if (!snapshot.index[path]?.readable) throw new Error(`文件未索引或不支持文本读取：${path}。请用 find_files 确认路径。`);
@@ -82,7 +102,8 @@ async function content(snapshot, path, signal) {
   const handle = await open(actual, 'r');
   let buffer;
   try {
-    const bytes = Buffer.alloc(1024 * 1024 + 1);
+    const limit = (documents.has(extname(path).toLowerCase()) ? 10 : 1) * 1024 * 1024;
+    const bytes = Buffer.alloc(limit + 1);
     let length = 0;
     while (length < bytes.length) {
       checkAbort(signal);
@@ -90,31 +111,104 @@ async function content(snapshot, path, signal) {
       if (!count.bytesRead) break;
       length += count.bytesRead;
     }
-    if (length > 1024 * 1024) throw new Error('文件超过 1 MB，请选择更小的文本文件');
+    if (length > limit) throw new Error('文件超过读取大小上限，请拆分后重试');
     buffer = bytes.subarray(0, length);
   } finally { await handle.close(); }
   checkAbort(signal);
-  if (buffer.includes(0)) throw new Error('文件为二进制格式，无法按文本读取');
+  const parsed = await parseDocument(buffer, extname(path).toLowerCase(), signal);
+  const text = parsed.content;
   const total = Object.values(snapshot.files).reduce((sum, f) => sum + Buffer.byteLength(f.content), 0);
-  if (total + buffer.length > 16 * 1024 * 1024) throw new Error('本轮读取达到 16 MB 上限，请缩小搜索范围');
-  const text = buffer.toString('utf8').replace(/^\uFEFF/, '');
-  snapshot.files[path] = { content: text, hash: hash(text), lines: text.split(/\r?\n/).length };
-  snapshot.inputHashes[path] = hash(text);
+  if (total + Buffer.byteLength(text) > 16 * 1024 * 1024) throw new Error('本轮读取达到 16 MB 上限，请缩小搜索范围');
+  snapshot.warnings.push(...parsed.warnings.map(w => `${path}：${w}`));
+  snapshot.files[path] = { content: text, hash: hash(buffer), textHash: hash(text), lines: text.split(/\r?\n/).length,
+    extracted: documents.has(extname(path).toLowerCase()) };
+  snapshot.inputHashes[path] = hash(buffer);
   snapshot.snapshotHash = hash(JSON.stringify(snapshot.inputHashes));
   return snapshot.files[path];
 }
 function cite(evidence, path, file, start, end) {
   let source = evidence.find((e) => e.path === path);
-  if (!source) { source = { id: `E${evidence.length + 1}`, path, start, end, hash: file.hash, label: path, ranges: [] }; evidence.push(source); }
+  if (!source) { source = { id: `E${evidence.length + 1}`, path, start, end, hash: file.hash, label: path, extracted: file.extracted, ranges: [] }; evidence.push(source); }
   source.start = Math.min(source.start, start); source.end = Math.max(source.end, end);
   if (!source.ranges.some((range) => range.start === start && range.end === end)) source.ranges.push({ start, end });
   return source.id;
 }
 export function projectOverview(snapshot) {
   const paths = Object.keys(snapshot.index);
-  return { entryCount: paths.length, rootEntries: page(paths.filter((p) => !p.includes('/')).map((path) => ({ path, ...snapshot.index[path] })), {}, 60),
+  const coverage = projectCoverage(snapshot);
+  const summary = { ...coverage, excludedCount: coverage.excluded.length, unreadCount: coverage.unread.length,
+    incompleteCount: coverage.incomplete.length, duplicateGroupCount: coverage.duplicates.length,
+    excluded: coverage.excluded.slice(0, 30), unread: coverage.unread.slice(0, 30),
+    incomplete: coverage.incomplete.slice(0, 30), duplicates: coverage.duplicates.slice(0, 30).map(group => group.slice(0, 30)),
+    note: '路径示例最多各 30 项；完整清单保存在任务分析范围。' };
+  return { entryCount: paths.length, workspaceKind: snapshot.workspaceKind, coverage: summary,
+    rootEntries: page(paths.filter((p) => !p.includes('/')).map((path) => ({ path, ...snapshot.index[path] })), {}, 60),
     keyFiles: paths.filter((p) => snapshot.index[p].readable).sort((a, b) => sourcePriority(a) - sourcePriority(b) || a.localeCompare(b)).slice(0, 30),
-    note: '仅目录元数据；尚未向模型提供文件正文。请调用工具探索。' };
+    note: '目录清单不代表已读正文；sourceTexts 是本次提供的正文，其他文件需调用工具。覆盖范围见 coverage。' };
+}
+
+export function projectCoverage(snapshot) {
+  const files = Object.entries(snapshot.index).filter(([, item]) => item.type === 'file');
+  const evidence = snapshot.evidence || [];
+  const unread = files.filter(([path, item]) => item.readable && !evidence.some(e => e.path === path));
+  const excluded = files.filter(([, item]) => !item.readable).map(([path, item]) => ({ path, reason: item.reason || '不支持此格式' }));
+  const incomplete = evidence.filter(e => {
+    const ranges = (e.ranges || [{ start: e.start, end: e.end }]).toSorted((a, b) => a.start - b.start);
+    let end = 0;
+    for (const range of ranges) { if (range.start > end + 1) return true; end = Math.max(end, range.end); }
+    return end < (snapshot.files[e.path]?.lines || Infinity);
+  }).map(e => e.path);
+  const groups = new Map();
+  for (const [path, file] of Object.entries(snapshot.files)) {
+    if (!groups.has(file.hash)) groups.set(file.hash, []);
+    groups.get(file.hash).push(path);
+  }
+  return { total: files.length, readable: files.filter(([, item]) => item.readable).length,
+    parsed: Object.keys(snapshot.files).length, provided: evidence.length, excluded, unread: unread.map(([path]) => path), incomplete,
+    duplicates: [...groups.values()].filter(group => group.length > 1),
+    partial: Boolean(excluded.length || unread.length || incomplete.length) };
+}
+
+export async function prepareDocuments(snapshot, signal, send = () => {}) {
+  if (snapshot.workspaceKind !== 'documents') return;
+  let bytes = 0, count = 0;
+  for (const [path, item] of Object.entries(snapshot.index)) {
+    if (!item.readable) continue;
+    if (count >= 20 || bytes + item.bytes > 20 * 1024 * 1024) continue;
+    count++; bytes += item.bytes;
+    send('input.file_started', { name: path, summary: `正在解析：${path}` });
+    try {
+      const file = await content(snapshot, path, signal);
+      send('input.file_parsed', { name: path, lines: file.lines, summary: `已解析：${path} · ${file.lines} 行` });
+    } catch (error) {
+      checkAbort(signal);
+      item.readable = false; item.reason = error.message;
+      snapshot.warnings.push(`${path} 未纳入分析：${error.message}`);
+      send('input.file_rejected', { name: path, error: error.message });
+    }
+  }
+}
+
+export function documentFacts(snapshot) {
+  const evidence = [];
+  const files = [];
+  let remaining = 60000;
+  for (const [path, file] of Object.entries(snapshot.files)) {
+    if (!remaining || files.length >= 20) break;
+    const lines = file.content.split('\n');
+    const selected = [];
+    let length = 0;
+    for (const line of lines) {
+      if (length + line.length + 1 > Math.min(12000, remaining)) break;
+      selected.push(line); length += line.length + 1;
+    }
+    if (!selected.length) continue;
+    remaining -= length;
+    cite(evidence, path, file, 1, selected.length);
+    files.push({ ...evidence.at(-1), excerpt: selected.join('\n') });
+  }
+  snapshot.evidence = evidence;
+  return { evidence, files, warnings: [...snapshot.warnings], sourceMode: 'directory' };
 }
 export async function projectTool(name, args, snapshot, evidence, signal) {
   checkAbort(signal);

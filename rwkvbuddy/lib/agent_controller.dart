@@ -114,8 +114,39 @@ class AgentController extends ChangeNotifier {
   String get reportPath => run?['reportPath'] as String? ?? '';
   String get runId => run?['id'] as String? ?? '';
   Json? get generationSpeed {
-    final models = traces.where((trace) => trace['kind'] == 'model');
+    final models = traces.where((trace) => trace['kind'] == 'model').toList();
     if (models.isEmpty) return null;
+    if (run?['team'] is Map) {
+      final active = models
+          .where((trace) => trace['status'] == 'running')
+          .toList();
+      final counted = models.where((trace) => trace['generation'] is Map);
+      final generating = active.where((trace) => trace['generation'] is Map);
+      final rates = generating
+          .map((trace) => trace['generation']['tokensPerSecond'])
+          .whereType<num>();
+      return {
+        'completionTokens': counted.fold<num>(
+          0,
+          (sum, trace) =>
+              sum + (trace['generation']['completionTokens'] as num? ?? 0),
+        ),
+        'tokensPerSecond': rates.isEmpty
+            ? null
+            : rates.fold<num>(0, (sum, rate) => sum + rate),
+        'source':
+            counted.any((trace) => trace['generation']['source'] == 'estimated')
+            ? 'estimated'
+            : 'usage',
+        'speedEstimated': generating.any(
+          (trace) => trace['generation']['source'] == 'estimated',
+        ),
+        'activeRequests': active.length,
+        'queuedRequests': active
+            .where((trace) => trace['phase'] == 'queued')
+            .length,
+      };
+    }
     final generation = models.last['generation'];
     return generation is Map ? Map<String, dynamic>.from(generation) : null;
   }
@@ -303,6 +334,8 @@ class AgentController extends ChangeNotifier {
         run?['template'] = payload['template'];
       case 'input.completed':
         run?['attachments'] = payload['attachments'];
+      case 'input.coverage':
+        run?['coverage'] = payload['coverage'];
       case 'input.resolved':
         workspace = payload['workspace'] as String;
         sourceMode = 'directory';

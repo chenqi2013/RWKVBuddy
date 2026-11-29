@@ -49,7 +49,8 @@ test('project with nested malformed finance fixtures reaches the model with READ
     return { answer: '这是 Flutter 桌面文件助手，提供分析、工具调用和成果下载，服务使用 Node.js。' };
   } };
   const state = await new AgentRun({ question, sourceMode: 'directory', workspace: root, mode: 'rwkv' }, join(root, 'runs'), (event) => events.push(event), { provider }).execute();
-  assert.equal(state.status, 'completed', state.error);
+  assert.equal(state.status, 'partial', state.error);
+  assert.ok(state.coverage.unread.includes('lib/main.dart'));
   assert.ok(called);
   assert.ok(state.traces.some((trace) => trace.name === 'read_file' && trace.output.includes('Flutter')));
   assert.match(state.answer, /Flutter/);

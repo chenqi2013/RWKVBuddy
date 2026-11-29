@@ -295,3 +295,30 @@ test('chat streams public content before request completion and ignores reasonin
   assert.equal(result.answer, '正在生成正文');
   assert.deepEqual(phases.slice(0, 4), ['queued', 'requesting', 'waiting', 'streaming']);
 });
+
+test('reasoning-only deltas update token metrics before public output without exposing private text', async t => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  t.after(() => release());
+  const baseUrl = await server(t, async (request, response) => {
+    await body(request);
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning: 'private reasoning tokens' } }] })}\n\n`);
+    await gate;
+    response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: '{"ok":true}' }, finish_reason: 'stop' }], usage: { completion_tokens: 19 } })}\n\n`);
+  });
+  let counted;
+  const received = new Promise(resolve => { counted = resolve; });
+  const pending = new Provider({ baseUrl, protocol: 'chat', model: 'qwen' }, new Pool(1))
+    .generate('测试', {}, new AbortController().signal, (length, text, status) => {
+      assert.ok(!text.includes('private'));
+      if (status.generation?.source === 'estimated' && status.generation.completionTokens > 0) {
+        assert.equal(length, 0);
+        assert.equal(text, '');
+        counted(status.generation);
+      }
+    });
+  assert.ok((await received).completionTokens > 0);
+  release();
+  assert.deepEqual(await pending, { ok: true });
+});

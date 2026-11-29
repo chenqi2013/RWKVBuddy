@@ -20,6 +20,16 @@ async function setup(t, provider, extra = {}) {
   return { run, events };
 }
 
+test('first token metrics bypass throttling even before any public text', async t => {
+  const { run, events } = await setup(t, async (_instruction, _payload, _signal, onDelta) => {
+    onDelta(0, '', { phase: 'streaming', generation: { completionTokens: 0, source: 'estimated' } });
+    onDelta(0, '', { phase: 'streaming', generation: { completionTokens: 3, source: 'estimated' } });
+    assert.ok(events.some(event => event.type === 'trace.delta' && event.payload.generation?.completionTokens === 3));
+    return { answer: '已完成' };
+  });
+  await run.generate('plan', '分析', {});
+});
+
 test('experts use separate model/tool turns and pass actual discussion to the final file author', async t => {
   const calls = [];
   const { run, events } = await setup(t, async (instruction, payload) => {
@@ -42,6 +52,10 @@ test('experts use separate model/tool turns and pass actual discussion to the fi
   assert.ok(state.messages.every(m => m.status === 'completed'));
   assert.equal(state.traces.find(trace => trace.name === 'calculator').roleId, 'dev');
   assert.equal(state.traces.find(trace => trace.name === 'files.create').roleId, 'host');
+  for (const trace of state.traces.filter(trace => trace.roleId)) {
+    const message = state.messages.find(message => message.id === trace.messageId);
+    assert.equal(message?.roleId, trace.roleId, 'each model/tool trace belongs to its real role message');
+  }
   assert.equal(await readFile(state.deliverables[0].path, 'utf8'), '# 方案\n分三步实现。');
   const saved = JSON.parse(await readFile(join(run.directory, 'run.json'), 'utf8'));
   assert.deepEqual(saved.messages, state.messages);
