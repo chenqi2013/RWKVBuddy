@@ -68,7 +68,7 @@ function localAnalysis(role, facts, finance) {
     }
     return {
       summary: '已检查文件解析结果、来源和分析范围。',
-      findings: [finding('仅分析成功提取的文字；扫描件、图片、布局和未读取内容不能据此判断。正文片段与原始文件应结合核验。', facts.evidence.map((e) => e.id)),
+      findings: [finding('仅分析成功提取的文字；图片 OCR 可能错字、漏字或错列，扫描 PDF、布局和未读取内容不能据此判断。正文片段与原始文件应结合核验。', facts.evidence.map((e) => e.id)),
         ...(facts.warnings.length ? [finding(facts.warnings.join('；').slice(0, 2800), facts.evidence.map((e) => e.id))] : [])],
     };
   }
@@ -275,7 +275,7 @@ export class AgentRun {
       if (snapshot.project) {
         this.updateCoverage(snapshot);
         writeFileSync(join(this.directory, 'inputs.snapshot.json'), JSON.stringify(snapshot));
-        if (!this.state.coverage.readable) throw new Error('目录中没有可读取的正文。图片需先 OCR，旧版 XLS 请另存为 XLSX；请查看分析范围中的未分析原因。');
+        if (!this.state.coverage.readable) throw new Error('目录中没有可读取的正文。请查看文档解析或图片 OCR 失败原因；旧版 XLS 请另存为 XLSX。');
       }
       this.event('plan.created', { template: this.state.template, fileCount: Object.keys(snapshot.files).length,
         summary: snapshot.project ? '目录资料已准备，按本轮问题分析并核对来源' : '资料已读取，开始分析用户要求' });
@@ -302,7 +302,7 @@ export class AgentRun {
       }
       checkAbort(this.signal);
       if (snapshot.project) this.updateCoverage(snapshot);
-      this.state.status = this.state.coverage?.partial || this.state.attachments.some((item) => item.status === 'rejected') || (finance.isFinance && !facts.cash.length) || this.state.messages.some(message => message.status === 'failed') ? 'partial' : 'completed';
+      this.state.status = this.state.coverage?.partial || this.state.attachments.some((item) => item.status === 'rejected' || item.partial) || (finance.isFinance && !facts.cash.length) || this.state.messages.some(message => message.status === 'failed') ? 'partial' : 'completed';
     } catch (error) {
       this.state.status = this.signal.aborted ? 'cancelled' : this.state.answer || this.state.messages.some(message => message.status === 'completed') ? 'partial' : 'failed';
       this.state.error = this.timedOut ? '本角色分析达到 30 分钟上限，请缩小范围后继续' : this.signal.aborted ? '任务已取消' : error.message;
@@ -406,7 +406,7 @@ export class AgentRun {
   async runModel(snapshot, facts, finance, role = null, discussion = [], finalSpeaker = true) {
     const toolLimit = snapshot.project ? 24 : 6;
     const projectInstruction = '\n这是本地目录资料分析任务。按 question 和角色职责分析，不能因选择目录就默认分析软件工程。sourceTexts 是已提供的正文片段，project 是目录元数据与覆盖范围；其他正文需要用工具读取。' +
-      '信息不足时继续查找，工具报错时修正路径或参数。引用仅覆盖提供的正文行，不得把文件名或搜索命中当作通读。图片未 OCR、旧版 XLS 和未读部分必须明确排除，不能声称全部资料已核对。' +
+      '信息不足时继续查找，工具报错时修正路径或参数。引用仅覆盖提供的正文行，不得把文件名或搜索命中当作通读。带 ocr 标记的来源是图片识别文字，可能错字、漏字或错列；金额、小数点、日期和税号须复核，不把 OCR 当作发票真实性或税务合规证明。以 coverage 中实际成功与失败状态说明范围，不能把 OCR 成功图片再称为未识别；旧版 XLS、OCR 失败及未读部分必须排除。' +
       '财务风险分析先核对合同、发票、收款、数量、单价、金额和日期的关系；结论包含文件、工作表、单元格或行号、原始数值、核算方式及待确认资料。备注中的“异常”只是线索，必须重新核算，算式正确时不能仅凭备注认定错误。区分已核实差异、疑似风险、信息缺失；没有付款期限不认定逾期，没有税务依据不认定税率违规。保留金额单位，未写单位时明确未知。相同哈希文件为重复资料，不代表重复入账，避免重复加总。汇率注明资料日期，不当作实时汇率。' +
       '文件数量以 project.coverage.byExtension 为准。没有同口径的多期数据时明确无法判断变化趋势，不把不同项目的金额差异当作增长。发票金额不直接认定为已确认收入或当期成本；涉及合计、差额和比率时调用 calculator 核算并保留表达式。' +
       '\n工具：list_directory {path:".",offset:0,limit:40} 列出直接子项；find_files {path:".",pattern:"*main*",offset:0,limit:40} 查找文件（* 通配，其他字符按字面匹配）；' +
@@ -535,7 +535,7 @@ export class AgentRun {
     if (this.state.deliverables.length) lines.push('## 成果文件', '', ...this.state.deliverables.map((file) => `- ${file.name} · ${file.bytes} 字节`), '');
     if (this.state.coverage) {
       const c = this.state.coverage;
-      lines.push('## 分析范围', '', `共 ${c.total} 个文件；已解析 ${c.parsed} 个，已提供正文 ${c.provided} 个；未读取 ${c.unread.length} 个，部分正文 ${c.incomplete.length} 个，不支持或解析失败 ${c.excluded.length} 个。`,
+      lines.push('## 分析范围', '', `共 ${c.total} 个文件；已解析 ${c.parsed} 个（其中图片 OCR ${c.ocr || 0} 个），已提供正文 ${c.provided} 个；未读取 ${c.unread.length} 个，部分正文 ${c.incomplete.length} 个，不支持或解析失败 ${c.excluded.length} 个。`,
         ...c.excluded.map(item => `- 未分析 ${item.path}：${item.reason}`),
         ...c.unread.map(path => `- 未读取：${path}`), ...c.incomplete.map(path => `- 仅部分正文：${path}`),
         ...c.duplicates.map(group => `- 相同内容资料（不能重复加总，也不能据此认定重复入账）：${group.join('、')}`), '');

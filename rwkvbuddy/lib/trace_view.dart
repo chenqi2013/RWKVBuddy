@@ -27,6 +27,7 @@ class InputCoverage extends StatelessWidget {
         subtitle: Text(
           '已解析 ${coverage['parsed']} · 已提供正文 ${coverage['provided']} · '
           '未读取 ${unread.length} · 部分正文 ${incomplete.length} · 未分析 ${excluded.length}'
+          '${(coverage['ocr'] as num? ?? 0) > 0 ? '\n图片 OCR ${coverage['ocr']} 个；金额、日期及表格列需对照原图核验。' : ''}'
           '${coverage['partial'] == true ? '\n本轮仅覆盖部分资料，不能据此判断全部文件无风险。' : ''}',
           style: const TextStyle(fontSize: 12),
         ),

@@ -3,8 +3,11 @@ import { lstat, readFile, mkdir, writeFile, realpath } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { checkAbort, abortError } from './runtime.mjs';
+import { imageExtensions, recognizeImage } from './image-ocr.mjs';
 
-export const attachmentExtensions = new Set(['.pdf', '.docx', '.xlsx', '.txt', '.md', '.csv', '.tsv', '.json', '.jsonl', '.yaml', '.yml', '.dart', '.ts', '.js', '.mjs', '.py', '.toml']);
+export { imageExtensions } from './image-ocr.mjs';
+
+export const attachmentExtensions = new Set(['.pdf', '.docx', '.xlsx', ...imageExtensions, '.txt', '.md', '.csv', '.tsv', '.json', '.jsonl', '.yaml', '.yml', '.dart', '.ts', '.js', '.mjs', '.py', '.toml']);
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 function extract(bytes, extension, signal) {
   checkAbort(signal);
@@ -41,7 +44,8 @@ function decodeText(bytes) {
 }
 // Shared by selected attachments and secure, indexed directory reads.
 export async function parseDocument(bytes, extension, signal) {
-  const parsed = ['.pdf', '.docx', '.xlsx'].includes(extension)
+  const parsed = imageExtensions.has(extension) ? await recognizeImage(bytes, extension, signal)
+    : ['.pdf', '.docx', '.xlsx'].includes(extension)
     ? await extract(bytes, extension, signal) : { content: decodeText(bytes), warnings: [] };
   checkAbort(signal);
   const content = parsed.content.replace(/^\uFEFF/, '').replaceAll('\r\n', '\n');
@@ -73,9 +77,9 @@ export async function readAttachments(paths, directory, signal, send = () => {})
       if (seen.has(key)) throw new Error('重复文件，已跳过');
       seen.add(key);
       const extension = extname(name).toLowerCase();
-      if (!attachmentExtensions.has(extension)) throw new Error('暂不支持此格式，请转换为 PDF、DOCX、XLSX 或文本');
-      if (stat.size > 10 * 1024 * 1024) throw new Error('单文件超过 10 MB');
-      if (totalBytes + stat.size > 20 * 1024 * 1024) throw new Error('本次文件总大小超过 20 MB');
+      if (!attachmentExtensions.has(extension)) throw new Error('暂不支持此格式，请选择 PDF、DOCX、XLSX、PNG/JPEG/BMP/TIFF 图片或文本');
+      if (stat.size > (imageExtensions.has(extension) ? 32 : 10) * 1024 * 1024) throw new Error('单文件超过大小上限（图片 32 MB，文档 10 MB）');
+      if (totalBytes + stat.size > 100 * 1024 * 1024) throw new Error('本次文件总大小超过 100 MB');
       const bytes = await readFile(source);
       totalBytes += bytes.length;
       const parsed = await parseDocument(bytes, extension, signal);
@@ -89,11 +93,13 @@ export async function readAttachments(paths, directory, signal, send = () => {})
       const snapshotName = `${String(index + 1).padStart(2, '0')}-${name}.txt`;
       const id = `${String(index + 1).padStart(2, '0')}/${name}`;
       const metadata = { content, hash: hash(bytes), textHash: hash(content), originalPath: canonical,
-        lines: content.split('\n').length, extracted: ['.pdf', '.docx', '.xlsx'].includes(extension) };
+        lines: content.split('\n').length, extracted: ['.pdf', '.docx', '.xlsx'].includes(extension) || imageExtensions.has(extension),
+        ...(parsed.ocr ? { ocr: parsed.ocr, partial: parsed.partial || false } : {}) };
       await writeFile(join(inputDirectory, snapshotName), content, 'utf8');
       files[id] = metadata;
       Object.assign(attachment, { status: 'parsed', bytes: bytes.length, hash: metadata.hash, textHash: metadata.textHash,
-        snapshot: `inputs/${snapshotName}`, lines: metadata.lines, warnings: parsed.warnings });
+        snapshot: `inputs/${snapshotName}`, lines: metadata.lines, warnings: parsed.warnings,
+        ...(parsed.ocr ? { ocr: parsed.ocr, partial: parsed.partial || false } : {}) });
       warnings.push(...parsed.warnings.map((warning) => `${name}：${warning}`));
       send('input.file_parsed', { ...attachment, summary: `已读取：${name} · ${metadata.lines} 行文字` });
     } catch (error) {

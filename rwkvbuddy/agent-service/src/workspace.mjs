@@ -193,7 +193,8 @@ export function financeSnapshot(snapshot) {
 export function workspaceFacts(snapshot) {
   const evidence = Object.entries(snapshot.files).sort(([a], [b]) => sourcePriority(a) - sourcePriority(b) || a.split('/').length - b.split('/').length || a.localeCompare(b)).map(([path, file], index) => ({
     id: `E${index + 1}`, path, start: 1, end: file.lines, hash: file.hash, label: path,
-    ...(file.originalPath ? { originalPath: file.originalPath, extracted: file.extracted } : {}),
+      ...(file.originalPath ? { originalPath: file.originalPath, extracted: file.extracted } : {}),
+      ...(file.ocr ? { ocr: file.ocr } : {}),
   }));
   const excerptLimit = snapshot.attachments ? Math.min(12000, Math.floor(60000 / evidence.length)) : 1600;
   const facts = evidence.map((source) => ({ ...source, excerpt: snapshot.files[source.path].content.slice(0, excerptLimit) }));

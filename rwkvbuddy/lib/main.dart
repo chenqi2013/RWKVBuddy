@@ -337,11 +337,17 @@ class _WorkspacePageState extends State<WorkspacePage>
         confirmButtonText: '添加到分析任务',
         acceptedTypeGroups: const [
           XTypeGroup(
-            label: '文档、表格与文本',
+            label: '文档、表格、图片与文本',
             extensions: [
               'pdf',
               'docx',
               'xlsx',
+              'png',
+              'jpg',
+              'jpeg',
+              'bmp',
+              'tif',
+              'tiff',
               'txt',
               'md',
               'csv',

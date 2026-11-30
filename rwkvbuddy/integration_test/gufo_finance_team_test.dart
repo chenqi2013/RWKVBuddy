@@ -129,12 +129,18 @@ void main() {
         isEmpty,
       );
       final coverage = run['coverage'] as Map;
-      expect(coverage['provided'], 9);
-      expect((coverage['excluded'] as List).length, 91);
+      expect(coverage['provided'], greaterThanOrEqualTo(9));
+      expect(coverage['ocr'], greaterThan(0));
+      expect(
+        (coverage['excluded'] as List).any(
+          (item) => item['path'].toString().endsWith('.xls'),
+        ),
+        isTrue,
+      );
       expect(
         run['status'],
         'partial',
-        reason: 'Images and legacy XLS remain explicitly excluded',
+        reason: 'Legacy XLS and any unread OCR text remain explicitly excluded',
       );
       final runId = agent.runId;
       final answer = agent.answer;
@@ -155,7 +161,7 @@ void main() {
       await until(() => agent.runId == runId, const Duration(seconds: 15));
       expect(agent.answer, answer);
       expect((agent.run!['messages'] as List).length, 4);
-      expect(agent.run!['coverage']['provided'], 9);
+      expect(agent.run!['coverage']['provided'], coverage['provided']);
       await tester.pump();
       final boundary =
           capture.currentContext!.findRenderObject()! as RenderRepaintBoundary;

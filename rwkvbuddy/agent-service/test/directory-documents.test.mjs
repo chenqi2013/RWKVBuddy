@@ -44,7 +44,7 @@ test('assigned @全体 shares real directory documents with every expert and dis
   const provider = { generate: async (instruction, payload) => {
     if (payload.members) {
       assert.ok(payload.files.some(file => file.path === 'F-3/账表.xlsx' && file.readable));
-      assert.ok(payload.files.some(file => file.path === '发票.png' && /OCR/.test(file.reason)));
+      assert.ok(payload.files.some(file => file.path === '发票.png' && file.readable === false && file.reason));
       assert.equal(payload.project.coverage.parsed, 4);
       // Deliberately omit two experts: @全体 must still call them.
       return { assignments: [{ roleId: 'risk', task: '核对风险证据' }] };

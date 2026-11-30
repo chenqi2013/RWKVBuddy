@@ -13,6 +13,7 @@ void main() {
               coverage: {
                 'total': 5,
                 'parsed': 3,
+                'ocr': 1,
                 'provided': 2,
                 'partial': true,
                 'excluded': [
@@ -30,6 +31,7 @@ void main() {
       );
       expect(find.text('分析范围 · 共 5 个文件'), findsOneWidget);
       expect(find.textContaining('不能据此判断全部文件无风险'), findsOneWidget);
+      expect(find.textContaining('图片 OCR 1 个'), findsOneWidget);
       await tester.tap(find.text('分析范围 · 共 5 个文件'));
       await tester.pumpAndSettle();
       expect(find.textContaining('发票.png · 图片尚未进行 OCR'), findsOneWidget);

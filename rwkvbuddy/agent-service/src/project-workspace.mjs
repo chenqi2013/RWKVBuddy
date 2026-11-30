@@ -3,10 +3,10 @@ import { resolve, join, relative, extname, dirname, basename, isAbsolute } from 
 import { skip, extensions, manifestNames, sourcePriority, ignoredPaths, hash } from './workspace.mjs';
 import { calculate } from './analysis-tools.mjs';
 import { checkAbort } from './runtime.mjs';
-import { parseDocument } from './attachments.mjs';
+import { parseDocument, imageExtensions } from './attachments.mjs';
 
-const documents = new Set(['.pdf', '.docx', '.xlsx']);
-const prose = new Set(['.txt', '.md', '.csv', '.tsv', '.pdf', '.docx', '.xlsx']);
+const documents = new Set(['.pdf', '.docx', '.xlsx', ...imageExtensions]);
+const prose = new Set(['.txt', '.md', '.csv', '.tsv', ...documents]);
 const pendingReads = new WeakMap();
 
 export function promptWorkspace(question) {
@@ -60,9 +60,9 @@ export async function indexProject(path, signal, send = () => {}) {
         const stat = await lstat(join(root, name));
         const extension = extname(name).toLowerCase();
         const supported = extensions.has(extension) || documents.has(extension) || manifestNames.test(entry.name);
-        const reason = !supported ? /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(name) ? '图片尚未进行 OCR，未分析图中文字'
+        const reason = !supported ? /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(name) ? '此图片格式暂不支持 OCR，请转换为 PNG 或 JPEG'
           : extension === '.xls' ? '旧版 XLS 暂不支持，请另存为 XLSX' : '暂不支持此文件格式'
-          : stat.size > (documents.has(extension) ? 10 : 1) * 1024 * 1024 ? '文件超过读取大小上限' : '';
+          : stat.size > (imageExtensions.has(extension) ? 32 : documents.has(extension) ? 10 : 1) * 1024 * 1024 ? '文件超过读取大小上限' : '';
         index[name] = { type: 'file', bytes: stat.size, readable: !reason, ...(reason ? { reason } : {}) };
       }
     }
@@ -102,7 +102,8 @@ async function loadContent(snapshot, path, signal) {
   const handle = await open(actual, 'r');
   let buffer;
   try {
-    const limit = (documents.has(extname(path).toLowerCase()) ? 10 : 1) * 1024 * 1024;
+    const extension = extname(path).toLowerCase();
+    const limit = (imageExtensions.has(extension) ? 32 : documents.has(extension) ? 10 : 1) * 1024 * 1024;
     const bytes = Buffer.alloc(limit + 1);
     let length = 0;
     while (length < bytes.length) {
@@ -115,20 +116,27 @@ async function loadContent(snapshot, path, signal) {
     buffer = bytes.subarray(0, length);
   } finally { await handle.close(); }
   checkAbort(signal);
-  const parsed = await parseDocument(buffer, extname(path).toLowerCase(), signal);
+  const digest = hash(buffer);
+  const cached = imageExtensions.has(extname(path).toLowerCase())
+    ? Object.values(snapshot.files).find(file => file.hash === digest && file.ocr) : null;
+  const parsed = cached ? { content: cached.content, ocr: cached.ocr, partial: cached.partial, warnings: [] }
+    : await parseDocument(buffer, extname(path).toLowerCase(), signal);
   const text = parsed.content;
   const total = Object.values(snapshot.files).reduce((sum, f) => sum + Buffer.byteLength(f.content), 0);
   if (total + Buffer.byteLength(text) > 16 * 1024 * 1024) throw new Error('本轮读取达到 16 MB 上限，请缩小搜索范围');
-  snapshot.warnings.push(...parsed.warnings.map(w => `${path}：${w}`));
-  snapshot.files[path] = { content: text, hash: hash(buffer), textHash: hash(text), lines: text.split(/\r?\n/).length,
-    extracted: documents.has(extname(path).toLowerCase()) };
-  snapshot.inputHashes[path] = hash(buffer);
+  if (parsed.ocr) {
+    for (const warning of parsed.warnings) if (!snapshot.warnings.includes(warning)) snapshot.warnings.push(warning);
+  } else snapshot.warnings.push(...parsed.warnings.map(w => `${path}：${w}`));
+  snapshot.files[path] = { content: text, hash: digest, textHash: hash(text), lines: text.split(/\r?\n/).length,
+    extracted: documents.has(extname(path).toLowerCase()), ...(parsed.ocr ? { ocr: parsed.ocr, partial: parsed.partial || false } : {}) };
+  snapshot.inputHashes[path] = digest;
   snapshot.snapshotHash = hash(JSON.stringify(snapshot.inputHashes));
   return snapshot.files[path];
 }
 function cite(evidence, path, file, start, end) {
   let source = evidence.find((e) => e.path === path);
-  if (!source) { source = { id: `E${evidence.length + 1}`, path, start, end, hash: file.hash, label: path, extracted: file.extracted, ranges: [] }; evidence.push(source); }
+  if (!source) { source = { id: `E${evidence.length + 1}`, path, start, end, hash: file.hash, label: path, extracted: file.extracted,
+    ...(file.ocr ? { ocr: file.ocr } : {}), ranges: [] }; evidence.push(source); }
   source.start = Math.min(source.start, start); source.end = Math.max(source.end, end);
   if (!source.ranges.some((range) => range.start === start && range.end === end)) source.ranges.push({ start, end });
   return source.id;
@@ -153,6 +161,7 @@ export function projectCoverage(snapshot) {
   const unread = files.filter(([path, item]) => item.readable && !evidence.some(e => e.path === path));
   const excluded = files.filter(([, item]) => !item.readable).map(([path, item]) => ({ path, reason: item.reason || '不支持此格式' }));
   const incomplete = evidence.filter(e => {
+    if (snapshot.files[e.path]?.partial) return true;
     const ranges = (e.ranges || [{ start: e.start, end: e.end }]).toSorted((a, b) => a.start - b.start);
     let end = 0;
     for (const range of ranges) { if (range.start > end + 1) return true; end = Math.max(end, range.end); }
@@ -171,22 +180,32 @@ export function projectCoverage(snapshot) {
     groups.get(file.hash).push(path);
   }
   return { total: files.length, byExtension, readable: files.filter(([, item]) => item.readable).length,
-    parsed: Object.keys(snapshot.files).length, provided: evidence.length, excluded, unread: unread.map(([path]) => path), incomplete,
+    parsed: Object.keys(snapshot.files).length, ocr: Object.values(snapshot.files).filter(file => file.ocr).length,
+    provided: evidence.length, excluded, unread: unread.map(([path]) => path), incomplete,
     duplicates: [...groups.values()].filter(group => group.length > 1),
     partial: Boolean(excluded.length || unread.length || incomplete.length) };
 }
 
 export async function prepareDocuments(snapshot, signal, send = () => {}) {
   if (snapshot.workspaceKind !== 'documents') return;
-  let bytes = 0, count = 0;
-  for (const [path, item] of Object.entries(snapshot.index)) {
+  let bytes = 0, count = 0, images = 0, imageBytes = 0;
+  const entries = Object.entries(snapshot.index).sort(([first], [second]) =>
+    Number(imageExtensions.has(extname(first).toLowerCase())) - Number(imageExtensions.has(extname(second).toLowerCase())));
+  for (const [path, item] of entries) {
     if (!item.readable) continue;
-    if (count >= 20 || bytes + item.bytes > 20 * 1024 * 1024) continue;
-    count++; bytes += item.bytes;
-    send('input.file_started', { name: path, summary: `正在解析：${path}` });
+    const image = imageExtensions.has(extname(path).toLowerCase());
+    if (image) {
+      if (images >= 100 || imageBytes + item.bytes > 256 * 1024 * 1024) continue;
+      images++; imageBytes += item.bytes;
+    } else {
+      if (count >= 20 || bytes + item.bytes > 20 * 1024 * 1024) continue;
+      count++; bytes += item.bytes;
+    }
+    send('input.file_started', { name: path, summary: image ? `正在识别图片文字（OCR）：${path}` : `正在解析：${path}` });
     try {
       const file = await content(snapshot, path, signal);
-      send('input.file_parsed', { name: path, lines: file.lines, summary: `已解析：${path} · ${file.lines} 行` });
+      send('input.file_parsed', { name: path, lines: file.lines, ...(file.ocr ? { ocr: file.ocr } : {}),
+        summary: `${file.ocr ? 'OCR 已识别' : '已解析'}：${path} · ${file.lines} 行` });
     } catch (error) {
       checkAbort(signal);
       item.readable = false; item.reason = error.message;
@@ -199,9 +218,9 @@ export async function prepareDocuments(snapshot, signal, send = () => {}) {
 export function documentFacts(snapshot) {
   const evidence = [];
   const files = [];
-  let remaining = 60000;
+  let remaining = Object.values(snapshot.files).some(file => file.ocr) ? 12000 : 60000;
   for (const [path, file] of Object.entries(snapshot.files)) {
-    if (!remaining || files.length >= 20) break;
+    if (!remaining || files.length >= 45) break;
     const lines = file.content.split('\n');
     const selected = [];
     let length = 0;
@@ -215,7 +234,9 @@ export function documentFacts(snapshot) {
     files.push({ ...evidence.at(-1), excerpt: selected.join('\n') });
   }
   snapshot.evidence = evidence;
-  return { evidence, files, warnings: [...snapshot.warnings], sourceMode: 'directory' };
+  const warnings = [...snapshot.warnings];
+  if (Object.values(snapshot.files).some(file => file.ocr)) warnings.push('含图片 OCR 的初始正文合计最多 12000 字符；其他已解析文字需通过 read_file 按需读取，不代表已经通读。');
+  return { evidence, files, warnings, sourceMode: 'directory' };
 }
 export async function projectTool(name, args, snapshot, evidence, signal) {
   checkAbort(signal);
@@ -237,6 +258,7 @@ export async function projectTool(name, args, snapshot, evidence, signal) {
     }
     const end = start + selected.length - 1;
     return { path, evidenceId: cite(evidence, path, file, start, end), startLine: start, endLine: end, totalLines: lines.length,
+      ...(file.ocr ? { ocr: file.ocr, note: '图片 OCR 识别文字，金额、日期和表格列需对照原图核验' } : {}),
       text: selected.join('\n'), hasMore: end < lines.length, nextStartLine: end < lines.length ? end + 1 : null };
   }
   const dir = localPath(args.path ?? '.');
