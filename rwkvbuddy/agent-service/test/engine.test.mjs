@@ -394,19 +394,19 @@ test('truncated file delivery increases output allowance and retries compact fil
     calls++;
     if (calls < 3) {
       if (calls === 2) {
-        assert.equal(options.maxTokens, 8192);
+        assert.equal(options.maxTokens, 16384);
         assert.match(instruction, /精简报告/);
       }
       const text = '{"progress":"整理表格","answer":"未完成草稿';
       delta(text.length, text, { phase: 'streaming' });
       throw Object.assign(new Error('输出被截断'), { code: 'MODEL_OUTPUT_TRUNCATED' });
     }
-    assert.equal(options.maxTokens, 8192);
+    assert.equal(options.maxTokens, 16384);
     assert.match(instruction, /200 字/);
     assert.equal(events.some((event) => event.type === 'files.created'), false);
     return { answer: '关键结论已整理。', files: [{ name: '报告.md', content: '# 汇总\n实际结果。' }] };
   } };
-  const state = await new AgentRun({ question: '分析表格并生成文件', sourceMode: 'text', mode: 'rwkv', outputMode: 'files', config: { maxTokens: 4096 } }, root, (event) => events.push(event), { provider }).execute();
+  const state = await new AgentRun({ question: '分析表格并生成文件', sourceMode: 'text', mode: 'rwkv', outputMode: 'files', config: { maxTokens: 8192 } }, root, (event) => events.push(event), { provider }).execute();
   assert.equal(state.status, 'completed', state.error);
   assert.equal(calls, 3);
   assert.equal(state.deliverables.length, 1);

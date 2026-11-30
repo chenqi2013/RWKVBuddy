@@ -71,6 +71,9 @@ test('assigned @全体 shares real directory documents with every expert and dis
   assert.equal(state.coverage.provided, 4);
   assert.deepEqual(state.coverage.unread, []);
   assert.equal(state.coverage.excluded.length, 2);
+  assert.deepEqual(state.coverage.byExtension['.png'], { total: 1, excluded: 1 });
+  assert.deepEqual(state.coverage.byExtension['.xls'], { total: 1, excluded: 1 });
+  assert.deepEqual(state.coverage.byExtension['.xlsx'], { total: 2, excluded: 0 });
   assert.match(state.report, /旧版 XLS/);
   assert.match(state.report, /不能重复加总/);
   assert.ok(events.some(event => event.type === 'input.coverage'));

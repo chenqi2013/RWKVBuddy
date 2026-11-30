@@ -34,7 +34,7 @@ export class Provider {
         `当前实际调用的模型 ID：${JSON.stringify(model)}。仅当本轮用户询问模型身份时根据此 ID 回答；服务未提供厂商信息时明确说明未知，不自称其他模型或猜测厂商。`;
       const prompt = `System: Tools:\n[{"name":"submit","description":"Submit JSON analysis","arguments":{"answer":{"type":"object"}}}]\n${system}\nReturn only {"name":"submit","arguments":{"answer":<JSON object>}}.\n\nUser: ${user}\n\nAssistant: \`\`\`json\n`;
       const generation = { temperature: Math.max(0, Math.min(2, Number(config.temperature ?? 0.2))),
-        max_tokens: Math.max(256, Math.min(8192, Number(options.maxTokens ?? config.maxTokens) || 4096)) };
+        max_tokens: Math.max(256, Math.min(16384, Number(options.maxTokens ?? config.maxTokens) || 4096)) };
       const jsonOutput = config.inferenceMode === 'local' || config.jsonOutput === true || options.jsonOutput === true
         || (config.jsonOutput == null && /^rwkv/i.test(model));
       const body = mode === 'chat' ? {
@@ -49,11 +49,15 @@ export class Provider {
         ...(mode === 'rwkv' && config.stateId ? { state_id: config.stateId } : {}),
         ...(mode === 'rwkv' && config.adapterId ? { adapter_id: config.adapterId } : {}),
       };
-      const timeoutMs = config.inferenceMode === 'local' ? 600000 : 120000;
+      // A slow but healthy stream can take several minutes, especially when
+      // experts share one backend. Output allowance and elapsed time are separate.
+      const requestedSeconds = Number(config.requestTimeoutSeconds);
+      const timeoutMs = (Number.isFinite(requestedSeconds) && requestedSeconds >= 30
+        ? Math.min(3600, requestedSeconds) : config.inferenceMode === 'local' ? 600 : 900) * 1000;
       const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
       const requestError = (error) => {
         if (signal.aborted || !requestSignal.aborted) return error;
-        return Object.assign(new Error(`模型请求超过 ${timeoutMs / 1000} 秒，未完成响应；请检查服务状态和 JSON 输出模式，已停止本次请求。`), { code: 'MODEL_TIMEOUT' });
+        return Object.assign(new Error(`模型请求超过 ${timeoutMs / 1000} 秒，未完成响应；服务排队和生成均计入耗时。可在连接设置提高请求超时或减少输出内容。`), { code: 'MODEL_TIMEOUT' });
       };
       let response;
       if (!native) {
@@ -68,7 +72,7 @@ export class Provider {
           if (requestSignal.aborted) throw requestError(error);
           throw new Error(config.inferenceMode === 'local'
             ? '本地模型服务连接失败或超过 600 秒，请确认服务已启动、模型已加载。'
-            : '模型服务连接失败或超过 120 秒，请检查服务地址和网络。');
+            : '模型服务连接失败，请检查服务地址和网络。');
         }
         if (!response.ok) {
           await response.body?.cancel();
@@ -134,6 +138,9 @@ export class Provider {
           } finally { await reader.cancel().catch(() => {}); }
         }
       } catch (error) {
+        if (!requestSignal.aborted && ['UND_ERR_SOCKET', 'ECONNRESET'].includes(error.cause?.code || error.code)) {
+          throw Object.assign(new Error('模型服务在生成途中断开连接，未收到完整结果；请检查服务端推理日志和进程状态。'), { code: 'MODEL_STREAM_INTERRUPTED' });
+        }
         throw requestError(error);
       }
       checkAbort(signal);

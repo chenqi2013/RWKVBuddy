@@ -25,6 +25,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
   String inferenceMode = 'online';
   String sourceFilter = 'online';
   int maxTokens = 4096;
+  int requestTimeoutSeconds = 900;
   double temperature = 0.2;
   bool? enableThinking;
   bool? jsonOutput;
@@ -89,6 +90,9 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       jsonOutput = value['jsonOutput'] as bool?;
       concurrency.text = local ? '1' : '${value['concurrency'] ?? 2}';
       maxTokens = (value['maxTokens'] as num? ?? (local ? 1024 : 4096)).toInt();
+      requestTimeoutSeconds =
+          (value['requestTimeoutSeconds'] as num? ?? (local ? 600 : 900))
+              .toInt();
       temperature = (value['temperature'] as num? ?? 0.2).toDouble().clamp(
         0,
         2,
@@ -144,6 +148,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       'adapterId': adapterId.text.trim(),
       'concurrency': requestLimit,
       'maxTokens': maxTokens,
+      'requestTimeoutSeconds': requestTimeoutSeconds,
       'temperature': temperature,
       if (protocol == 'chat' && enableThinking != null)
         'enableThinking': enableThinking,
@@ -702,7 +707,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
           borderRadius: BorderRadius.circular(12),
           elevation: 4,
           style: const TextStyle(fontSize: 13, color: Color(0xFF252525)),
-          value: [1024, 2048, 4096, 8192].contains(maxTokens)
+          value: [1024, 2048, 4096, 8192, 16384].contains(maxTokens)
               ? maxTokens
               : 4096,
           decoration: const InputDecoration(labelText: '单次最大输出 Token'),
@@ -711,8 +716,33 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
             2048,
             4096,
             8192,
+            16384,
           ].map((n) => DropdownMenuItem(value: n, child: Text('$n'))).toList(),
           onChanged: (value) => setState(() => maxTokens = value!),
+        ),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<int>(
+          key: const Key('model-request-timeout'),
+          value: requestTimeoutSeconds,
+          decoration: const InputDecoration(
+            labelText: '单次请求超时',
+            helperText: '包括服务端排队和完整生成；长回答或多角色分析建议至少 15 分钟',
+          ),
+          items:
+              {
+                    ...[120, 300, 600, 900, 1800, 3600],
+                    requestTimeoutSeconds,
+                  }
+                  .map(
+                    (seconds) => DropdownMenuItem(
+                      value: seconds,
+                      child: Text('${seconds ~/ 60} 分钟'),
+                    ),
+                  )
+                  .toList(),
+          onChanged: testing || saving
+              ? null
+              : (value) => setState(() => requestTimeoutSeconds = value!),
         ),
         const SizedBox(height: 12),
         Text('温度：${temperature.toStringAsFixed(1)}'),

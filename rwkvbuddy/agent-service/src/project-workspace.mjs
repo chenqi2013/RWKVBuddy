@@ -159,11 +159,18 @@ export function projectCoverage(snapshot) {
     return end < (snapshot.files[e.path]?.lines || Infinity);
   }).map(e => e.path);
   const groups = new Map();
+  const byExtension = {};
+  for (const [path, item] of files) {
+    const extension = extname(path).toLowerCase() || '(无扩展名)';
+    byExtension[extension] ??= { total: 0, excluded: 0 };
+    byExtension[extension].total++;
+    if (!item.readable) byExtension[extension].excluded++;
+  }
   for (const [path, file] of Object.entries(snapshot.files)) {
     if (!groups.has(file.hash)) groups.set(file.hash, []);
     groups.get(file.hash).push(path);
   }
-  return { total: files.length, readable: files.filter(([, item]) => item.readable).length,
+  return { total: files.length, byExtension, readable: files.filter(([, item]) => item.readable).length,
     parsed: Object.keys(snapshot.files).length, provided: evidence.length, excluded, unread: unread.map(([path]) => path), incomplete,
     duplicates: [...groups.values()].filter(group => group.length > 1),
     partial: Boolean(excluded.length || unread.length || incomplete.length) };

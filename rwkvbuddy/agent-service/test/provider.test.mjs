@@ -163,7 +163,8 @@ test('current follow-up question is explicit in the user message and history rem
 });
 test('request timeouts before headers and during a live stream have the same actionable error', async (t) => {
   const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
-  t.mock.method(AbortSignal, 'timeout', () => originalTimeout(80));
+  const timeouts = [];
+  t.mock.method(AbortSignal, 'timeout', (milliseconds) => { timeouts.push(milliseconds); return originalTimeout(80); });
   let streaming = false;
   let ticks = 0;
   const baseUrl = await server(t, async (request, response) => {
@@ -179,10 +180,16 @@ test('request timeouts before headers and during a live stream have the same act
   for (const phase of [false, true]) {
     streaming = phase;
     await assert.rejects(provider.generate('你是谁？', {}, new AbortController().signal),
-      (error) => error.code === 'MODEL_TIMEOUT' && /120 秒/.test(error.message) && /JSON 输出模式/.test(error.message));
+      (error) => error.code === 'MODEL_TIMEOUT' && /900 秒/.test(error.message) && /服务排队和生成/.test(error.message));
     assert.equal(pool.active, 0);
   }
   assert.ok(ticks > 0);
+  assert.deepEqual(timeouts, [900000, 900000]);
+  const configured = new Provider({ baseUrl, protocol: 'chat', model: 'test-model', requestTimeoutSeconds: 1800 }, pool);
+  await assert.rejects(configured.generate('测试', {}, new AbortController().signal),
+    error => error.code === 'MODEL_TIMEOUT' && /1800 秒/.test(error.message));
+  assert.equal(timeouts.at(-1), 1800000);
+  assert.equal(pool.active, 0);
 });
 test('format recovery requests constrained JSON without changing saved connection settings', async (t) => {
   const inputs = [];
@@ -241,6 +248,20 @@ test('cancelling an active HTTP stream rejects and releases model slot', async (
   assert.equal(pool.active, 0);
 });
 
+test('backend disconnect during generation is distinct from the request time limit', async (t) => {
+  const baseUrl = await server(t, async (request, response) => {
+    await body(request);
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '{"answer":"partial' } }] })}\n\n`);
+    setTimeout(() => response.destroy(), 30);
+  });
+  const pool = new Pool(1);
+  await assert.rejects(new Provider({ baseUrl, protocol: 'chat', model: 'test-model' }, pool)
+    .generate('分析', {}, new AbortController().signal),
+    error => error.code === 'MODEL_STREAM_INTERRUPTED' && /生成途中断开连接/.test(error.message));
+  assert.equal(pool.active, 0);
+});
+
 test('token-truncated streamed responses are reported separately from malformed JSON', async (t) => {
   const baseUrl = await server(t, async (request, response) => {
     await body(request);
@@ -264,7 +285,11 @@ test('recovery output allowance overrides request tokens without changing saved 
   const provider = new Provider(config, new Pool(1));
   await provider.generate('分析', {}, new AbortController().signal);
   await provider.generate('重试', {}, new AbortController().signal, () => {}, { maxTokens: 8192 });
-  assert.deepEqual(limits, [4096, 8192]);
+  config.maxTokens = 16384;
+  await provider.generate('较长回答', {}, new AbortController().signal);
+  await provider.generate('达到应用上限', {}, new AbortController().signal, () => {}, { maxTokens: 32768 });
+  assert.deepEqual(limits, [4096, 8192, 16384, 16384]);
+  config.maxTokens = 4096;
   assert.equal(config.maxTokens, 4096);
 });
 
