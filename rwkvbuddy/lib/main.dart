@@ -1285,6 +1285,7 @@ class _WorkspacePageState extends State<WorkspacePage>
   );
 
   String _generationLabel() {
+    if (agent.recognizingImages) return '图片 OCR 进行中';
     final metrics = agent.generationSpeed;
     if (agent.run?['team'] is Map) {
       final tokens = (metrics?['completionTokens'] as num? ?? 0).toInt();
@@ -1306,6 +1307,63 @@ class _WorkspacePageState extends State<WorkspacePage>
     return metrics?['tokensPerSecond'] is num
         ? '${metrics?['source'] == 'estimated' ? '≈ ' : ''}${(metrics!['tokensPerSecond'] as num).toStringAsFixed(1)} tokens/s'
         : '-- tokens/s';
+  }
+
+  Widget _ocrProgress() {
+    final progress = agent.ocrProgress!;
+    final total = (progress['total'] as num).toInt();
+    final completed = (progress['completed'] as num? ?? 0).toInt();
+    final failed = (progress['failed'] as num? ?? 0).toInt();
+    final current = progress['current'] as String? ?? '';
+    final active = (progress['active'] as List? ?? []).length;
+    final generation = progress['generation'] as Map?;
+    final phase = switch (progress['phase']) {
+      'queued' => '模型排队中',
+      'requesting' => '正在发送图片',
+      'waiting' => '等待识别输出',
+      'streaming' => '正在识别',
+      'completed' => '识别结束',
+      _ => '准备识别',
+    };
+    final tokens = (generation?['completionTokens'] as num? ?? 0).toInt();
+    final rate = generation?['tokensPerSecond'];
+    final detail = [
+      phase,
+      if (tokens > 0)
+        '${generation?['source'] == 'estimated' ? '≈ ' : ''}$tokens tokens',
+      if (rate is num) '${rate.toStringAsFixed(1)} tokens/s',
+    ].join(' · ');
+    return Padding(
+      key: const Key('ocr-progress'),
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '图片 OCR · 已识别 $completed/$total 张${failed > 0 ? ' · 失败 $failed 张' : ''}'
+            '${agent.recognizingImages && active > 1 ? ' · 并发 $active 张' : ''}'
+            '${!agent.busy && progress['phase'] != 'completed' ? ' · 已中断' : ''}',
+            style: const TextStyle(fontSize: 12, color: muted),
+          ),
+          const SizedBox(height: 6),
+          LinearProgressIndicator(
+            value: ((completed + failed) / total).clamp(0.0, 1.0),
+            minHeight: 3,
+            color: const Color(0xFF96A69A),
+            backgroundColor: line,
+          ),
+          if (agent.recognizingImages && current.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              '$current · $detail',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11, color: muted),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   Widget _runContent() => Column(
@@ -1362,6 +1420,7 @@ class _WorkspacePageState extends State<WorkspacePage>
           ),
         ],
       ),
+      if ((agent.ocrProgress?['total'] as num? ?? 0) > 0) _ocrProgress(),
       const SizedBox(height: 10),
       Expanded(
         child: NotificationListener<ScrollMetricsNotification>(

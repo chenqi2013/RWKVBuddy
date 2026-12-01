@@ -1,4 +1,12 @@
 export function calculate(expression) {
+  if (typeof expression === 'string' && expression.length > 500) throw new Error('表达式过长');
+  const expressions = Array.isArray(expression) ? expression
+    : typeof expression === 'string' && /[,，]/.test(expression) ? expression.split(/[,，]/) : null;
+  if (!expressions) return calculateOne(expression);
+  if (!expressions.length || expressions.length > 20) throw new Error('批量计算需要 1–20 个算式');
+  return { results: expressions.map(calculateOne), note: '各算式独立计算，不自动求和。普通浮点计算，不替代财务整数核算。' };
+}
+function calculateOne(expression) {
   if (typeof expression !== 'string' || expression.length > 500) throw new Error('表达式过长');
   const tokens = expression.match(/\d+(?:\.\d+)?|[()+*/%-]/g) || [];
   if (tokens.join('') !== expression.replace(/\s/g, '') || tokens.length > 100) throw new Error('仅支持数字、括号和 + - * / %');
@@ -29,7 +37,7 @@ export function calculate(expression) {
 }
 export function analysisTool(name, args, snapshot, evidence) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('工具参数须为对象');
-  if (name === 'calculator') return calculate(args.expression);
+  if (name === 'calculator') return calculate(args.expressions ?? args.expression);
   if (name === 'read_file') {
     const source = evidence.find((item) => item.id === args.evidenceId);
     if (!source || !snapshot.files[source.path]) throw new Error('证据 ID 不存在');

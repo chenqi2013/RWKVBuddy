@@ -244,6 +244,17 @@ class TeamConversation extends StatelessWidget {
         .toList();
     final models = ownRecords.where((record) => record['kind'] == 'model');
     final latest = models.isEmpty ? <String, dynamic>{} : models.last;
+    final generation = latest['generation'];
+    final hasTokens = generation is Map &&
+        (generation['completionTokens'] as num? ?? 0) > 0;
+    final modelStatus = switch (latest['phase']) {
+      'queued' => '等待模型资源…',
+      'requesting' => '已发出请求，等待模型响应…',
+      'streaming' when hasTokens && latest['characters'] == 0 =>
+        '模型正在推理，正文尚未开始…',
+      'streaming' when hasTokens => '模型正在生成回答…',
+      _ => '正在分析，等待模型返回…',
+    };
     final content = message['content'] as String? ?? '';
     final draft = running ? latest['answerPreview'] as String? ?? '' : '';
     final roster = (turn['team'] as Map)['members'] as List;
@@ -353,7 +364,7 @@ class TeamConversation extends StatelessWidget {
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                latest['progress'] as String? ?? '正在分析，等待模型返回…',
+                                latest['progress'] as String? ?? modelStatus,
                                 style: const TextStyle(
                                   fontSize: 12,
                                   color: Colors.grey,

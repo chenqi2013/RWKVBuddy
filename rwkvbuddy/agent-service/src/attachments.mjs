@@ -3,7 +3,7 @@ import { lstat, readFile, mkdir, writeFile, realpath } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { checkAbort, abortError } from './runtime.mjs';
-import { imageExtensions, recognizeImage } from './image-ocr.mjs';
+import { imageExtensions, recognizeImage, createOcrProgress } from './image-ocr.mjs';
 
 export { imageExtensions } from './image-ocr.mjs';
 
@@ -43,8 +43,8 @@ function decodeText(bytes) {
   catch { throw new Error('文本编码不支持，请另存为 UTF-8 后重试'); }
 }
 // Shared by selected attachments and secure, indexed directory reads.
-export async function parseDocument(bytes, extension, signal) {
-  const parsed = imageExtensions.has(extension) ? await recognizeImage(bytes, extension, signal)
+export async function parseDocument(bytes, extension, signal, provider, onDelta) {
+  const parsed = imageExtensions.has(extension) ? await recognizeImage(bytes, extension, signal, provider, onDelta)
     : ['.pdf', '.docx', '.xlsx'].includes(extension)
     ? await extract(bytes, extension, signal) : { content: decodeText(bytes), warnings: [] };
   checkAbort(signal);
@@ -53,8 +53,9 @@ export async function parseDocument(bytes, extension, signal) {
   if (Buffer.byteLength(content) > 1024 * 1024) throw new Error('单文件提取文本超过 1 MB，请拆分后重试');
   return { ...parsed, content };
 }
-export async function readAttachments(paths, directory, signal, send = () => {}) {
+export async function readAttachments(paths, directory, signal, send = () => {}, provider) {
   if (!Array.isArray(paths) || !paths.length || paths.length > 20) throw new Error('请选择 1–20 个文件');
+  const progress = createOcrProgress(paths.filter(path => imageExtensions.has(extname(path).toLowerCase())).length, send);
   const files = {};
   const attachments = [];
   const warnings = [];
@@ -66,6 +67,8 @@ export async function readAttachments(paths, directory, signal, send = () => {})
   for (const [index, source] of paths.entries()) {
     checkAbort(signal);
     const name = basename(source);
+    const image = imageExtensions.has(extname(name).toLowerCase());
+    const onOcrDelta = image ? progress.start(name) : undefined;
     const attachment = { name, originalPath: resolve(source), status: 'reading' };
     attachments.push(attachment);
     send('input.file_started', { name, summary: `正在读取：${name}` });
@@ -82,7 +85,7 @@ export async function readAttachments(paths, directory, signal, send = () => {})
       if (totalBytes + stat.size > 100 * 1024 * 1024) throw new Error('本次文件总大小超过 100 MB');
       const bytes = await readFile(source);
       totalBytes += bytes.length;
-      const parsed = await parseDocument(bytes, extension, signal);
+      const parsed = await parseDocument(bytes, extension, signal, provider, onOcrDelta);
       checkAbort(signal);
       const content = parsed.content.replace(/^\uFEFF/, '').replaceAll('\r\n', '\n');
       const size = Buffer.byteLength(content, 'utf8');
@@ -101,9 +104,11 @@ export async function readAttachments(paths, directory, signal, send = () => {})
         snapshot: `inputs/${snapshotName}`, lines: metadata.lines, warnings: parsed.warnings,
         ...(parsed.ocr ? { ocr: parsed.ocr, partial: parsed.partial || false } : {}) });
       warnings.push(...parsed.warnings.map((warning) => `${name}：${warning}`));
+      if (image) progress.finish(name, true);
       send('input.file_parsed', { ...attachment, summary: `已读取：${name} · ${metadata.lines} 行文字` });
     } catch (error) {
       if (signal?.aborted) throw error;
+      if (image) progress.finish(name, false);
       Object.assign(attachment, { status: 'rejected', error: error.message });
       warnings.push(`${name} 未纳入分析：${error.message}`);
       send('input.file_rejected', { ...attachment, summary: `${name} 未纳入分析：${error.message}` });

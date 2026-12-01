@@ -309,16 +309,18 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
                 children: editing == null
                     ? _list()
                     : [
-                        Container(
-                          padding: const EdgeInsets.all(22),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
+                        Material(
+                          color: Colors.white,
+                          shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: const Color(0xFFE8E8E8)),
+                            side: const BorderSide(color: Color(0xFFE8E8E8)),
                           ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: _editor(),
+                          child: Padding(
+                            padding: const EdgeInsets.all(22),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: _editor(),
+                            ),
                           ),
                         ),
                       ],
@@ -604,6 +606,19 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
             ? null
             : (value) => setState(() => jsonOutput = value),
       ),
+    if (protocol == 'chat' && inferenceMode != 'local')
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('关闭模型深度思考'),
+        subtitle: const Text('服务支持时，缩短开始输出正文前的等待。'),
+        value: enableThinking == false,
+        onChanged: testing || saving
+            ? null
+            : (value) => setState(() {
+                enableThinking = value ? false : null;
+                result = null;
+              }),
+      ),
     if (inferenceMode != 'local')
       _field(token, 'API Key / Password', secret: true, hint: '留空使用环境变量'),
     if (inferenceMode != 'local')
@@ -707,7 +722,8 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
           borderRadius: BorderRadius.circular(12),
           elevation: 4,
           style: const TextStyle(fontSize: 13, color: Color(0xFF252525)),
-          value: [1024, 2048, 4096, 8192, 16384].contains(maxTokens)
+          value:
+              [1024, 2048, 4096, 8192, 16384, 32768, 65536].contains(maxTokens)
               ? maxTokens
               : 4096,
           decoration: const InputDecoration(labelText: '单次最大输出 Token'),
@@ -717,6 +733,8 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
             4096,
             8192,
             16384,
+            32768,
+            65536,
           ].map((n) => DropdownMenuItem(value: n, child: Text('$n'))).toList(),
           onChanged: (value) => setState(() => maxTokens = value!),
         ),

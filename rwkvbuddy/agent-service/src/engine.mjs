@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Pool, runLua, checkAbort } from './runtime.mjs';
 import { normalizeTeam, teamSpeakers } from './team.mjs';
-import { Provider } from './provider.mjs';
+import { Provider, MAX_OUTPUT_TOKENS } from './provider.mjs';
 import { scanWorkspace, financeSnapshot, workspaceFacts, money, hash } from './workspace.mjs';
 import { readAttachments } from './attachments.mjs';
 import { analysisTool } from './analysis-tools.mjs';
@@ -128,6 +128,13 @@ export class AgentRun {
     renameSync(`${path}.tmp`, path);
   }
   event(type, payload, roleId) {
+    if (type === 'input.ocr_progress' || type === 'input.ocr_delta') {
+      this.state.ocrProgress = structuredClone(payload);
+      if (type === 'input.ocr_delta') {
+        this.send({ type, runId: this.id, payload: structuredClone(payload) });
+        return;
+      }
+    }
     const event = { protocolVersion: 1, runId: this.id, seq: ++this.seq,
       timestamp: new Date().toISOString(), type, roleId: roleId || null, payload: structuredClone(payload) };
     this.state.events.push(event);
@@ -180,35 +187,42 @@ export class AgentRun {
       (attempt === 1 ? '回答控制在 500 字内（不超过 800 字），progress 仅一句。' : '回答控制在 200 字以内，progress 仅一句。') +
       '覆盖关键结论，省略执行过程、完整原始数据和重复说明。' +
       (this.state.outputMode === 'files' ? '本轮仍须生成用户要求的成果文件；优先只交付一份精简报告（用户明确要求多份时遵从），仅包含关键汇总、异常和结论。正文与 answer 不要重复长文，避免复制整份输入表格。保持用户要求的文件格式，文件内容与 JSON 必须完整。' : '如生成文件，其内容也必须简短完整。') : '';
-    const recoveryMaxTokens = Math.min(16384, Math.max(4096, (Number(this.command.config?.maxTokens) || 4096) * 2));
-    const maxTokens = attempt ? recoveryMaxTokens : undefined;
+    const formatInstruction = jsonRecovery
+      ? '\n上一响应无法解析。请重新生成一个完整 JSON 对象，正确转义字符串中的双引号和换行。不要输出思考内容、模型消息标记或 JSON 之外的文字。工具请求使用 {"tool":"工具名","arguments":{}}；最终结果使用 {"answer":"回答","files":[]}，文件内容须完整。'
+      : '';
+    const recoveryMaxTokens = recoveryAttempt => Math.min(MAX_OUTPUT_TOKENS,
+      Math.max(4096, (Number(this.command.config?.maxTokens) || 4096) * 2 ** recoveryAttempt));
+    const maxTokens = attempt ? recoveryMaxTokens(attempt) : undefined;
     try {
       return await this.trace(roleId, 'model', this.command.config?.model || '远端模型',
-        { instruction: instruction + recovery, ...payload, ...(attempt ? { recoveryAttempt: attempt, maxTokens } : {}),
+        { instruction: instruction + recovery + formatInstruction, ...payload, ...(attempt ? { recoveryAttempt: attempt, maxTokens } : {}),
           ...(jsonRecovery ? { jsonRecovery: true } : {}) }, async (onDelta) => {
           let last = 0;
           let phase = '';
           let receivedTokens = false;
-          return this.provider.generate(instruction + recovery, payload, this.signal, (length, text, status = {}) => {
+          return this.provider.generate(instruction + recovery + formatInstruction, payload, this.signal, (length, text, status = {}) => {
             const firstTokens = !receivedTokens && status.generation?.completionTokens > 0;
             if (!firstTokens && !status.metricsFinal && status.phase === phase && Date.now() - last < 250) return;
             if (firstTokens) receivedTokens = true;
             phase = status.phase;
             last = Date.now();
             onDelta(length, text, status);
-          }, { maxTokens, jsonOutput: this.forceJsonOutput });
+          }, { maxTokens, jsonOutput: this.forceJsonOutput,
+            ...(attempt || jsonRecovery ? { reasoningEffort: 'none', temperature: 0 } : {}) });
         });
     } catch (error) {
-      if (!this.signal.aborted && error.code === 'MODEL_INVALID_JSON' && error.jsonOutput !== true && this.command.config?.protocol === 'chat'
-          && !this.forceJsonOutput && this.command.config?.jsonOutput !== true && this.command.config?.inferenceMode !== 'local') {
+      if (!this.signal.aborted && error.code === 'MODEL_INVALID_JSON' && !jsonRecovery
+          && this.command.config?.protocol === 'chat') {
         this.forceJsonOutput = true;
-        this.event('model.recovering', { reason: 'invalid_json', message: '模型返回格式不符合要求，正在启用 JSON 输出模式重新请求；尚未完成交付。' });
+        this.event('model.recovering', { reason: 'invalid_json', message: '模型响应格式异常，正在按严格 JSON 格式重新生成；尚未完成交付。' });
         return this.generate(roleId, instruction, payload, attempt, true);
       }
-      if (this.signal.aborted || attempt >= 2 || error.code !== 'MODEL_OUTPUT_TRUNCATED') throw error;
-      this.event('model.recovering', { attempt: attempt + 1, maxTokens: recoveryMaxTokens,
+      if (this.signal.aborted || attempt >= 2 || !['MODEL_OUTPUT_TRUNCATED', 'MODEL_OUTPUT_TOO_LARGE'].includes(error.code)) throw error;
+      this.event('model.recovering', { attempt: attempt + 1, maxTokens: recoveryMaxTokens(attempt + 1),
         message: '模型输出超限，正在提高输出额度并精简内容后重试；尚未完成交付。' });
-      return this.generate(roleId, instruction, payload, attempt + 1, jsonRecovery);
+      const recoverFormat = jsonRecovery || (error.code === 'MODEL_OUTPUT_TOO_LARGE' && this.command.config?.protocol === 'chat');
+      if (recoverFormat) this.forceJsonOutput = true;
+      return this.generate(roleId, instruction, payload, attempt + 1, recoverFormat);
     }
   }
   async execute() {
@@ -234,7 +248,7 @@ export class AgentRun {
           this.state.sourceMode === 'files' ? await readAttachments(this.command.selectedFiles, this.directory, this.signal, (type, payload) => {
             if (type === 'input.completed') this.state.attachments = payload.attachments;
             this.event(type, payload);
-          }) : await (this.state.mode === 'rwkv' ? indexProject : scanWorkspace)(this.command.workspace, this.signal, (type, payload) => this.event(type, payload));
+          }, this.state.mode === 'rwkv' ? this.provider : undefined) : await (this.state.mode === 'rwkv' ? indexProject : scanWorkspace)(this.command.workspace, this.signal, (type, payload) => this.event(type, payload));
         if (snapshot.textOnly && this.command.reuseSnapshot) {
           const content = this.state.question;
           const digest = hash(content);
@@ -244,7 +258,7 @@ export class AgentRun {
         }
         if (snapshot.project) {
           this.state.project = true;
-          if (!this.command.reuseSnapshot) await prepareDocuments(snapshot, this.signal, (type, payload) => this.event(type, payload));
+          if (!this.command.reuseSnapshot) await prepareDocuments(snapshot, this.signal, (type, payload) => this.event(type, payload), this.provider);
         }
         if (this.command.reuseSnapshot) {
           for (const [path, file] of Object.entries(snapshot.files)) {
@@ -406,7 +420,7 @@ export class AgentRun {
   async runModel(snapshot, facts, finance, role = null, discussion = [], finalSpeaker = true) {
     const toolLimit = snapshot.project ? 24 : 6;
     const projectInstruction = '\n这是本地目录资料分析任务。按 question 和角色职责分析，不能因选择目录就默认分析软件工程。sourceTexts 是已提供的正文片段，project 是目录元数据与覆盖范围；其他正文需要用工具读取。' +
-      '信息不足时继续查找，工具报错时修正路径或参数。引用仅覆盖提供的正文行，不得把文件名或搜索命中当作通读。带 ocr 标记的来源是图片识别文字，可能错字、漏字或错列；金额、小数点、日期和税号须复核，不把 OCR 当作发票真实性或税务合规证明。以 coverage 中实际成功与失败状态说明范围，不能把 OCR 成功图片再称为未识别；旧版 XLS、OCR 失败及未读部分必须排除。' +
+      'calculator 可使用 expression 单个算式或逗号分隔的多个算式，也可用 expressions 字符串数组，每项独立计算。信息不足时继续查找，工具报错时修正路径或参数。引用仅覆盖提供的正文行，不得把文件名或搜索命中当作通读。带 ocr 标记的来源是图片识别文字，可能错字、漏字或错列；金额、小数点、日期和税号须复核，不把 OCR 当作发票真实性或税务合规证明。以 coverage 中实际成功与失败状态说明范围，不能把 OCR 成功图片再称为未识别；旧版 XLS、OCR 失败及未读部分必须排除。' +
       '财务风险分析先核对合同、发票、收款、数量、单价、金额和日期的关系；结论包含文件、工作表、单元格或行号、原始数值、核算方式及待确认资料。备注中的“异常”只是线索，必须重新核算，算式正确时不能仅凭备注认定错误。区分已核实差异、疑似风险、信息缺失；没有付款期限不认定逾期，没有税务依据不认定税率违规。保留金额单位，未写单位时明确未知。相同哈希文件为重复资料，不代表重复入账，避免重复加总。汇率注明资料日期，不当作实时汇率。' +
       '文件数量以 project.coverage.byExtension 为准。没有同口径的多期数据时明确无法判断变化趋势，不把不同项目的金额差异当作增长。发票金额不直接认定为已确认收入或当期成本；涉及合计、差额和比率时调用 calculator 核算并保留表达式。' +
       '\n工具：list_directory {path:".",offset:0,limit:40} 列出直接子项；find_files {path:".",pattern:"*main*",offset:0,limit:40} 查找文件（* 通配，其他字符按字面匹配）；' +
@@ -452,7 +466,7 @@ export class AgentRun {
       let output;
       try {
         output = await this.trace(role?.id || null, 'tool', request.name, request.arguments ?? {},
-          async () => snapshot.project ? projectTool(request.name, request.arguments, snapshot, facts.evidence, this.signal)
+          async () => snapshot.project ? projectTool(request.name, request.arguments, snapshot, facts.evidence, this.signal, this.provider)
             : analysisTool(request.name, request.arguments, snapshot, facts.evidence),
           { path: request.arguments?.path || facts.evidence.find((source) => source.id === request.arguments?.evidenceId)?.path || '' });
       } catch (error) { if (this.signal.aborted) throw error; output = { error: error.message }; }

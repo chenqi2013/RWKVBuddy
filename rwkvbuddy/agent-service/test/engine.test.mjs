@@ -351,7 +351,7 @@ test('format recovery stops after one retry and never publishes invalid file con
     const state = await new AgentRun({ question: '生成文件', sourceMode: 'text', mode: 'rwkv', outputMode: 'files',
       config: { protocol: 'chat', jsonOutput } }, root, (event) => events.push(event), { provider }).execute();
     assert.equal(state.status, 'failed');
-    assert.equal(calls, jsonOutput ? 1 : 2);
+    assert.equal(calls, 2);
     assert.deepEqual(state.deliverables, []);
     assert.equal(events.some((event) => event.type === 'files.created'), false);
   }
@@ -373,7 +373,7 @@ test('format recovery respects cancellation and does not retry transport failure
     assert.equal(calls, 1);
   }
 });
-test('a response already constrained by automatic JSON mode is not retried again', async (t) => {
+test('a malformed response in automatic JSON mode gets one independent recovery', async (t) => {
   const root = await scratch(t);
   let calls = 0;
   const provider = { generate: async () => {
@@ -383,7 +383,7 @@ test('a response already constrained by automatic JSON mode is not retried again
   const state = await new AgentRun({ question: '你是谁？', sourceMode: 'text', mode: 'rwkv',
     config: { protocol: 'chat', model: 'rwkv7' } }, root, () => {}, { provider }).execute();
   assert.equal(state.status, 'failed');
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
 });
 
 test('truncated file delivery increases output allowance and retries compact files without publishing fragments', async (t) => {
@@ -401,7 +401,7 @@ test('truncated file delivery increases output allowance and retries compact fil
       delta(text.length, text, { phase: 'streaming' });
       throw Object.assign(new Error('输出被截断'), { code: 'MODEL_OUTPUT_TRUNCATED' });
     }
-    assert.equal(options.maxTokens, 16384);
+    assert.equal(options.maxTokens, 32768);
     assert.match(instruction, /200 字/);
     assert.equal(events.some((event) => event.type === 'files.created'), false);
     return { answer: '关键结论已整理。', files: [{ name: '报告.md', content: '# 汇总\n实际结果。' }] };
@@ -412,4 +412,59 @@ test('truncated file delivery increases output allowance and retries compact fil
   assert.equal(state.deliverables.length, 1);
   assert.equal(events.filter((event) => event.type === 'model.recovering').length, 2);
   assert.equal(state.traces.filter((trace) => trace.kind === 'model').at(-1).answerPreview, state.answer);
+});
+
+test('parallel roles each recover malformed JSON after another role enables constrained mode', async t => {
+  const root = await scratch(t);
+  const counts = new Map();
+  const provider = { generate: async (instruction, payload, _signal, _delta, options) => {
+    const count = (counts.get(payload.role) || 0) + 1;
+    counts.set(payload.role, count);
+    if (count === 1) {
+      await new Promise(resolve => setImmediate(resolve));
+      throw Object.assign(new Error('invalid JSON'), { code: 'MODEL_INVALID_JSON' });
+    }
+    assert.equal(options.jsonOutput, true);
+    assert.equal(options.reasoningEffort, 'none');
+    assert.equal(options.temperature, 0);
+    assert.match(instruction, /重新生成一个完整 JSON/);
+    return { answer: payload.role };
+  } };
+  const run = new AgentRun({ question: '分析', mode: 'rwkv', config: { protocol: 'chat' } }, root, () => {}, { provider });
+  const results = await Promise.all([
+    run.generate('a', '分析', { role: 'a' }),
+    run.generate('b', '分析', { role: 'b' }),
+  ]);
+  assert.deepEqual(results, [{ answer: 'a' }, { answer: 'b' }]);
+  assert.deepEqual([...counts.values()], [2, 2]);
+});
+
+test('character overflow retries compact structured output with minimum reasoning', async t => {
+  const root = await scratch(t);
+  let calls = 0;
+  const provider = { generate: async (instruction, _payload, _signal, _delta, options) => {
+    calls++;
+    if (calls === 1) throw Object.assign(new Error('too large'), { code: 'MODEL_OUTPUT_TOO_LARGE' });
+    assert.equal(options.jsonOutput, true);
+    assert.equal(options.reasoningEffort, 'none');
+    assert.match(instruction, /更精简/);
+    return { answer: '已完成' };
+  } };
+  const run = new AgentRun({ question: '分析', mode: 'rwkv', config: { protocol: 'chat' } }, root, () => {}, { provider });
+  assert.deepEqual(await run.generate(null, '分析', {}), { answer: '已完成' });
+  assert.equal(calls, 2);
+});
+
+test('a 16K output limit escalates to 32K and 64K on consecutive truncations', async t => {
+  const root = await scratch(t);
+  const allowances = [];
+  const provider = { generate: async (_instruction, _payload, _signal, _delta, options) => {
+    allowances.push(options.maxTokens);
+    if (allowances.length < 3) throw Object.assign(new Error('截断'), { code: 'MODEL_OUTPUT_TRUNCATED' });
+    assert.equal(options.reasoningEffort, 'none');
+    return { answer: '完整回答' };
+  } };
+  const run = new AgentRun({ question: '分析', mode: 'rwkv', config: { protocol: 'chat', maxTokens: 16384 } }, root, () => {}, { provider });
+  assert.deepEqual(await run.generate(null, '分析', {}), { answer: '完整回答' });
+  assert.deepEqual(allowances, [undefined, 32768, 65536]);
 });

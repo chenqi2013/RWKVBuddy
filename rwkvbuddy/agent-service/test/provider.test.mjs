@@ -288,7 +288,7 @@ test('recovery output allowance overrides request tokens without changing saved 
   config.maxTokens = 16384;
   await provider.generate('较长回答', {}, new AbortController().signal);
   await provider.generate('达到应用上限', {}, new AbortController().signal, () => {}, { maxTokens: 32768 });
-  assert.deepEqual(limits, [4096, 8192, 16384, 16384]);
+  assert.deepEqual(limits, [4096, 8192, 16384, 32768]);
   config.maxTokens = 4096;
   assert.equal(config.maxTokens, 4096);
 });
@@ -346,4 +346,68 @@ test('reasoning-only deltas update token metrics before public output without ex
   assert.ok((await received).completionTokens > 0);
   release();
   assert.deepEqual(await pending, { ok: true });
+});
+
+test('model protocol wrappers are unwrapped across SSE chunks and reasoning stays private', async t => {
+  const raw = '<|message_model|><|content_thinking|>private internal content<|end_message|>' +
+    '<|message_model|><|content_text|>{"progress":"正在核对","answer":"公开结果"}<|end_message|>';
+  const baseUrl = await server(t, async (request, response) => {
+    await body(request);
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    for (let offset = 0; offset < raw.length; offset += 3) {
+      response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: raw.slice(offset, offset + 3) } }] })}\n\n`);
+    }
+    response.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+  });
+  const pieces = [];
+  const result = await new Provider({ baseUrl, protocol: 'chat', model: 'inkling-2-mini' }, new Pool(1))
+    .generate('分析', {}, new AbortController().signal, (_length, text) => pieces.push(text));
+  assert.deepEqual(result, { progress: '正在核对', answer: '公开结果' });
+  assert.ok(pieces.every(text => !text.includes('private internal')));
+});
+
+test('native tool envelopes preserve arguments and literal control tokens inside JSON', async t => {
+  const outputs = [
+    '<|content_invoke_tool_json|>{"name":"calculator","arguments":{"expression":"3200+2040"}}<|end_message|>',
+    JSON.stringify({ answer: 'literal <|content_thinking|> and <|end_message|>' }),
+    '<|content_invoke_tool_json|>{"name""":"calculator"}<|end_message|>',
+  ];
+  const baseUrl = await server(t, async (request, response) => {
+    await body(request);
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ choices: [{ message: { content: outputs.shift() }, finish_reason: 'stop' }] }));
+  });
+  const provider = new Provider({ baseUrl, protocol: 'chat', model: 'inkling-2-mini' }, new Pool(1));
+  assert.deepEqual(await provider.generate('分析', {}, new AbortController().signal),
+    { tool: 'calculator', arguments: { expression: '3200+2040' } });
+  assert.equal((await provider.generate('分析', {}, new AbortController().signal)).answer,
+    'literal <|content_thinking|> and <|end_message|>');
+  await assert.rejects(provider.generate('分析', {}, new AbortController().signal), { code: 'MODEL_INVALID_JSON' });
+});
+
+test('character-limited responses have a distinct recoverable error', async t => {
+  const baseUrl = await server(t, async (request, response) => {
+    await body(request);
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ answer: 'x'.repeat(65000) }) } }] }));
+  });
+  await assert.rejects(new Provider({ baseUrl, protocol: 'chat', model: 'test' }, new Pool(1))
+    .generate('分析', {}, new AbortController().signal), { code: 'MODEL_OUTPUT_TOO_LARGE' });
+});
+
+test('extended output budgets reach the request and accept larger complete file responses', async t => {
+  let requested;
+  const content = 'x'.repeat(70000);
+  const baseUrl = await server(t, async (request, response) => {
+    requested = await body(request);
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({
+      answer: '已生成', files: [{ name: 'report.txt', content }],
+    }) }, finish_reason: 'stop' }] }));
+  });
+  const config = { baseUrl, protocol: 'chat', model: 'test', maxTokens: 65536 };
+  const result = await new Provider(config, new Pool(1)).generate('生成文件', {}, new AbortController().signal);
+  assert.equal(requested.max_tokens, 65536);
+  assert.equal(result.files[0].content.length, 70000);
+  assert.equal(config.maxTokens, 65536);
 });

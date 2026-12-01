@@ -113,6 +113,14 @@ class AgentController extends ChangeNotifier {
       : '${usesLocalModel ? '本地模型' : '在线 API'} · ${config['name'] as String? ?? '模型服务'}';
   String get reportPath => run?['reportPath'] as String? ?? '';
   String get runId => run?['id'] as String? ?? '';
+  Json? get ocrProgress => run?['ocrProgress'] is Map
+      ? Map<String, dynamic>.from(run!['ocrProgress'] as Map)
+      : null;
+  bool get recognizingImages =>
+      run?['status'] == 'running' &&
+      (ocrProgress?['total'] as num? ?? 0) > 0 &&
+      ocrProgress?['phase'] != 'completed';
+
   Json? get generationSpeed {
     final models = traces.where((trace) => trace['kind'] == 'model').toList();
     if (models.isEmpty) return null;
@@ -332,6 +340,9 @@ class AgentController extends ChangeNotifier {
         run?['messages'] = messages;
       case 'plan.created':
         run?['template'] = payload['template'];
+      case 'input.ocr_progress':
+      case 'input.ocr_delta':
+        run?['ocrProgress'] = Map<String, dynamic>.from(payload);
       case 'input.completed':
         run?['attachments'] = payload['attachments'];
       case 'input.coverage':
@@ -365,7 +376,8 @@ class AgentController extends ChangeNotifier {
     }
     if (event['runId'] == runId &&
         event['type'] != 'run.started' &&
-        event['type'] != 'trace.delta') {
+        event['type'] != 'trace.delta' &&
+        event['type'] != 'input.ocr_delta') {
       events.add(event);
       if (events.length > 1200) events.removeAt(0);
     }

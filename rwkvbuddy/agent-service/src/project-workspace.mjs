@@ -1,13 +1,15 @@
+import { createOcrProgress } from './image-ocr.mjs';
 import { readdir, lstat, realpath, open } from 'node:fs/promises';
 import { resolve, join, relative, extname, dirname, basename, isAbsolute } from 'node:path';
 import { skip, extensions, manifestNames, sourcePriority, ignoredPaths, hash } from './workspace.mjs';
 import { calculate } from './analysis-tools.mjs';
-import { checkAbort } from './runtime.mjs';
+import { Pool, checkAbort } from './runtime.mjs';
 import { parseDocument, imageExtensions } from './attachments.mjs';
 
 const documents = new Set(['.pdf', '.docx', '.xlsx', ...imageExtensions]);
 const prose = new Set(['.txt', '.md', '.csv', '.tsv', ...documents]);
 const pendingReads = new WeakMap();
+const pendingExtractions = new WeakMap();
 
 export function promptWorkspace(question) {
   const text = question.trim();
@@ -83,15 +85,15 @@ function page(items, args, max = 100) {
   const entries = items.slice(offset, offset + limit);
   return { entries, total: items.length, offset, hasMore: offset + limit < items.length, nextOffset: offset + limit < items.length ? offset + limit : null };
 }
-async function content(snapshot, path, signal) {
+async function content(snapshot, path, signal, provider, onDelta) {
   let pending = pendingReads.get(snapshot);
   if (!pending) { pending = new Map(); pendingReads.set(snapshot, pending); }
   if (pending.has(path)) return pending.get(path);
-  const operation = loadContent(snapshot, path, signal);
+  const operation = loadContent(snapshot, path, signal, provider, onDelta);
   pending.set(path, operation);
   try { return await operation; } finally { pending.delete(path); }
 }
-async function loadContent(snapshot, path, signal) {
+async function loadContent(snapshot, path, signal, provider, onDelta) {
   checkAbort(signal);
   if (snapshot.files[path]) return snapshot.files[path];
   if (!snapshot.index[path]?.readable) throw new Error(`文件未索引或不支持文本读取：${path}。请用 find_files 确认路径。`);
@@ -119,8 +121,21 @@ async function loadContent(snapshot, path, signal) {
   const digest = hash(buffer);
   const cached = imageExtensions.has(extname(path).toLowerCase())
     ? Object.values(snapshot.files).find(file => file.hash === digest && file.ocr) : null;
-  const parsed = cached ? { content: cached.content, ocr: cached.ocr, partial: cached.partial, warnings: [] }
-    : await parseDocument(buffer, extname(path).toLowerCase(), signal);
+  let parsed;
+  if (cached) {
+    parsed = { content: cached.content, ocr: cached.ocr, partial: cached.partial, warnings: [] };
+  } else {
+    let extractions = pendingExtractions.get(snapshot);
+    if (!extractions) { extractions = new Map(); pendingExtractions.set(snapshot, extractions); }
+    const key = imageExtensions.has(extname(path).toLowerCase()) ? `image:${digest}` : `${extname(path)}:${digest}`;
+    let operation = extractions.get(key);
+    if (!operation) {
+      operation = parseDocument(buffer, extname(path).toLowerCase(), signal, provider, onDelta);
+      extractions.set(key, operation);
+    }
+    try { parsed = await operation; }
+    finally { if (extractions.get(key) === operation) extractions.delete(key); }
+  }
   const text = parsed.content;
   const total = Object.values(snapshot.files).reduce((sum, f) => sum + Buffer.byteLength(f.content), 0);
   if (total + Buffer.byteLength(text) > 16 * 1024 * 1024) throw new Error('本轮读取达到 16 MB 上限，请缩小搜索范围');
@@ -186,11 +201,12 @@ export function projectCoverage(snapshot) {
     partial: Boolean(excluded.length || unread.length || incomplete.length) };
 }
 
-export async function prepareDocuments(snapshot, signal, send = () => {}) {
+export async function prepareDocuments(snapshot, signal, send = () => {}, provider) {
   if (snapshot.workspaceKind !== 'documents') return;
   let bytes = 0, count = 0, images = 0, imageBytes = 0;
   const entries = Object.entries(snapshot.index).sort(([first], [second]) =>
     Number(imageExtensions.has(extname(first).toLowerCase())) - Number(imageExtensions.has(extname(second).toLowerCase())));
+  const selected = [];
   for (const [path, item] of entries) {
     if (!item.readable) continue;
     const image = imageExtensions.has(extname(path).toLowerCase());
@@ -201,18 +217,36 @@ export async function prepareDocuments(snapshot, signal, send = () => {}) {
       if (count >= 20 || bytes + item.bytes > 20 * 1024 * 1024) continue;
       count++; bytes += item.bytes;
     }
+    selected.push([path, item]);
+  }
+  const progress = createOcrProgress(images, send);
+  const originalPaths = Object.keys(snapshot.files);
+  const pool = new Pool(provider?.pool?.limit ?? 1);
+  const results = await Promise.allSettled(selected.map(([path, item]) => pool.use(async () => {
+    const image = imageExtensions.has(extname(path).toLowerCase());
+    const onOcrDelta = image ? progress.start(path) : undefined;
     send('input.file_started', { name: path, summary: image ? `正在识别图片文字（OCR）：${path}` : `正在解析：${path}` });
     try {
-      const file = await content(snapshot, path, signal);
+      const file = await content(snapshot, path, signal, provider, onOcrDelta);
+      if (image) progress.finish(path, true);
       send('input.file_parsed', { name: path, lines: file.lines, ...(file.ocr ? { ocr: file.ocr } : {}),
         summary: `${file.ocr ? 'OCR 已识别' : '已解析'}：${path} · ${file.lines} 行` });
     } catch (error) {
       checkAbort(signal);
+      if (image) progress.finish(path, false);
       item.readable = false; item.reason = error.message;
       snapshot.warnings.push(`${path} 未纳入分析：${error.message}`);
       send('input.file_rejected', { name: path, error: error.message });
     }
-  }
+  }, signal)));
+  checkAbort(signal);
+  const rejected = results.find(result => result.status === 'rejected');
+  if (rejected) throw rejected.reason;
+  // Completion order must not change the initial evidence ordering.
+  const paths = [...new Set([...originalPaths, ...selected.map(([path]) => path)])];
+  snapshot.files = Object.fromEntries(paths.filter(path => snapshot.files[path]).map(path => [path, snapshot.files[path]]));
+  snapshot.inputHashes = Object.fromEntries(Object.keys(snapshot.files).map(path => [path, snapshot.inputHashes[path]]));
+  snapshot.snapshotHash = hash(JSON.stringify(snapshot.inputHashes));
 }
 
 export function documentFacts(snapshot) {
@@ -238,13 +272,13 @@ export function documentFacts(snapshot) {
   if (Object.values(snapshot.files).some(file => file.ocr)) warnings.push('含图片 OCR 的初始正文合计最多 12000 字符；其他已解析文字需通过 read_file 按需读取，不代表已经通读。');
   return { evidence, files, warnings, sourceMode: 'directory' };
 }
-export async function projectTool(name, args, snapshot, evidence, signal) {
+export async function projectTool(name, args, snapshot, evidence, signal, provider) {
   checkAbort(signal);
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('工具参数须为对象');
-  if (name === 'calculator') return calculate(args.expression);
+  if (name === 'calculator') return calculate(args.expressions ?? args.expression);
   if (name === 'read_file') {
     const path = localPath(args.path ?? evidence.find((e) => e.id === args.evidenceId)?.path);
-    const file = await content(snapshot, path, signal);
+    const file = await content(snapshot, path, signal, provider);
     const lines = file.content.split(/\r?\n/);
     const start = bounded(args.startLine, 1, Math.max(1, lines.length + 1));
     if (start > lines.length) throw new Error(`起始行超出文件范围，共 ${lines.length} 行`);
@@ -283,7 +317,7 @@ export async function projectTool(name, args, snapshot, evidence, signal) {
       checkAbort(signal);
       const path = files[cursor];
       let file;
-      try { file = await content(snapshot, path, signal); } catch (error) { checkAbort(signal); errors.push({ path, error: error.message }); continue; }
+      try { file = await content(snapshot, path, signal, provider); } catch (error) { checkAbort(signal); errors.push({ path, error: error.message }); continue; }
       scannedFiles++; bytes += Buffer.byteLength(file.content);
       const hits = file.content.split(/\r?\n/).flatMap((text, i) => text.toLowerCase().includes(args.query.toLowerCase()) ? [{ line: i + 1, text: text.slice(0, 500) }] : []);
       const remaining = limit - matches.length;
