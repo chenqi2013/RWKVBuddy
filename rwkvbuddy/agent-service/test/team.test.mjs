@@ -205,7 +205,9 @@ test('unreadable local files are disclosed to all experts and never replaced wit
   } };
   const command = { question: '分析所选文件', mode: 'rwkv', sourceMode: 'files', selectedFiles: [good, bad], team };
   const partial = await new AgentRun(command, join(root, 'runs'), () => {}, { provider }).execute();
-  assert.equal(partial.status, 'partial', partial.error);
+  assert.equal(partial.status, 'completed', partial.error);
+  assert.ok(partial.messages.every(message => message.status === 'completed'));
+  assert.ok(partial.attachments.some(item => item.status === 'rejected'));
   assert.equal(calls, 3);
   assert.match(partial.report, /损坏.pdf/);
   const failed = await new AgentRun({ ...command, selectedFiles: [bad] }, join(root, 'runs'), () => {}, { provider }).execute();

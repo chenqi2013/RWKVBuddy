@@ -67,7 +67,9 @@ test('assigned @全体 shares real directory documents with every expert and dis
     ] } }, join(root, 'runs'), event => events.push(event), { provider }).execute();
   assert.deepEqual(new Set(seen), new Set(['finance', 'data', 'risk', 'host']));
   assert.equal(Object.keys(state.tasks).length, 3);
-  assert.equal(state.status, 'partial', state.error);
+  assert.equal(state.status, 'completed', state.error);
+  assert.equal(state.coverage.partial, true);
+  assert.ok(state.messages.every(message => message.status === 'completed'));
   assert.equal(state.coverage.total, 6);
   assert.equal(state.coverage.provided, 4);
   assert.deepEqual(state.coverage.unread, []);
@@ -84,7 +86,7 @@ test('assigned @全体 shares real directory documents with every expert and dis
 
 test('preparation and initial context limits leave unread and truncated documents visible', async t => {
   const { workspace } = await fixture(t);
-  for (let i = 0; i < 22; i++) await writeFile(join(workspace, `${String(i).padStart(2, '0')}.txt`), '金额 123\n'.repeat(2500));
+  for (let i = 0; i < 22; i++) await writeFile(join(workspace, `${String(i).padStart(2, '0')}.txt`), `资料编号 ${i}\n` + '金额 123\n'.repeat(2500));
   const snapshot = await indexProject(workspace);
   await prepareDocuments(snapshot);
   const facts = documentFacts(snapshot);

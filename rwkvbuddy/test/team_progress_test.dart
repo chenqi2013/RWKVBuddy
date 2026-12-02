@@ -208,18 +208,7 @@ void main() {
           ),
         );
         await tester.pump(const Duration(milliseconds: 300));
-        // Process details are opt-in so parallel cards prioritize the answers.
-        for (final id in ['a', 'b']) {
-          await tester.tap(
-            find
-                .descendant(
-                  of: find.byKey(ValueKey('role-process-group-$id')),
-                  matching: find.byType(ListTile),
-                )
-                .first,
-          );
-          await tester.pump(const Duration(milliseconds: 300));
-        }
+        // Active roles reveal their own execution details automatically.
         final a = find.byKey(const ValueKey('role-traces-a'));
         final b = find.byKey(const ValueKey('role-traces-b'));
         expect(

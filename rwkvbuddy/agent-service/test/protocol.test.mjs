@@ -32,6 +32,38 @@ function launch(directory) {
   });
   return { child, events, wait, send: (value) => child.stdin.write(`${JSON.stringify(value)}\n`) };
 }
+
+test('saved successful team replies upgrade coverage-only partial status without rewriting history', { timeout: 15000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'buddy-summary-compat-'));
+  const id = '11111111-1111-4111-8111-111111111111';
+  await mkdir(join(root, id));
+  const path = join(root, id, 'run.json');
+  const original = JSON.stringify({ id, workspace: '', mode: 'rwkv', question: '核对资料',
+    createdAt: '2026-12-02T00:00:00Z', status: 'partial', error: '', team: { name: '团队' },
+    answer: '汇总已提交', messages: [
+      { roleId: 'expert', status: 'completed', content: '已核对' },
+      { roleId: 'host', status: 'completed', content: '汇总已提交', final: true },
+    ], coverage: { total: 2, parsed: 2, provided: 1, excluded: [],
+      unread: ['copy.png'], incomplete: [], duplicates: [['original.png', 'copy.png']], partial: true } });
+  await writeFile(path, original);
+  const service = launch(root);
+  t.after(async () => {
+    service.child.kill();
+    assert.equal(dirname(resolve(root)), resolve(tmpdir()));
+    assert.ok(root.split(/[\\/]/).at(-1).startsWith('buddy-summary-compat-'));
+    await rm(root, { recursive: true, force: true });
+  });
+  await service.wait('service.ready');
+  service.send({ type: 'load', runId: id });
+  const loaded = (await service.wait('run.loaded')).payload.run;
+  assert.equal(loaded.status, 'completed');
+  assert.equal(loaded.coverage.covered, 2);
+  assert.deepEqual(loaded.coverage.unread, []);
+  assert.equal(loaded.coverage.reused.length, 1);
+  assert.equal(await readFile(path, 'utf8'), original);
+  service.send({ type: 'shutdown' });
+  await new Promise(done => service.child.once('exit', done));
+});
 test('JSONL service works with Unicode paths, persists history across restart, exports, and shuts down', { timeout: 20000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'rwkvbuddy-protocol-'));
   const data = join(root, '中文 运行记录');

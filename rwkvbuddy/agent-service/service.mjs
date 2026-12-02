@@ -11,6 +11,8 @@ import { defaultConnection } from './src/defaults.mjs';
 import { promptWorkspace } from './src/project-workspace.mjs';
 import { LocalModels } from './src/local-model.mjs';
 import { HistoryStore } from './src/history-store.mjs';
+import { savedGenerationStatus } from './src/run-status.mjs';
+import { contentCoverage } from './src/content-coverage.mjs';
 
 const legacyMacRoot = join(homedir(), '.local', 'share', 'RWKVBuddy', 'runs');
 const dataRoot = process.env.RWKVBUDDY_DATA_DIR || (process.platform === 'darwin' && existsSync(legacyMacRoot) ? legacyMacRoot :
@@ -40,6 +42,8 @@ const savedRun = (id) => {
     state.status = 'interrupted';
     state.error = '上次运行已中断；已保存成果仍可查看，可重新发起任务。';
   }
+  state.status = savedGenerationStatus(state);
+  if (state.coverage) state.coverage = contentCoverage(state.coverage);
   return state;
 };
 function history() {

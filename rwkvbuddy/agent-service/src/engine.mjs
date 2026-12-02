@@ -10,6 +10,7 @@ import { analysisTool } from './analysis-tools.mjs';
 import { createDeliverables, deliveryInstruction } from './deliverables.mjs';
 import { modelProgress } from './model-progress.mjs';
 import { toolRequest } from './tool-request.mjs';
+import { teamGenerationComplete } from './run-status.mjs';
 import { indexProject, projectOverview, projectTool, promptWorkspace, resolveProjectPath, prepareDocuments, documentFacts, projectCoverage } from './project-workspace.mjs';
 
 function luaVerification(role, facts) {
@@ -316,7 +317,9 @@ export class AgentRun {
       }
       checkAbort(this.signal);
       if (snapshot.project) this.updateCoverage(snapshot);
-      this.state.status = this.state.coverage?.partial || this.state.attachments.some((item) => item.status === 'rejected' || item.partial) || (finance.isFinance && !facts.cash.length) || this.state.messages.some(message => message.status === 'failed') ? 'partial' : 'completed';
+      this.state.status = this.state.team
+        ? teamGenerationComplete(this.state) ? 'completed' : 'partial'
+        : this.state.coverage?.partial || this.state.attachments.some((item) => item.status === 'rejected' || item.partial) || (finance.isFinance && !facts.cash.length) ? 'partial' : 'completed';
     } catch (error) {
       this.state.status = this.signal.aborted ? 'cancelled' : this.state.answer || this.state.messages.some(message => message.status === 'completed') ? 'partial' : 'failed';
       this.state.error = this.timedOut ? '本角色分析达到 30 分钟上限，请缩小范围后继续' : this.signal.aborted ? '任务已取消' : error.message;
@@ -551,9 +554,11 @@ export class AgentRun {
     if (this.state.deliverables.length) lines.push('## 成果文件', '', ...this.state.deliverables.map((file) => `- ${file.name} · ${file.bytes} 字节`), '');
     if (this.state.coverage) {
       const c = this.state.coverage;
-      lines.push('## 分析范围', '', `共 ${c.total} 个文件；已解析 ${c.parsed} 个（其中图片 OCR ${c.ocr || 0} 个），已提供正文 ${c.provided} 个；未读取 ${c.unread.length} 个，部分正文 ${c.incomplete.length} 个，不支持或解析失败 ${c.excluded.length} 个。`,
-        ...c.excluded.map(item => `- 未分析 ${item.path}：${item.reason}`),
-        ...c.unread.map(path => `- 未读取：${path}`), ...c.incomplete.map(path => `- 仅部分正文：${path}`),
+      lines.push('## 分析范围', '', `共 ${c.total} 个文件；已提取文字 ${c.parsed} 个（其中图片 OCR ${c.ocr || 0} 个），本轮已提供 ${c.covered ?? c.provided} 个（含相同内容复用 ${(c.reused || []).length} 个）；可按需查阅 ${c.unread.length} 个，使用内容节选 ${c.incomplete.length} 个，无法处理 ${c.excluded.length} 个。`,
+        '生成完成表示角色回答已完成；结论范围以本轮实际获得的正文为准。可按需查阅表示正文尚未提供给本轮模型，内容节选表示仅提供了部分段落或行；两者不等于解析失败。',
+        ...c.excluded.map(item => `- 无法处理 ${item.path}：${item.reason}`),
+        ...c.unread.map(path => `- 可按需查阅：${path}`), ...c.incomplete.map(path => `- 本轮使用节选：${path}`),
+        ...(c.reused || []).map(item => `- 相同内容已复用：${item.path} → ${item.sourcePath}${item.partial ? '（本轮使用节选）' : ''}`),
         ...c.duplicates.map(group => `- 相同内容资料（不能重复加总，也不能据此认定重复入账）：${group.join('、')}`), '');
     }
     if (this.state.warnings.length) lines.push('## 读取提示', '', ...this.state.warnings.map((warning) => `- ${warning}`), '');

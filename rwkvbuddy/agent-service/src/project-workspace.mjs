@@ -5,6 +5,7 @@ import { skip, extensions, manifestNames, sourcePriority, ignoredPaths, hash } f
 import { calculate } from './analysis-tools.mjs';
 import { Pool, checkAbort } from './runtime.mjs';
 import { parseDocument, imageExtensions } from './attachments.mjs';
+import { contentCoverage } from './content-coverage.mjs';
 
 const documents = new Set(['.pdf', '.docx', '.xlsx', ...imageExtensions]);
 const prose = new Set(['.txt', '.md', '.csv', '.tsv', ...documents]);
@@ -197,11 +198,11 @@ export function projectCoverage(snapshot) {
     if (!groups.has(file.hash)) groups.set(file.hash, []);
     groups.get(file.hash).push(path);
   }
-  return { total: files.length, byExtension, readable: files.filter(([, item]) => item.readable).length,
+  return contentCoverage({ total: files.length, byExtension, readable: files.filter(([, item]) => item.readable).length,
     parsed: Object.keys(snapshot.files).length, ocr: Object.values(snapshot.files).filter(file => file.ocr).length,
     provided: evidence.length, excluded, unread: unread.map(([path]) => path), incomplete,
     duplicates: [...groups.values()].filter(group => group.length > 1),
-    partial: Boolean(excluded.length || unread.length || incomplete.length) };
+    partial: Boolean(excluded.length || unread.length || incomplete.length) });
 }
 
 export async function prepareDocuments(snapshot, signal, send = () => {}, provider) {

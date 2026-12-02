@@ -15,29 +15,49 @@ class InputCoverage extends StatelessWidget {
     final unread = coverage['unread'] as List? ?? [];
     final incomplete = coverage['incomplete'] as List? ?? [];
     final duplicates = coverage['duplicates'] as List? ?? [];
+    final reused = coverage['reused'] as List? ?? [];
+    final hasLimits = unread.isNotEmpty || incomplete.isNotEmpty;
     return Card(
-      color: coverage['partial'] == true
+      color: excluded.isNotEmpty
           ? const Color(0xFFFFF8E9)
+          : hasLimits
+          ? const Color(0xFFF3F6FA)
           : const Color(0xFFF1F7F3),
       child: ExpansionTile(
         title: Text(
-          '分析范围 · 共 ${coverage['total']} 个文件',
+          '资料使用情况 · 共 ${coverage['total']} 个文件',
           style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
         ),
         subtitle: Text(
-          '已解析 ${coverage['parsed']} · 已提供正文 ${coverage['provided']} · '
-          '未读取 ${unread.length} · 部分正文 ${incomplete.length} · 未分析 ${excluded.length}'
+          '已提取文字 ${coverage['parsed']} · 本轮已提供 ${coverage['covered'] ?? coverage['provided']}'
+          '${reused.isNotEmpty ? ' · 相同内容复用 ${reused.length}' : ''}'
+          '${unread.isNotEmpty ? ' · 可按需查阅 ${unread.length}' : ''}'
+          '${incomplete.isNotEmpty ? ' · 使用内容节选 ${incomplete.length}' : ''}'
+          '${excluded.isNotEmpty ? ' · 无法处理 ${excluded.length}' : ''}'
           '${(coverage['ocr'] as num? ?? 0) > 0 ? '\n图片 OCR ${coverage['ocr']} 个；金额、日期及表格列需对照原图核验。' : ''}'
-          '${coverage['partial'] == true ? '\n本轮仅覆盖部分资料，不能据此判断全部文件无风险。' : ''}',
+          '${hasLimits || excluded.isNotEmpty ? '\n生成完成表示回答已完成；结论范围以本轮实际获得的正文为准。' : ''}',
           style: const TextStyle(fontSize: 12),
         ),
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        expandedAlignment: Alignment.centerLeft,
         expandedCrossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (hasLimits)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 8),
+              child: Text(
+                '“可按需查阅”：正文尚未提供给本轮模型，不等于解析失败。\n“内容节选”：本轮只使用了部分段落或行，未覆盖整份正文。可继续提问，要求核对指定文件。',
+                style: TextStyle(fontSize: 12, height: 1.6),
+              ),
+            ),
           for (final item in excluded)
-            SelectableText('未分析：${item['path']} · ${item['reason']}'),
-          for (final path in unread) SelectableText('未读取：$path'),
-          for (final path in incomplete) SelectableText('仅部分正文：$path'),
+            SelectableText('无法处理：${item['path']} · ${item['reason']}'),
+          for (final path in unread) SelectableText('可按需查阅：$path'),
+          for (final path in incomplete) SelectableText('本轮使用节选：$path'),
+          for (final item in reused)
+            SelectableText(
+              '相同内容已复用：${item['path']} → ${item['sourcePath']}${item['partial'] == true ? '（本轮使用节选）' : ''}',
+            ),
           for (final group in duplicates)
             SelectableText(
               '相同内容资料：${(group as List).join('、')}。避免重复加总；这不代表重复入账。',

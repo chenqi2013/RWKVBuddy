@@ -4,6 +4,7 @@ import 'agent_controller.dart';
 import 'team_builder.dart';
 import 'trace_view.dart';
 import 'usage_summary.dart';
+import 'role_content.dart';
 
 const _memberColors = [
   Color(0xFF7667A0),
@@ -452,29 +453,26 @@ class TeamConversation extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (ownRecords.isNotEmpty)
-                  ExpansionTile(
+                  RoleProcessPanel(
                     key: ValueKey(
                       'role-process-${turn['id']}-${message['id']}',
                     ),
-                    tilePadding: EdgeInsets.zero,
-                    initiallyExpanded: false,
-                    title: Text(
-                      '执行过程 · ${ownRecords.length} 步',
-                      style: const TextStyle(fontSize: 12),
+                    live: running,
+                    latestStep: ownRecords.last['id'] as String,
+                    steps: ownRecords.length,
+                    scrollId:
+                        'role-process-scroll-${turn['id']}-${message['id']}',
+                    child: TraceView(
+                      key: ValueKey('role-traces-${message['id']}'),
+                      agent: agent,
+                      turn: turn,
+                      traceIds: ownRecords
+                          .map((record) => record['id'] as String)
+                          .toSet(),
+                      showHeading: false,
+                      showAnswerDraft: false,
+                      onExport: onExportTrace ?? () {},
                     ),
-                    children: [
-                      TraceView(
-                        key: ValueKey('role-traces-${message['id']}'),
-                        agent: agent,
-                        turn: turn,
-                        traceIds: ownRecords
-                            .map((record) => record['id'] as String)
-                            .toSet(),
-                        showHeading: false,
-                        showAnswerDraft: false,
-                        onExport: onExportTrace ?? () {},
-                      ),
-                    ],
                   ),
                 Container(
                   width: double.infinity,
@@ -488,56 +486,54 @@ class TeamConversation extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       if (content.isNotEmpty || draft.isNotEmpty)
-                        ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxHeight: message['roleId'] == 'host'
-                                ? double.infinity
-                                : 360,
+                        LiveRoleScroll(
+                          key: ValueKey(
+                            'role-answer-follow-${turn['id']}-${message['id']}',
                           ),
-                          child: SingleChildScrollView(
-                            primary: false,
-                            child: MarkdownBody(
-                              data: content.isNotEmpty ? content : draft,
-                              selectable: true,
-                              styleSheet:
-                                  MarkdownStyleSheet.fromTheme(
-                                    Theme.of(context),
-                                  ).copyWith(
-                                    p: const TextStyle(
-                                      fontSize: 13,
-                                      height: 1.75,
-                                      color: Color(0xFF303932),
-                                    ),
-                                    h1: const TextStyle(
-                                      fontSize: 19,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                    h2: const TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                    h3: const TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                    blockSpacing: 12,
-                                    tableHead: const TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                    tableBody: const TextStyle(
-                                      fontSize: 12,
-                                      height: 1.6,
-                                    ),
-                                    tableColumnWidth:
-                                        const IntrinsicColumnWidth(),
-                                    tableCellsPadding: const EdgeInsets.all(10),
-                                    tableBorder: TableBorder.all(
-                                      color: const Color(0xFFDCE5DF),
-                                    ),
-                                    tableHeadAlign: TextAlign.left,
+                          id: 'role-answer-scroll-${turn['id']}-${message['id']}',
+                          live: running,
+                          maxHeight: message['roleId'] == 'host' ? 520 : 360,
+                          child: MarkdownBody(
+                            data: content.isNotEmpty ? content : draft,
+                            selectable: true,
+                            styleSheet:
+                                MarkdownStyleSheet.fromTheme(
+                                  Theme.of(context),
+                                ).copyWith(
+                                  p: const TextStyle(
+                                    fontSize: 13,
+                                    height: 1.75,
+                                    color: Color(0xFF303932),
                                   ),
-                            ),
+                                  h1: const TextStyle(
+                                    fontSize: 19,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                  h2: const TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  h3: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  blockSpacing: 12,
+                                  tableHead: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  tableBody: const TextStyle(
+                                    fontSize: 12,
+                                    height: 1.6,
+                                  ),
+                                  tableColumnWidth:
+                                      const IntrinsicColumnWidth(),
+                                  tableCellsPadding: const EdgeInsets.all(10),
+                                  tableBorder: TableBorder.all(
+                                    color: const Color(0xFFDCE5DF),
+                                  ),
+                                  tableHeadAlign: TextAlign.left,
+                                ),
                           ),
                         ),
                       if (running) ...[
