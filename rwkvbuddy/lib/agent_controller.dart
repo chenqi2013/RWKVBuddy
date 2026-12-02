@@ -67,6 +67,8 @@ class AgentController extends ChangeNotifier {
   String _preferencesError = '';
   int _defaultConnectionVersion = 0;
   bool connected = false;
+  bool historyLoading = false;
+  int _historyVersion = 0;
   final _secureStorage = connectionStorage;
   final Map<String, Completer<Json>> _requests = {};
   List<Json> connections = [];
@@ -197,7 +199,9 @@ class AgentController extends ChangeNotifier {
   }
 
   Future<String> _findService() async {
-    final overridden = Platform.environment['RWKVBUDDY_SERVICE_DIR'];
+    final overridden =
+        serviceEnvironment?['RWKVBUDDY_SERVICE_DIR'] ??
+        Platform.environment['RWKVBUDDY_SERVICE_DIR'];
     final exe = File(Platform.resolvedExecutable).parent.path;
     for (final path in [
       ?overridden,
@@ -215,10 +219,13 @@ class AgentController extends ChangeNotifier {
   Future<void> connect() async {
     if (_connecting || connected || _disposed) return;
     _connecting = true;
+    historyLoading = true;
+    final historyVersion = ++_historyVersion;
     error = '';
     update();
     try {
       final root = await _findService();
+      unawaited(_preloadHistory(root, historyVersion));
       final bundled =
           '$root${Platform.pathSeparator}runtime${Platform.pathSeparator}${Platform.isWindows ? 'node.exe' : 'node'}';
       final node = await File(bundled).exists() ? bundled : 'node';
@@ -255,6 +262,7 @@ class AgentController extends ChangeNotifier {
         process.exitCode.then((code) {
           if (_disposed || _process != process) return;
           connected = false;
+          historyLoading = false;
           busy = false;
           _process = null;
           error = '本地执行服务已退出（$code），可点击重新连接。';
@@ -270,9 +278,59 @@ class AgentController extends ChangeNotifier {
       );
     } catch (exception) {
       error = '无法启动本地服务：$exception';
+      historyLoading = false;
     } finally {
       _connecting = false;
       update();
+    }
+  }
+
+  Future<void> _preloadHistory(String serviceRoot, int version) async {
+    try {
+      final env = {...Platform.environment, ...?serviceEnvironment};
+      final home = env[Platform.isWindows ? 'USERPROFILE' : 'HOME'] ?? '';
+      String directory;
+      if (dataRoot.isNotEmpty) {
+        directory = dataRoot;
+      } else if ((env['RWKVBUDDY_DATA_DIR'] ?? '').isNotEmpty) {
+        final override = env['RWKVBUDDY_DATA_DIR']!;
+        directory = File(override).isAbsolute
+            ? override
+            : '$serviceRoot/$override';
+      } else if (Platform.isMacOS &&
+          await Directory('$home/.local/share/RWKVBuddy/runs').exists()) {
+        directory = '$home/.local/share/RWKVBuddy/runs';
+      } else {
+        final parent =
+            env['APPDATA'] ??
+            (Platform.isMacOS
+                ? '$home/Library/Application Support'
+                : '$home/.local/share');
+        directory = '$parent/RWKVBuddy/runs';
+      }
+      final file = File('$directory/history-index.json');
+      if (!await file.exists() || await file.length() > 4 * 1024 * 1024) return;
+      final cache = jsonDecode(await file.readAsString());
+      if (cache is! Map || cache['version'] != 1 || cache['runs'] is! List) {
+        return;
+      }
+      final rows = _maps(cache['runs'])
+          .where(
+            (row) =>
+                row['id'] is String &&
+                RegExp(r'^[a-f0-9-]{36}$').hasMatch(row['id'] as String) &&
+                row['question'] is String &&
+                row['createdAt'] is String &&
+                row['status'] is String,
+          )
+          .take(60)
+          .toList();
+      // A service reply or a deletion may already have supplied fresher data.
+      if (_disposed || version != _historyVersion) return;
+      history = rows;
+      update();
+    } catch (_) {
+      // Cache failures never block the authoritative service history.
     }
   }
 
@@ -287,6 +345,7 @@ class AgentController extends ChangeNotifier {
         final id = payload['requestId'] as String?;
         _requests.remove(id)?.complete(payload);
       case 'service.ready':
+        _historyVersion++;
         if (payload['localModels'] is Map) {
           _localModels(
             Map<String, dynamic>.from(payload['localModels'] as Map),
@@ -305,12 +364,15 @@ class AgentController extends ChangeNotifier {
               );
             }
             connected = true;
+            historyLoading = false;
             update();
           }),
         );
       case 'history':
+        _historyVersion++;
         history = _maps(payload['runs']);
       case 'run.deleted':
+        _historyVersion++;
         final deletedId = payload['runId'] as String;
         history.removeWhere((item) => item['id'] == deletedId);
         if (runId == deletedId) {

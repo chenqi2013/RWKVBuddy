@@ -531,33 +531,45 @@ class _WorkspacePageState extends State<WorkspacePage>
             ],
           ),
         ),
-        const Padding(
-          padding: EdgeInsets.fromLTRB(25, 15, 20, 12),
-          child: Text('最近任务', style: TextStyle(color: muted, fontSize: 11)),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(25, 15, 20, 12),
+          child: Row(
+            children: [
+              const Text('最近任务', style: TextStyle(color: muted, fontSize: 11)),
+              if (agent.historyLoading) ...[
+                const SizedBox(width: 8),
+                const SizedBox(
+                  width: 10,
+                  height: 10,
+                  child: CircularProgressIndicator(strokeWidth: 1.3),
+                ),
+              ],
+            ],
+          ),
         ),
         Expanded(
           child: agent.history.isEmpty
-              ? const Padding(
-                  padding: EdgeInsets.fromLTRB(22, 45, 22, 0),
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(22, 45, 22, 0),
                   child: Column(
                     children: [
-                      Icon(
+                      const Icon(
                         Icons.chat_bubble_outline_rounded,
                         size: 24,
                         color: Color(0xFFC4C4C4),
                       ),
-                      SizedBox(height: 13),
+                      const SizedBox(height: 13),
                       Text(
-                        '从一个想法开始',
-                        style: TextStyle(
+                        agent.historyLoading ? '正在加载历史记录…' : '从一个想法开始',
+                        style: const TextStyle(
                           fontSize: 12,
                           color: Color(0xFF666666),
                         ),
                       ),
-                      SizedBox(height: 5),
+                      const SizedBox(height: 5),
                       Text(
-                        '你的任务会保存在这里',
-                        style: TextStyle(fontSize: 11, color: muted),
+                        agent.historyLoading ? '正在读取本机记录' : '你的任务会保存在这里',
+                        style: const TextStyle(fontSize: 11, color: muted),
                       ),
                     ],
                   ),
@@ -581,7 +593,9 @@ class _WorkspacePageState extends State<WorkspacePage>
                           borderRadius: BorderRadius.circular(9),
                           child: InkWell(
                             borderRadius: BorderRadius.circular(9),
-                            onTap: agent.busy
+                            onTap:
+                                agent.busy ||
+                                    (agent.historyLoading && !agent.connected)
                                 ? null
                                 : () => agent.load(item['id'] as String),
                             child: Padding(
@@ -1772,6 +1786,7 @@ class _WorkspacePageState extends State<WorkspacePage>
     final running = agent.busy && id == agent.runId;
     return PopupMenuButton<String>(
       key: ValueKey('history-more-$id'),
+      enabled: !(agent.historyLoading && !agent.connected),
       tooltip: '更多',
       constraints: const BoxConstraints.tightFor(width: 148),
       offset: const Offset(-120, 6),

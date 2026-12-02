@@ -1,5 +1,5 @@
 import readline from 'node:readline';
-import { mkdirSync, existsSync, readdirSync, readFileSync, copyFileSync, writeFileSync, renameSync, rmSync, lstatSync } from 'node:fs';
+import { mkdirSync, existsSync, readFileSync, copyFileSync, writeFileSync, renameSync, rmSync, lstatSync } from 'node:fs';
 import { join, resolve, dirname, extname, relative, sep, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { AgentRun } from './src/engine.mjs';
@@ -10,6 +10,7 @@ import { Pool } from './src/runtime.mjs';
 import { defaultConnection } from './src/defaults.mjs';
 import { promptWorkspace } from './src/project-workspace.mjs';
 import { LocalModels } from './src/local-model.mjs';
+import { HistoryStore } from './src/history-store.mjs';
 
 const legacyMacRoot = join(homedir(), '.local', 'share', 'RWKVBuddy', 'runs');
 const dataRoot = process.env.RWKVBUDDY_DATA_DIR || (process.platform === 'darwin' && existsSync(legacyMacRoot) ? legacyMacRoot :
@@ -31,6 +32,7 @@ let activePromise;
 let shuttingDown = false;
 const send = (event) => { if (!process.stdout.destroyed) process.stdout.write(`${JSON.stringify(event)}\n`); };
 const localModels = new LocalModels(dataRoot, payload => send({ type: 'local.models', payload }));
+const historyStore = new HistoryStore(dataRoot);
 const savedRun = (id) => {
   if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw new Error('无效任务 ID');
   const state = JSON.parse(readFileSync(join(dataRoot, id, 'run.json'), 'utf8'));
@@ -41,13 +43,7 @@ const savedRun = (id) => {
   return state;
 };
 function history() {
-  return readdirSync(dataRoot, { withFileTypes: true }).filter((e) => e.isDirectory()).flatMap((entry) => {
-    try {
-      const run = savedRun(entry.name);
-      return [{ id: run.id, question: run.question, status: run.status, createdAt: run.createdAt,
-        mode: run.mode, workspace: run.workspace, teamName: run.team?.name || '', pinned: pinnedRuns.has(run.id) }];
-    } catch { return []; }
-  }).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.createdAt.localeCompare(a.createdAt)).slice(0, 60);
+  return historyStore.list({ pinned: pinnedRuns, activeId: active?.id });
 }
 function processCommand(command) {
   if (shuttingDown) return;
