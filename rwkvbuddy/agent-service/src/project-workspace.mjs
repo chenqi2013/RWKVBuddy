@@ -9,7 +9,9 @@ import { parseDocument, imageExtensions } from './attachments.mjs';
 const documents = new Set(['.pdf', '.docx', '.xlsx', ...imageExtensions]);
 const prose = new Set(['.txt', '.md', '.csv', '.tsv', ...documents]);
 const pendingReads = new WeakMap();
-const pendingExtractions = new WeakMap();
+// Image results, including failures, belong to this snapshot only. Later copies
+// must not start another OCR request after the first extraction has settled.
+const snapshotExtractions = new WeakMap();
 
 export function promptWorkspace(question) {
   const text = question.trim();
@@ -119,22 +121,23 @@ async function loadContent(snapshot, path, signal, provider, onDelta) {
   } finally { await handle.close(); }
   checkAbort(signal);
   const digest = hash(buffer);
-  const cached = imageExtensions.has(extname(path).toLowerCase())
+  const image = imageExtensions.has(extname(path).toLowerCase());
+  const cached = image
     ? Object.values(snapshot.files).find(file => file.hash === digest && file.ocr) : null;
   let parsed;
   if (cached) {
     parsed = { content: cached.content, ocr: cached.ocr, partial: cached.partial, warnings: [] };
   } else {
-    let extractions = pendingExtractions.get(snapshot);
-    if (!extractions) { extractions = new Map(); pendingExtractions.set(snapshot, extractions); }
-    const key = imageExtensions.has(extname(path).toLowerCase()) ? `image:${digest}` : `${extname(path)}:${digest}`;
+    let extractions = snapshotExtractions.get(snapshot);
+    if (!extractions) { extractions = new Map(); snapshotExtractions.set(snapshot, extractions); }
+    const key = image ? `image:${digest}` : `${extname(path)}:${digest}`;
     let operation = extractions.get(key);
     if (!operation) {
       operation = parseDocument(buffer, extname(path).toLowerCase(), signal, provider, onDelta);
       extractions.set(key, operation);
     }
     try { parsed = await operation; }
-    finally { if (extractions.get(key) === operation) extractions.delete(key); }
+    finally { if ((!image || signal?.aborted) && extractions.get(key) === operation) extractions.delete(key); }
   }
   const text = parsed.content;
   const total = Object.values(snapshot.files).reduce((sum, f) => sum + Buffer.byteLength(f.content), 0);

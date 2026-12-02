@@ -60,6 +60,7 @@ export async function readAttachments(paths, directory, signal, send = () => {},
   const attachments = [];
   const warnings = [];
   const seen = new Set();
+  const imageExtractions = new Map();
   let totalBytes = 0;
   let textBytes = 0;
   const inputDirectory = join(directory, 'inputs');
@@ -85,7 +86,13 @@ export async function readAttachments(paths, directory, signal, send = () => {},
       if (totalBytes + stat.size > 100 * 1024 * 1024) throw new Error('本次文件总大小超过 100 MB');
       const bytes = await readFile(source);
       totalBytes += bytes.length;
-      const parsed = await parseDocument(bytes, extension, signal, provider, onOcrDelta);
+      const digest = hash(bytes);
+      let extraction = image ? imageExtractions.get(digest) : null;
+      if (!extraction) {
+        extraction = parseDocument(bytes, extension, signal, provider, onOcrDelta);
+        if (image) imageExtractions.set(digest, extraction);
+      }
+      const parsed = await extraction;
       checkAbort(signal);
       const content = parsed.content.replace(/^\uFEFF/, '').replaceAll('\r\n', '\n');
       const size = Buffer.byteLength(content, 'utf8');
@@ -95,7 +102,7 @@ export async function readAttachments(paths, directory, signal, send = () => {},
       textBytes += size;
       const snapshotName = `${String(index + 1).padStart(2, '0')}-${name}.txt`;
       const id = `${String(index + 1).padStart(2, '0')}/${name}`;
-      const metadata = { content, hash: hash(bytes), textHash: hash(content), originalPath: canonical,
+      const metadata = { content, hash: digest, textHash: hash(content), originalPath: canonical,
         lines: content.split('\n').length, extracted: ['.pdf', '.docx', '.xlsx'].includes(extension) || imageExtensions.has(extension),
         ...(parsed.ocr ? { ocr: parsed.ocr, partial: parsed.partial || false } : {}) };
       await writeFile(join(inputDirectory, snapshotName), content, 'utf8');

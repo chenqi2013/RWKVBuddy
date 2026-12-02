@@ -75,6 +75,10 @@ export class Provider {
           ? [{ type: 'text', text: user }, ...options.images.map(url => ({ type: 'image_url', image_url: { url } }))] : user }],
         ...(jsonOutput ? { response_format: { type: 'json_object' } } : {}),
         ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
+        // Inkling's "none" selects low effort, not zero thinking. Bound OCR
+        // reasoning explicitly so one invoice cannot consume the whole output.
+        ...(options.images?.length && options.reasoningEffort === 'none' && /^inkling-2-mini$/i.test(model)
+          ? { reasoning_budget_tokens: 256 } : {}),
         ...(config.enableThinking === false || options.reasoningEffort === 'none' ? { chat_template_kwargs: { enable_thinking: false }, enable_thinking: false } : {}),
       } : {
         model, password, contents: [prompt],

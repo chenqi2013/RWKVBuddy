@@ -20,3 +20,23 @@ test('both tool entry points accept expression arrays and reject invalid batch i
   assert.throws(() => calculate('6*7,1/0'));
   assert.throws(() => calculate([]));
 });
+
+test('financial percentages in the customer batch work through both calculator entry points', async () => {
+  const expressions = ['250000*13%', '88000*13%', '405000-(3200+2040+2275+3250+5400+4800)'];
+  const expected = [32500, 11440, 384035];
+  const args = { expressions };
+  assert.deepEqual(calculate(expressions.join(', ')).results.map(item => item.result), expected);
+  assert.deepEqual(analysisTool('calculator', args).results.map(item => item.result), expected);
+  assert.deepEqual((await projectTool('calculator', args)).results.map(item => item.result), expected);
+});
+
+test('postfix percentages preserve parentheses, signed values and binary remainder', () => {
+  for (const [expression, expected] of [
+    ['13%', 0.13], ['250000*(13%)', 32500], ['(100+50)%', 1.5],
+    ['250000*(-13%)', -32500], ['(13%)+5', 5.13],
+    ['17%5', 2], ['17%-5', 2], ['-17%5', -2], ['100%(1+2)', 1],
+  ]) assert.ok(Math.abs(calculate(expression).result - expected) < 1e-9, expression);
+  for (const expression of ['%13', '13%%', '1/0%', '17%0', 'process.exit()']) {
+    assert.throws(() => calculate(expression), expression);
+  }
+});

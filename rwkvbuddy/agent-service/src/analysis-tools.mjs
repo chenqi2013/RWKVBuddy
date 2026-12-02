@@ -18,10 +18,20 @@ function calculateOne(expression) {
     if (!token || !/^\d/.test(token)) throw new Error('表达式无效');
     return Number(token);
   };
+  const percent = () => {
+    const result = atom();
+    // A trailing percent is a financial percentage. Keep binary remainder,
+    // including a signed right operand, compatible with existing expressions.
+    if (tokens[position] === '%' && (position + 1 === tokens.length || tokens[position + 1] === ')')) {
+      position++;
+      return result / 100;
+    }
+    return result;
+  };
   const product = () => {
-    let result = atom();
+    let result = percent();
     while (['*', '/', '%'].includes(tokens[position])) {
-      const operator = tokens[position++]; const value = atom();
+      const operator = tokens[position++]; const value = percent();
       result = operator === '*' ? result * value : operator === '/' ? result / value : result % value;
     }
     return result;

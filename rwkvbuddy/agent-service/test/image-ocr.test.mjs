@@ -245,4 +245,68 @@ test('cancelling concurrent OCR settles active requests before preparation retur
   await assert.rejects(prepareDocuments(snapshot, controller.signal, () => {}, provider), { name: 'AbortError' });
   assert.equal(active, 0);
   assert.equal(calls, 2);
+  let retries = 0;
+  await prepareDocuments(snapshot, undefined, () => {}, {
+    pool: new Pool(2), resolveModel: async () => 'vision-test',
+    generate: async () => { retries++; return { text: '取消后重新识别成功' }; },
+  });
+  assert.equal(retries, 3, 'cancelled extractions must not poison the resumed snapshot');
+  assert.equal(Object.keys(snapshot.files).length, 3);
+});
+
+test('byte-identical image attachments reuse success and failure while retaining every source path', async t => {
+  for (const fail of [false, true]) {
+    const { root, source, bytes } = await fixture(t);
+    const copy = join(root, 'renamed-copy.jpg');
+    const text = join(root, 'notes.txt');
+    await writeFile(copy, bytes);
+    await writeFile(text, 'available source');
+    let calls = 0;
+    const provider = {
+      resolveModel: async () => 'vision-test',
+      generate: async () => {
+        calls++;
+        if (fail) throw Object.assign(new Error('output truncated'), { code: 'MODEL_OUTPUT_TRUNCATED' });
+        return { text: '发票合计 1500.00' };
+      },
+    };
+    const progress = [];
+    const snapshot = await readAttachments([source, copy, text], join(root, 'runs'), undefined,
+      (type, payload) => { if (type === 'input.ocr_progress') progress.push(payload); }, provider);
+    assert.equal(calls, 1);
+    assert.equal(snapshot.attachments.length, 3);
+    assert.equal(snapshot.attachments.filter(item => item.status === 'rejected').length, fail ? 2 : 0);
+    assert.equal(progress.at(-1).total, 2);
+    assert.equal(progress.at(-1).completed, fail ? 0 : 2);
+    assert.equal(progress.at(-1).failed, fail ? 2 : 0);
+    if (!fail) {
+      const images = Object.values(snapshot.files).filter(file => file.ocr);
+      assert.equal(images.length, 2);
+      assert.equal(images[0].hash, images[1].hash);
+      assert.notEqual(images[0].originalPath, images[1].originalPath);
+    }
+  }
+});
+
+test('byte-identical directory failures are attempted once even when copies are processed sequentially', async t => {
+  const { root, bytes } = await fixture(t);
+  await writeFile(join(root, 'copy-a.png'), bytes);
+  await writeFile(join(root, 'copy-b.jpg'), bytes);
+  let calls = 0;
+  const provider = {
+    pool: new Pool(1), resolveModel: async () => 'vision-test',
+    generate: async () => { calls++; throw new Error('output truncated'); },
+  };
+  const snapshot = await indexProject(root);
+  const progress = [];
+  await prepareDocuments(snapshot, undefined, (type, payload) => {
+    if (type === 'input.ocr_progress') progress.push(payload);
+  }, provider);
+  assert.equal(calls, 1);
+  assert.equal(Object.keys(snapshot.files).length, 0);
+  assert.equal(Object.values(snapshot.index).filter(item => item.type === 'file' && !item.readable).length, 3);
+  assert.equal(progress.at(-1).failed, 3);
+  // A new task gets a new snapshot and can retry the image after a model fix.
+  await prepareDocuments(await indexProject(root), undefined, () => {}, provider);
+  assert.equal(calls, 2);
 });
