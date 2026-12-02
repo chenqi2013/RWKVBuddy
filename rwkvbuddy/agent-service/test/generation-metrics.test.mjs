@@ -43,3 +43,17 @@ test('logprobs take precedence over duplicate ids; non-streaming usage does not 
   const single = new GenerationMetrics(() => 1000).update({ usage: { completion_tokens: 50 }, choices: [{ message: { content: '完整回答' } }] });
   assert.equal(single.tokensPerSecond, null);
 });
+
+test('input usage is unknown until reported and cumulative usage frames replace counts', () => {
+  const metrics = new GenerationMetrics(() => 0);
+  assert.equal(metrics.update({ choices: [{ delta: { content: '中文' } }] }).promptTokens, null);
+  const actual = metrics.update({ usage: { prompt_tokens: 1200, completion_tokens: 20,
+    prompt_tokens_details: { cached_tokens: 800 } } });
+  assert.equal(actual.promptTokens, 1200);
+  assert.equal(actual.cachedPromptTokens, 800);
+  assert.equal(actual.completionTokens, 20);
+  assert.equal(metrics.update({ usage: { prompt_tokens: 1200, completion_tokens: 20 } }).promptTokens, 1200);
+  assert.equal(metrics.update({ usage: { prompt_tokens: -1 } }).promptTokens, 1200);
+  assert.equal(metrics.update({}).promptTokens, 1200);
+  assert.equal(new GenerationMetrics().update({ usage: { prompt_tokens: 0 } }).promptTokens, 0);
+});

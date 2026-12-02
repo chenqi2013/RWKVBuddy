@@ -9,6 +9,8 @@ export class GenerationMetrics {
     this.counted = 0;
     this.source = 'estimated';
     this.tokens = 0;
+    this.promptTokens = null;
+    this.cachedPromptTokens = null;
   }
   update(chunk) {
     let exact = 0;
@@ -25,6 +27,10 @@ export class GenerationMetrics {
     }
     this.estimated += estimated;
     this.counted += exact;
+    const prompt = chunk.usage?.prompt_tokens;
+    const cached = chunk.usage?.prompt_tokens_details?.cached_tokens;
+    if (Number.isSafeInteger(prompt) && prompt >= 0) this.promptTokens = prompt;
+    if (Number.isSafeInteger(cached) && cached >= 0) this.cachedPromptTokens = cached;
     const usage = chunk.usage?.completion_tokens;
     if (Number.isSafeInteger(usage) && usage >= 0) {
       this.tokens = usage;
@@ -42,7 +48,8 @@ export class GenerationMetrics {
     // With only final usage, the first received text is an estimate rather than
     // a measured token count; use one token as the start of generation.
     const baseline = this.source === 'usage' ? Math.min(1, this.initialTokens) : this.initialTokens;
-    return { completionTokens: this.tokens, source: this.source, elapsedMs: Math.round(elapsedMs),
+    return { completionTokens: this.tokens, promptTokens: this.promptTokens,
+      cachedPromptTokens: this.cachedPromptTokens, source: this.source, elapsedMs: Math.round(elapsedMs),
       tokensPerSecond: elapsedMs >= 100 && this.tokens > baseline
         ? Math.round((this.tokens - baseline) * 10000 / elapsedMs) / 10 : null };
   }

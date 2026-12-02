@@ -10,6 +10,7 @@ import 'connection_settings.dart';
 import 'trace_view.dart';
 import 'team_chat.dart';
 import 'team_builder.dart';
+import 'usage_summary.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 
 const ink = Color(0xFF252525);
@@ -770,7 +771,9 @@ class _WorkspacePageState extends State<WorkspacePage>
   Widget _taskWorkspace() => Align(
     alignment: Alignment.topCenter,
     child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 920),
+      constraints: BoxConstraints(
+        maxWidth: agent.run?['team'] is Map ? 1680 : 920,
+      ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 28),
         child: Column(
@@ -1467,6 +1470,13 @@ class _WorkspacePageState extends State<WorkspacePage>
           InputCoverage(
             coverage: Map<String, dynamic>.from(turn['coverage'] as Map),
           ),
+        UsageSummary(
+          agent: agent,
+          turn: turn,
+          records: turn['id'] == agent.runId
+              ? agent.traces
+              : (turn['traces'] as List? ?? []).cast<Json>(),
+        ),
         if (turn['team'] is Map)
           TeamConversation(
             agent: agent,
@@ -1570,6 +1580,15 @@ class _WorkspacePageState extends State<WorkspacePage>
                             borderRadius: BorderRadius.circular(10),
                           ),
                           blockSpacing: 14,
+                          tableHead: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          tableBody: const TextStyle(fontSize: 13, height: 1.7),
+                          tableColumnWidth: const IntrinsicColumnWidth(),
+                          tableCellsPadding: const EdgeInsets.all(12),
+                          tableBorder: TableBorder.all(color: line),
+                          tableHeadAlign: TextAlign.left,
                         ),
                   ),
                 ],

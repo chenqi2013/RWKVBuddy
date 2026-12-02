@@ -435,6 +435,7 @@ export class AgentRun {
       '用户询问工程用途、功能或技术栈时，优先结合根目录 README、依赖清单、应用入口和实际代码回答；子目录中的测试、fixtures、examples 仅是样例，不能据此将整个工程判定为样例的业务类型。'  +
       '返回 JSON 时首先输出 progress 字符串，用 1–2 句简短中文说明当前处理的资料、操作或可核验的发现，供用户实时查看；不要输出内部思考、推理链、模拟的读取或尚未执行的工具操作。随后输出 answer 或 tool。' +
       '例如 {"progress":"正在根据 README 和依赖清单整理工程用途与技术栈。","answer":"Markdown 格式的中文回答"}；工具请求也先写 progress 再写 tool 和 arguments。' +
+      'answer 的正文使用结构化 Markdown：先用一两句给出结论，再用简短小标题和分条列出发现、依据及建议。对比方案、金额、日期、责任人等多项同类信息时优先使用 Markdown 表格，表格单元格保持简短，较长解释放在表格外；步骤使用编号列表，待办注明负责人和期限（缺失则标明待确认）。简单问题直接简短回答，不强行套表格。用户指定格式时以用户要求为准。结构化排版只放在 answer 字符串内，整个响应仍是严格 JSON。' +
       '工具请求完整格式为 {"progress":"准备读取文件","tool":"read_file","arguments":{"path":"README.md","startLine":1,"lineCount":100}}；tool 是工具名称字符串，arguments 是参数对象，不能返回模拟的 toolResults。' +
       '引用资料时保留 [E1] 等来源标记。回答优先覆盖用户所有问题，默认控制在 1000 字以内，用户要求详细展开时再扩展。\n' + deliveryInstruction +
       (finalSpeaker && this.state.outputMode === 'files' ? '\n用户已开启生成文件，本轮必须交付至少一个成果文件。' : '') +

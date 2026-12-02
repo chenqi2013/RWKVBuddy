@@ -3,6 +3,7 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 import 'agent_controller.dart';
 import 'team_builder.dart';
 import 'trace_view.dart';
+import 'usage_summary.dart';
 
 const _memberColors = [
   Color(0xFF7667A0),
@@ -93,7 +94,7 @@ class TeamConversation extends StatelessWidget {
         : (turn['traces'] as List? ?? []).cast<Json>();
     final team = turn['team'] as Map;
     final planning = records.where(_isPlanning).toList();
-    final visibleMessages = [
+    final hostMessages = [
       if (planning.isNotEmpty)
         <String, dynamic>{
           'id': 'planning-${turn['id']}',
@@ -104,22 +105,22 @@ class TeamConversation extends StatelessWidget {
           'content':
               turn['assignmentSummary'] ?? planning.last['progress'] ?? '',
         },
-      ...messages,
+      ...messages.where((message) => message['roleId'] == 'host'),
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Row(
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               const Icon(Icons.groups_outlined, size: 18),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  team['name'] as String,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
+              Text(
+                team['name'] as String,
+                style: const TextStyle(fontWeight: FontWeight.w600),
               ),
               Text(
                 '${speakingModeLabel(team['speakingMode'] as String? ?? 'sequential')} · ${(team['members'] as List).length + 1} 位成员',
@@ -136,11 +137,13 @@ class TeamConversation extends StatelessWidget {
               ...team['members'] as List,
               {'id': 'host', 'name': '主持人'},
             ])
-              Chip(
-                visualDensity: VisualDensity.compact,
-                label: Text(
-                  '${member['name']} · ${_memberStatus(member['id'] as String, messages)}',
-                  style: const TextStyle(fontSize: 11),
+              RoleStatusBadge(
+                label:
+                    '${member['name']} · ${_memberStatus(member['id'] as String, messages, records)}',
+                status: _memberStatus(
+                  member['id'] as String,
+                  messages,
+                  records,
                 ),
               ),
           ],
@@ -169,8 +172,84 @@ class TeamConversation extends StatelessWidget {
               ],
             ),
           ),
-        for (var index = 0; index < visibleMessages.length; index++)
-          _message(context, visibleMessages[index], records, index),
+        for (final message in hostMessages.where(
+          (m) => m['kind'] == 'planning',
+        ))
+          _message(context, message, records, 0),
+        const Padding(
+          padding: EdgeInsets.only(top: 18, bottom: 10),
+          child: Text(
+            '成员协作',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          ),
+        ),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final columns = constraints.maxWidth >= 1400
+                ? 4
+                : constraints.maxWidth >= 1050
+                ? 3
+                : constraints.maxWidth >= 660
+                ? 2
+                : 1;
+            final width = (constraints.maxWidth - 12 * (columns - 1)) / columns;
+            final roster = team['members'] as List;
+            return Wrap(
+              key: ValueKey('role-grid-${turn['id']}'),
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                for (var index = 0; index < roster.length; index++)
+                  SizedBox(
+                    key: ValueKey('role-column-${roster[index]['id']}'),
+                    width: width,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (!messages.any(
+                          (m) => m['roleId'] == roster[index]['id'],
+                        ))
+                          _message(
+                            context,
+                            {
+                              'id': 'waiting-${roster[index]['id']}',
+                              'roleId': roster[index]['id'],
+                              'name': roster[index]['name'],
+                              'placeholder': true,
+                              'status': 'queued',
+                              'content':
+                                  (turn['tasks']
+                                      as Map?)?[roster[index]['id']]?['task'] ??
+                                  (_memberStatus(
+                                            roster[index]['id'],
+                                            messages,
+                                            records,
+                                          ) ==
+                                          '未分配'
+                                      ? '本轮未分配任务'
+                                      : '等待该成员参与本轮讨论'),
+                            },
+                            records,
+                            index,
+                          ),
+                        for (final message in messages.where(
+                          (m) => m['roleId'] == roster[index]['id'],
+                        ))
+                          _message(context, message, records, index),
+                      ],
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+        for (final message in hostMessages.where(
+          (m) => m['kind'] != 'planning',
+        ))
+          Padding(
+            padding: const EdgeInsets.only(top: 18),
+            child: _message(context, message, records, 0),
+          ),
         if (turn['status'] != 'running' &&
             (turn['error'] as String? ?? '').isNotEmpty)
           Padding(
@@ -203,7 +282,7 @@ class TeamConversation extends StatelessWidget {
       record['kind'] == 'model' &&
       record['input']?['members'] is List;
 
-  String _memberStatus(String id, List<Json> messages) {
+  String _memberStatus(String id, List<Json> messages, List<Json> records) {
     final matches = messages.where((message) => message['roleId'] == id);
     final tasks = turn['tasks'] as Map? ?? {};
     if (matches.isEmpty &&
@@ -215,7 +294,21 @@ class TeamConversation extends StatelessWidget {
         return '正在分工';
       }
     }
-    if (matches.isEmpty) return turn['status'] == 'running' ? '等待发言' : '未参与';
+    if (matches.isEmpty)
+      return turn['status'] == 'running'
+          ? id == 'host'
+                ? '等待汇总'
+                : '等待发言'
+          : '未参与';
+    final ownModels = records.where(
+      (r) => r['roleId'] == id && r['kind'] == 'model',
+    );
+    if (matches.last['status'] == 'running' &&
+        turn['status'] == 'running' &&
+        ownModels.isNotEmpty &&
+        ownModels.last['status'] == 'running' &&
+        ownModels.last['phase'] == 'queued')
+      return '等待模型资源';
     return matches.last['status'] == 'running'
         ? turn['status'] == 'running'
               ? '正在处理'
@@ -229,8 +322,11 @@ class TeamConversation extends StatelessWidget {
     List<Json> records,
     int index,
   ) {
+    final placeholder = message['placeholder'] == true;
     final running =
-        message['status'] == 'running' && turn['status'] == 'running';
+        !placeholder &&
+        message['status'] == 'running' &&
+        turn['status'] == 'running';
     final ownRecords = records
         .where(
           (record) =>
@@ -245,8 +341,8 @@ class TeamConversation extends StatelessWidget {
     final models = ownRecords.where((record) => record['kind'] == 'model');
     final latest = models.isEmpty ? <String, dynamic>{} : models.last;
     final generation = latest['generation'];
-    final hasTokens = generation is Map &&
-        (generation['completionTokens'] as num? ?? 0) > 0;
+    final hasTokens =
+        generation is Map && (generation['completionTokens'] as num? ?? 0) > 0;
     final modelStatus = switch (latest['phase']) {
       'queued' => '等待模型资源…',
       'requesting' => '已发出请求，等待模型响应…',
@@ -265,56 +361,90 @@ class TeamConversation extends StatelessWidget {
         ? const Color(0xFF4D8575)
         : _memberColors[(memberIndex < 0 ? index : memberIndex) %
               _memberColors.length];
-    return Padding(
+    final status = placeholder
+        ? _memberStatus(
+            message['roleId'] as String,
+            (turn['messages'] as List? ?? []).cast<Json>(),
+            records,
+          )
+        : running
+        ? message['kind'] == 'planning'
+              ? '正在分工'
+              : latest['phase'] == 'queued'
+              ? '等待模型资源'
+              : '正在处理'
+        : message['status'] == 'running'
+        ? '已中断'
+        : statusLabel(message['status'] as String?);
+    final usage = TokenUsage(ownRecords);
+    return Material(
       key: ValueKey('role-message-${message['id']}'),
-      padding: const EdgeInsets.only(top: 20, bottom: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          CircleAvatar(
-            radius: 17,
-            backgroundColor: color.withValues(alpha: .12),
-            child: Text(
-              (message['name'] as String).characters.first,
-              style: TextStyle(color: color, fontSize: 13),
+      color: Colors.white,
+      shape: RoundedRectangleBorder(
+        side: BorderSide(color: roleStatusColor(status).withValues(alpha: .32)),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                CircleAvatar(
+                  radius: 15,
+                  backgroundColor: color.withValues(alpha: .12),
+                  child: Text(
+                    (message['name'] as String).characters.first,
+                    style: TextStyle(color: color, fontSize: 12),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    message['name'] as String,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: RoleStatusBadge(label: status, status: status),
+                ),
+              ],
             ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
+            if (message['final'] == true)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text(
+                  '本轮汇总',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
+            if (usage.hasUsage)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  '${usage.estimated ? '≈ ' : ''}${tokenCount(usage.total)} tokens · 输出 ${tokenCount(usage.completionTokens)}${usage.inputComplete ? ' · 输入 ${tokenCount(usage.promptTokens)}' : ' · 输入未完整回传'}',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: Color(0xFF65716B),
+                  ),
+                ),
+              ),
+            Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Text(
-                      message['name'] as String,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 12,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      running
-                          ? message['kind'] == 'planning'
-                                ? '正在分工'
-                                : latest['phase'] == 'queued'
-                                ? '等待模型资源'
-                                : '正在处理'
-                          : message['status'] == 'running'
-                          ? '已中断'
-                          : statusLabel(message['status'] as String?),
-                      style: TextStyle(fontSize: 11, color: color),
-                    ),
-                  ],
-                ),
                 if (ownRecords.isNotEmpty)
                   ExpansionTile(
                     key: ValueKey(
                       'role-process-${turn['id']}-${message['id']}',
                     ),
                     tilePadding: EdgeInsets.zero,
-                    initiallyExpanded: running,
+                    initiallyExpanded: false,
                     title: Text(
                       '执行过程 · ${ownRecords.length} 步',
                       style: const TextStyle(fontSize: 12),
@@ -345,9 +475,57 @@ class TeamConversation extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       if (content.isNotEmpty || draft.isNotEmpty)
-                        MarkdownBody(
-                          data: content.isNotEmpty ? content : draft,
-                          selectable: true,
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: message['roleId'] == 'host'
+                                ? double.infinity
+                                : 360,
+                          ),
+                          child: SingleChildScrollView(
+                            primary: false,
+                            child: MarkdownBody(
+                              data: content.isNotEmpty ? content : draft,
+                              selectable: true,
+                              styleSheet:
+                                  MarkdownStyleSheet.fromTheme(
+                                    Theme.of(context),
+                                  ).copyWith(
+                                    p: const TextStyle(
+                                      fontSize: 13,
+                                      height: 1.75,
+                                      color: Color(0xFF303932),
+                                    ),
+                                    h1: const TextStyle(
+                                      fontSize: 19,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                    h2: const TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                    h3: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                    blockSpacing: 12,
+                                    tableHead: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                    tableBody: const TextStyle(
+                                      fontSize: 12,
+                                      height: 1.6,
+                                    ),
+                                    tableColumnWidth:
+                                        const IntrinsicColumnWidth(),
+                                    tableCellsPadding: const EdgeInsets.all(10),
+                                    tableBorder: TableBorder.all(
+                                      color: const Color(0xFFDCE5DF),
+                                    ),
+                                    tableHeadAlign: TextAlign.left,
+                                  ),
+                            ),
+                          ),
                         ),
                       if (running) ...[
                         if (draft.isNotEmpty) const SizedBox(height: 10),
@@ -393,6 +571,50 @@ class TeamConversation extends StatelessWidget {
                 if (message['final'] == true) files ?? const SizedBox.shrink(),
               ],
             ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+Color roleStatusColor(String status) => switch (status) {
+  '正在处理' || '正在分工' => const Color(0xFF266DB2),
+  '已完成' || '已提交' || '已复核' => const Color(0xFF277C50),
+  '失败' || '无法继续' => const Color(0xFFBA4138),
+  '等待发言' || '等待汇总' || '等待模型资源' || '待开始' => const Color(0xFF9A691B),
+  '已中断' || '已取消' || '部分完成' => const Color(0xFFA0642B),
+  _ => const Color(0xFF697580),
+};
+
+class RoleStatusBadge extends StatelessWidget {
+  const RoleStatusBadge({super.key, required this.label, required this.status});
+  final String label;
+  final String status;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = roleStatusColor(status);
+    final icon = switch (status) {
+      '已完成' || '已提交' || '已复核' => Icons.check_circle_outline,
+      '正在处理' || '正在分工' => Icons.autorenew,
+      '失败' || '无法继续' => Icons.error_outline,
+      '已中断' || '已取消' => Icons.pause_circle_outline,
+      _ => Icons.schedule,
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: .09),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: color, size: 13),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(label, style: TextStyle(fontSize: 11, color: color)),
           ),
         ],
       ),

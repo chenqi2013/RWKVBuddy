@@ -7,6 +7,31 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 typedef Json = Map<String, dynamic>;
 
+// Public reference rates checked on 2026-12-02. Use the off-peak, cache-miss
+// rates explicitly; this is a comparison baseline, not the connected API bill.
+// https://api-docs.deepseek.com/quick_start/pricing/
+const defaultUsageComparison = <String, dynamic>{
+  'name': 'DeepSeek Flash（非高峰、未缓存）',
+  'inputPerMillion': 0.15,
+  'outputPerMillion': 0.60,
+  'selfHosted': false,
+  'pricingCheckedOn': '2026-12-02',
+};
+
+Json resolveUsageComparison(Json value) {
+  final input = value['inputPerMillion'];
+  final output = value['outputPerMillion'];
+  if (input is num &&
+      input.isFinite &&
+      input >= 0 &&
+      output is num &&
+      output.isFinite &&
+      output >= 0) {
+    return {...value};
+  }
+  return {...defaultUsageComparison};
+}
+
 // The login Keychain supports local macOS builds without a provisioning profile.
 const connectionStorage = FlutterSecureStorage(
   mOptions: MacOsOptions(useDataProtectionKeyChain: false),
@@ -49,6 +74,14 @@ class AgentController extends ChangeNotifier {
   bool inputsChanged = false;
   bool busy = false;
   bool groupChat = false;
+  Json usageComparison = {...defaultUsageComparison};
+
+  void setUsageComparison(Json value) {
+    usageComparison = resolveUsageComparison(value);
+    update();
+    unawaited(savePreferences());
+  }
+
   List<Json> expertLibrary = [];
   Json team = {
     'name': '创作与研发团队',
@@ -733,6 +766,11 @@ class AgentController extends ChangeNotifier {
           jsonDecode(await _preferences!.readAsString()) as Map,
         );
         groupChat = saved['groupChat'] == true;
+        if (saved['usageComparison'] is Map) {
+          usageComparison = resolveUsageComparison(
+            Map<String, dynamic>.from(saved['usageComparison'] as Map),
+          );
+        }
         expertLibrary = _maps(saved['expertLibrary']);
         if (saved['team'] is Map) {
           team = Map<String, dynamic>.from(saved['team'] as Map);
@@ -807,6 +845,7 @@ class AgentController extends ChangeNotifier {
     final content = jsonEncode({
       'workspace': workspace,
       'groupChat': groupChat,
+      'usageComparison': usageComparison,
       'team': team,
       'expertLibrary': expertLibrary,
       'mode': mode,

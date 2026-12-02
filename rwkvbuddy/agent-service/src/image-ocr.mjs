@@ -16,6 +16,7 @@ const imageSignatures = { '.png': ['89504e470d0a1a0a'], '.jpg': ['ffd8ff'], '.jp
 
 export function createOcrProgress(total, send) {
   const active = new Map();
+  const finished = [];
   let completed = 0, failed = 0, lastUpdate = 0;
   const publish = (type = 'input.ocr_progress') => {
     if (!total) return;
@@ -27,11 +28,22 @@ export function createOcrProgress(total, send) {
       tokensPerSecond: rates.length ? rates.reduce((sum, value) => sum + value, 0) : null,
       source: generations.some(item => item.source === 'estimated') ? 'estimated' : 'usage',
     } : null;
+    // Retain usage after requests leave the active list, including failed OCR.
+    // Reused images do not emit generation updates and are not counted again.
+    const counted = [...finished, ...generations];
+    const usage = counted.length ? {
+      completionTokens: counted.reduce((sum, item) => sum + (item.completionTokens || 0), 0),
+      promptTokens: counted.some(item => Number.isSafeInteger(item.promptTokens))
+        ? counted.reduce((sum, item) => sum + (item.promptTokens || 0), 0) : null,
+      inputComplete: counted.every(item => Number.isSafeInteger(item.promptTokens)),
+      source: counted.some(item => item.source === 'estimated') ? 'estimated' : 'usage',
+      requests: counted.length,
+    } : null;
     send(type, { total, completed, failed, active: requests.map(item => ({ ...item })),
       current: requests.map(item => item.name).join('、'),
       phase: requests.some(item => item.phase === 'streaming') ? 'streaming'
         : requests[0]?.phase || (completed + failed === total ? 'completed' : 'preparing'),
-      generation });
+      generation, usage });
   };
   publish();
   return {
@@ -49,7 +61,9 @@ export function createOcrProgress(total, send) {
       };
     },
     finish(name, success) {
+      if (!active.has(name)) return;
       if (success) completed++; else failed++;
+      if (active.get(name).generation) finished.push(active.get(name).generation);
       active.delete(name);
       publish();
     },
