@@ -108,9 +108,26 @@ void main() {
           expect(second.dy, greaterThan(first.dy));
         }
         expect(find.text('等待模型资源'), findsOneWidget);
+        for (final id in ['one', 'two', 'three']) {
+          final card = tester.getRect(find.byKey(ValueKey('role-message-$id')));
+          final badge = tester.getRect(find.byKey(ValueKey('role-status-$id')));
+          expect(card.right - badge.right, closeTo(14, .1));
+        }
         expect(find.text('研发 · 等待发言'), findsOneWidget);
         expect(find.text('请重试该请求'), findsOneWidget);
         expect(find.byType(Table), findsOneWidget);
+        for (final entry in {
+          'one': const Color(0xFF15803D),
+          'two': const Color(0xFFB45309),
+          'three': const Color(0xFFDC2626),
+        }.entries) {
+          final material = tester.widget<Material>(
+            find.byKey(ValueKey('role-message-${entry.key}')),
+          );
+          final border = (material.shape! as RoundedRectangleBorder).side;
+          expect(border.color, entry.value);
+          expect(border.width, 2);
+        }
         expect(roleStatusColor('失败'), isNot(roleStatusColor('已完成')));
         agent.traces.last['phase'] = 'streaming';
         agent.run!['status'] = 'interrupted';
@@ -129,11 +146,75 @@ void main() {
         );
         await tester.pump();
         expect(find.text('已中断'), findsOneWidget);
+        final stopped = tester.widget<Material>(
+          find.byKey(const ValueKey('role-message-two')),
+        );
+        expect(
+          (stopped.shape! as RoundedRectangleBorder).side.color,
+          const Color(0xFFC2410C),
+        );
         expect(find.byType(CircularProgressIndicator), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );
   }
+
+  testWidgets(
+    'each row divides all available width without reserving empty role slots',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 2200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final agent = AgentController(autoConnect: false);
+      addTearDown(agent.dispose);
+      for (final count in [1, 2, 3, 5, 6]) {
+        final members = <Json>[
+          for (var index = 0; index < count; index++)
+            {'id': 'member-$index', 'name': '专家$index', 'prompt': '核对资料'},
+        ];
+        final turn = <String, dynamic>{
+          'id': 'width-$count',
+          'status': 'completed',
+          'team': {'name': '测试团队', 'members': members},
+          'messages': <Json>[],
+        };
+        agent.run = turn;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: TeamConversation(
+                  agent: agent,
+                  turn: turn,
+                  trace: const SizedBox.shrink(),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final grid = tester.getRect(
+          find.byKey(ValueKey('role-grid-width-$count')),
+        );
+        final rows = <double, List<Rect>>{};
+        for (final member in members) {
+          final card = tester.getRect(
+            find.byKey(ValueKey('role-column-${member['id']}')),
+          );
+          rows.putIfAbsent(card.top, () => []).add(card);
+        }
+        for (final row in rows.values) {
+          expect(row.first.left, closeTo(grid.left, .1));
+          expect(row.last.right, closeTo(grid.right, .1));
+          for (final card in row) {
+            expect(card.width, closeTo(row.first.width, .1));
+          }
+        }
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
 
   testWidgets(
     'desktop group uses available width and keeps usage visible with structured cards',
@@ -237,6 +318,10 @@ void main() {
       );
       expect(first.dy, third.dy);
       expect(third.dx, greaterThan(first.dx + 650));
+      final last = tester.getRect(
+        find.byKey(const ValueKey('role-column-developer')),
+      );
+      expect(last.right, closeTo(1600 - 28, .1));
       expect(find.text('≈ 13,120 tokens'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.runAsync(() async {
@@ -250,6 +335,23 @@ void main() {
         await output.writeAsBytes(bytes!.buffer.asUint8List());
         picture.dispose();
       });
+      // Wide desktop windows must use the full pane instead of a centered cap.
+      tester.view.physicalSize = const Size(2600, 1100);
+      await tester.pump();
+      final wideGrid = tester.getRect(
+        find.byKey(const ValueKey('role-grid-preview')),
+      );
+      expect(wideGrid.left, closeTo(248 + 28, .1));
+      expect(wideGrid.right, closeTo(2600 - 28, .1));
+      final wideFirst = tester.getSize(
+        find.byKey(const ValueKey('role-column-strategy')),
+      );
+      final wideLast = tester.getRect(
+        find.byKey(const ValueKey('role-column-developer')),
+      );
+      expect(wideLast.width, closeTo(wideFirst.width, .1));
+      expect(wideFirst.width, closeTo((wideGrid.width - 36) / 4, .1));
+      expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );

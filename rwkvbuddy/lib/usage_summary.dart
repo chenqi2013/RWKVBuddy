@@ -73,66 +73,89 @@ class UsageSummary extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Wrap(
-            spacing: 28,
-            runSpacing: 12,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final metrics = Wrap(
+                spacing: 28,
+                runSpacing: 12,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  const Text('本轮已记录用量', style: TextStyle(fontSize: 12)),
-                  const SizedBox(height: 4),
-                  Text(
-                    '${usage.estimated ? '≈ ' : ''}${tokenCount(usage.total)} tokens',
-                    key: ValueKey('usage-total-${turn['id']}'),
-                    style: const TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.w700,
-                    ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('本轮已记录用量', style: TextStyle(fontSize: 12)),
+                      const SizedBox(height: 4),
+                      Text(
+                        '${usage.estimated ? '≈ ' : ''}${tokenCount(usage.total)} tokens',
+                        key: ValueKey('usage-total-${turn['id']}'),
+                        style: const TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Text(
+                        '${usage.inputComplete && usage.hasUsage ? '输入 ${tokenCount(usage.promptTokens)}' : '输入 ${usage.promptTokens > 0 ? '≥ ${tokenCount(usage.promptTokens)}' : '未回传'}'} · 输出 ${tokenCount(usage.completionTokens)}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Color(0xFF53665B),
+                        ),
+                      ),
+                    ],
                   ),
-                  Text(
-                    '${usage.inputComplete && usage.hasUsage ? '输入 ${tokenCount(usage.promptTokens)}' : '输入 ${usage.promptTokens > 0 ? '≥ ${tokenCount(usage.promptTokens)}' : '未回传'}'} · 输出 ${tokenCount(usage.completionTokens)}',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: Color(0xFF53665B),
+                  if (configured)
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          selfHosted ? '预计节省云端 API 费用' : '云端 API 费用参考',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '≈ \$${amount.toStringAsFixed(amount > 0 && amount < .01 ? 6 : 4)}',
+                          key: ValueKey('usage-cost-${turn['id']}'),
+                          style: const TextStyle(
+                            fontSize: 24,
+                            color: Color(0xFF277650),
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(
+                          '${prices['name'] ?? '自定义单价'} · 按已记录用量估算',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Color(0xFF53665B),
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
                 ],
-              ),
-              if (configured)
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      selfHosted ? '预计节省云端 API 费用' : '云端 API 费用参考',
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '≈ \$${amount.toStringAsFixed(amount > 0 && amount < .01 ? 6 : 4)}',
-                      key: ValueKey('usage-cost-${turn['id']}'),
-                      style: const TextStyle(
-                        fontSize: 24,
-                        color: Color(0xFF277650),
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    Text(
-                      '${prices['name'] ?? '自定义单价'} · 按已记录用量估算',
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: Color(0xFF53665B),
-                      ),
-                    ),
-                  ],
-                ),
-              TextButton.icon(
-                onPressed: () => _editPrices(context),
+              );
+              final edit = TextButton.icon(
+                key: ValueKey('usage-edit-${turn['id']}'),
+                onPressed: () => showUsagePriceDialog(context, agent),
                 icon: const Icon(Icons.tune, size: 16),
                 label: Text(configured ? '调整对比单价' : '设置费用对比'),
-              ),
-            ],
+              );
+              if (constraints.maxWidth < 560) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Align(alignment: Alignment.centerRight, child: edit),
+                    const SizedBox(height: 4),
+                    metrics,
+                  ],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: metrics),
+                  const SizedBox(width: 12),
+                  edit,
+                ],
+              );
+            },
           ),
           const SizedBox(height: 8),
           Text(
@@ -157,14 +180,17 @@ class UsageSummary extends StatelessWidget {
       ),
     );
   }
+}
 
-  Future<void> _editPrices(BuildContext context) async {
-    final result = await showDialog<Json>(
-      context: context,
-      builder: (context) => _UsagePriceDialog(initial: agent.usageComparison),
-    );
-    if (result != null) agent.setUsageComparison(result);
-  }
+Future<void> showUsagePriceDialog(
+  BuildContext context,
+  AgentController agent,
+) async {
+  final result = await showDialog<Json>(
+    context: context,
+    builder: (context) => _UsagePriceDialog(initial: agent.usageComparison),
+  );
+  if (result != null) agent.setUsageComparison(result);
 }
 
 class _UsagePriceDialog extends StatefulWidget {

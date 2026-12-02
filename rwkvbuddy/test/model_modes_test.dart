@@ -94,7 +94,7 @@ void main() {
     expect(find.textContaining('无需启动 HTTP 服务'), findsOneWidget);
     expect(find.text('新建连接'), findsNothing);
     expect(find.widgetWithText(TextField, '服务地址'), findsNothing);
-    await tester.tap(find.text('在线 API'));
+    await tester.tap(find.text('本地 API'));
     await tester.pumpAndSettle();
     expect(find.text('新建连接'), findsOneWidget);
   });
@@ -110,7 +110,7 @@ void main() {
         'baseUrl': 'https://example.org/v1',
       });
       expect(agent.usesLocalModel, isFalse);
-      expect(agent.connectionLabel, contains('在线 API'));
+      expect(agent.connectionLabel, contains('本地 API'));
       await agent.saveConnection({
         'id': 'local',
         'name': 'RWKV',

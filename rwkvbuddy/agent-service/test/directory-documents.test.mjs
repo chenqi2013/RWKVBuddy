@@ -53,6 +53,7 @@ test('assigned @全体 shares real directory documents with every expert and dis
     assert.equal(payload.sourceTexts.length, 4);
     assert.match(payload.sourceTexts.find(file => file.path === 'F-3/账表.xlsx').excerpt, /B1=1200.5/);
     assert.match(instruction, /备注中的“异常”只是线索/);
+    assert.match(instruction, /最终 answer 必须包含至少一张 Markdown 数据表/);
     assert.doesNotMatch(instruction, /这是本地项目探索任务/);
     assert.equal(payload.project.coverage.excluded.length, 2);
     assert.equal(payload.project.coverage.duplicates.length, 1);

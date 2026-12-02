@@ -58,6 +58,7 @@ class _TeamBuilderState extends State<TeamBuilder> {
   @override
   void initState() {
     super.initState();
+    tab = widget.initialTeam == null ? 1 : 0;
     name.text = widget.initialTeam?['name'] as String? ?? '新群聊';
     mode = widget.initialTeam?['speakingMode'] as String? ?? 'parallel';
     selected = [
@@ -259,9 +260,9 @@ class _TeamBuilderState extends State<TeamBuilder> {
               padding: const EdgeInsets.symmetric(horizontal: 24),
               child: Row(
                 children: [
-                  _tab('自定义配置', 0),
-                  const SizedBox(width: 26),
                   _tab('选择预设团队', 1),
+                  const SizedBox(width: 26),
+                  _tab('自定义配置', 0),
                 ],
               ),
             ),

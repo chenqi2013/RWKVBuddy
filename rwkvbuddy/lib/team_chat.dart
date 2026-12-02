@@ -185,57 +185,68 @@ class TeamConversation extends StatelessWidget {
         ),
         LayoutBuilder(
           builder: (context, constraints) {
-            final columns = constraints.maxWidth >= 1400
-                ? 4
-                : constraints.maxWidth >= 1050
-                ? 3
-                : constraints.maxWidth >= 660
-                ? 2
-                : 1;
-            final width = (constraints.maxWidth - 12 * (columns - 1)) / columns;
             final roster = team['members'] as List;
-            return Wrap(
+            if (roster.isEmpty) return const SizedBox.shrink();
+            final capacity = (constraints.maxWidth / 280).floor();
+            final rows = (roster.length / (capacity < 1 ? 1 : capacity)).ceil();
+            final columns = (roster.length / rows).ceil();
+            return Column(
               key: ValueKey('role-grid-${turn['id']}'),
-              spacing: 12,
-              runSpacing: 12,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                for (var index = 0; index < roster.length; index++)
-                  SizedBox(
-                    key: ValueKey('role-column-${roster[index]['id']}'),
-                    width: width,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                for (var start = 0; start < roster.length; start += columns)
+                  Padding(
+                    padding: EdgeInsets.only(top: start == 0 ? 0 : 12),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        if (!messages.any(
-                          (m) => m['roleId'] == roster[index]['id'],
-                        ))
-                          _message(
-                            context,
-                            {
-                              'id': 'waiting-${roster[index]['id']}',
-                              'roleId': roster[index]['id'],
-                              'name': roster[index]['name'],
-                              'placeholder': true,
-                              'status': 'queued',
-                              'content':
-                                  (turn['tasks']
-                                      as Map?)?[roster[index]['id']]?['task'] ??
-                                  (_memberStatus(
-                                            roster[index]['id'],
-                                            messages,
-                                            records,
-                                          ) ==
-                                          '未分配'
-                                      ? '本轮未分配任务'
-                                      : '等待该成员参与本轮讨论'),
-                            },
-                            records,
-                            index,
+                        for (
+                          var index = start;
+                          index < start + columns && index < roster.length;
+                          index++
+                        ) ...[
+                          if (index > start) const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              key: ValueKey(
+                                'role-column-${roster[index]['id']}',
+                              ),
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (!messages.any(
+                                  (m) => m['roleId'] == roster[index]['id'],
+                                ))
+                                  _message(
+                                    context,
+                                    {
+                                      'id': 'waiting-${roster[index]['id']}',
+                                      'roleId': roster[index]['id'],
+                                      'name': roster[index]['name'],
+                                      'placeholder': true,
+                                      'status': 'queued',
+                                      'content':
+                                          (turn['tasks']
+                                              as Map?)?[roster[index]['id']]?['task'] ??
+                                          (_memberStatus(
+                                                    roster[index]['id'],
+                                                    messages,
+                                                    records,
+                                                  ) ==
+                                                  '未分配'
+                                              ? '本轮未分配任务'
+                                              : '等待该成员参与本轮讨论'),
+                                    },
+                                    records,
+                                    index,
+                                  ),
+                                for (final message in messages.where(
+                                  (m) => m['roleId'] == roster[index]['id'],
+                                ))
+                                  _message(context, message, records, index),
+                              ],
+                            ),
                           ),
-                        for (final message in messages.where(
-                          (m) => m['roleId'] == roster[index]['id'],
-                        ))
-                          _message(context, message, records, index),
+                        ],
                       ],
                     ),
                   ),
@@ -381,7 +392,7 @@ class TeamConversation extends StatelessWidget {
       key: ValueKey('role-message-${message['id']}'),
       color: Colors.white,
       shape: RoundedRectangleBorder(
-        side: BorderSide(color: roleStatusColor(status).withValues(alpha: .32)),
+        side: BorderSide(color: roleStatusColor(status), width: 2),
         borderRadius: BorderRadius.circular(14),
       ),
       child: Padding(
@@ -411,8 +422,10 @@ class TeamConversation extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 4),
-                Flexible(
-                  child: RoleStatusBadge(label: status, status: status),
+                RoleStatusBadge(
+                  key: ValueKey('role-status-${message['id']}'),
+                  label: status,
+                  status: status,
                 ),
               ],
             ),
@@ -579,12 +592,15 @@ class TeamConversation extends StatelessWidget {
 }
 
 Color roleStatusColor(String status) => switch (status) {
-  '正在处理' || '正在分工' => const Color(0xFF266DB2),
-  '已完成' || '已提交' || '已复核' => const Color(0xFF277C50),
-  '失败' || '无法继续' => const Color(0xFFBA4138),
-  '等待发言' || '等待汇总' || '等待模型资源' || '待开始' => const Color(0xFF9A691B),
-  '已中断' || '已取消' || '部分完成' => const Color(0xFFA0642B),
-  _ => const Color(0xFF697580),
+  '正在处理' => const Color(0xFF2563EB),
+  '正在分工' => const Color(0xFF7C3AED),
+  '已完成' || '已提交' || '已复核' => const Color(0xFF15803D),
+  '失败' || '无法继续' => const Color(0xFFDC2626),
+  '等待模型资源' => const Color(0xFFB45309),
+  '已中断' => const Color(0xFFC2410C),
+  '部分完成' => const Color(0xFFA16207),
+  '已取消' || '未分配' || '未参与' => const Color(0xFF6B7280),
+  _ => const Color(0xFF64748B),
 };
 
 class RoleStatusBadge extends StatelessWidget {

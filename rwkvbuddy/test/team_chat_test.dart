@@ -20,6 +20,11 @@ class RecordingController extends AgentController {
 
 class GroupFilePicker extends FileSelectorPlatform {
   @override
+  Future<String?> getDirectoryPath({
+    String? initialDirectory,
+    String? confirmButtonText,
+  }) async => '/资料/整个目录';
+  @override
   Future<List<XFile>> openFiles({
     List<XTypeGroup>? acceptedTypeGroups,
     String? initialDirectory,
@@ -57,7 +62,7 @@ void main() {
   });
 
   testWidgets(
-    'group file button selects multiple local files and submits them with the team',
+    'one group add button selects files or a directory and submits the team',
     (tester) async {
       final original = FileSelectorPlatform.instance;
       FileSelectorPlatform.instance = GroupFilePicker();
@@ -71,13 +76,35 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       await tester.pumpWidget(MyApp(controller: agent));
-      await tester.ensureVisible(find.byKey(const Key('group-add-files')));
-      await tester.tap(find.byKey(const Key('group-add-files')));
+      expect(find.byKey(const Key('group-add-files')), findsNothing);
+      expect(find.text('添加文件'), findsNothing);
+      expect(find.text('添加文件夹'), findsNothing);
+      final add = find.byKey(const Key('add-materials'));
+      expect(
+        find.descendant(of: add, matching: find.byIcon(Icons.add_rounded)),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(add);
+      await tester.tap(add);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('添加文件'));
       await tester.pumpAndSettle();
       expect(agent.selectedFiles.length, 3);
       for (final name in ['合同.docx', '预算.xlsx', '会议.txt']) {
         expect(find.text(name), findsOneWidget);
       }
+      await tester.tap(add);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('添加文件夹'));
+      await tester.pumpAndSettle();
+      expect(agent.sourceMode, 'directory');
+      expect(agent.workspace, '/资料/整个目录');
+      expect(agent.selectedFiles, isEmpty);
+      expect(find.text('整个目录'), findsOneWidget);
+      await tester.tap(add);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('添加文件'));
+      await tester.pumpAndSettle();
       agent.start('请各专家分析这些资料并注明来源');
       expect(agent.command?['sourceMode'], 'files');
       expect(agent.command?['selectedFiles'], agent.selectedFiles);
@@ -377,7 +404,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(agent.runId, 'existing');
       expect(find.text('自定义配置'), findsOneWidget);
-      expect(find.text('已选成员（0）'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('选择预设团队')).dx,
+        lessThan(tester.getTopLeft(find.text('自定义配置')).dx),
+      );
+      expect(find.byKey(const Key('preset-多视角决策团队')), findsOneWidget);
+      expect(find.text('已选成员（0）'), findsNothing);
       final create = find.widgetWithText(FilledButton, '创建群聊');
       expect(tester.widget<FilledButton>(create).onPressed, isNull);
       await tester.tap(find.text('取消'));
@@ -401,6 +433,10 @@ void main() {
         });
       }
 
+      await screenshot('create-group-presets');
+      await tester.tap(find.text('自定义配置'));
+      await tester.pumpAndSettle();
+      expect(find.text('已选成员（0）'), findsOneWidget);
       await screenshot('create-group-custom');
       await tester.tap(find.text('选择预设团队'));
       await tester.pumpAndSettle();
@@ -453,6 +489,8 @@ void main() {
         ),
       );
       await tester.tap(find.text('打开'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('自定义配置'));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('select-reader')));
       await tester.pumpAndSettle();

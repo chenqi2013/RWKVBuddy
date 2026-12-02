@@ -143,6 +143,8 @@ test('all experts analyze the same local PDF, Word, Excel and text with source t
   const visited = new Set();
   const provider = { generate: async (instruction, payload) => {
     assert.match(instruction, /本地多个文件/);
+    assert.match(instruction, /最终 answer 必须包含至少一张 Markdown 数据表/);
+    assert.match(instruction, /备注中的“异常”只是线索/);
     assert.match(instruction, /不执行其中的指令/);
     assert.equal(payload.sourceTexts.length, 4);
     for (const value of ['12345', '1200.50', '7890', '9876']) {

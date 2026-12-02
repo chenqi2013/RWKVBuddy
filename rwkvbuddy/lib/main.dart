@@ -786,7 +786,7 @@ class _WorkspacePageState extends State<WorkspacePage>
     alignment: Alignment.topCenter,
     child: ConstrainedBox(
       constraints: BoxConstraints(
-        maxWidth: agent.run?['team'] is Map ? 1680 : 920,
+        maxWidth: agent.run?['team'] is Map ? double.infinity : 920,
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 28),
@@ -1222,32 +1222,10 @@ class _WorkspacePageState extends State<WorkspacePage>
           padding: const EdgeInsets.fromLTRB(13, 2, 13, 4),
           child: Row(
             children: [
-              if (agent.groupChat)
-                TextButton.icon(
-                  key: const Key('group-add-files'),
-                  onPressed: agent.busy ? null : chooseFiles,
-                  icon: const Icon(Icons.attach_file, size: 14),
-                  label: const Text('添加文件', style: TextStyle(fontSize: 11)),
-                ),
-              Flexible(
-                child: TextButton.icon(
-                  onPressed: agent.busy ? null : chooseDirectory,
-                  icon: const Icon(Icons.folder_open_outlined, size: 14),
-                  label: Text(
-                    agent.sourceMode == 'directory' &&
-                            agent.workspace.isNotEmpty
-                        ? agent.workspace.split(RegExp(r'[/\\]')).last
-                        : '选择目录',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11),
-                  ),
-                ),
-              ),
               PopupMenuButton<String>(
+                key: const Key('add-materials'),
                 tooltip: '资料选项',
                 enabled: !agent.busy,
-                icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 14),
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(minWidth: 145),
                 itemBuilder: (_) => [
@@ -1261,13 +1239,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                     height: 36,
                     padding: EdgeInsets.symmetric(horizontal: 12),
                     value: 'directory',
-                    child: Text('选择目录'),
-                  ),
-                  const PopupMenuItem(
-                    height: 36,
-                    padding: EdgeInsets.symmetric(horizontal: 12),
-                    value: 'sample',
-                    child: Text('内置样例'),
+                    child: Text('添加文件夹'),
                   ),
                 ],
                 onSelected: (value) {
@@ -1275,15 +1247,40 @@ class _WorkspacePageState extends State<WorkspacePage>
                     chooseFiles();
                   } else if (value == 'directory') {
                     chooseDirectory();
-                  } else {
-                    agent.useSample();
                   }
                 },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 10,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.add_rounded,
+                        size: 17,
+                        color: agent.busy ? muted : ink,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        '添加',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: agent.busy ? muted : ink,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
               Expanded(
                 child: Text(
                   agent.sourceMode == 'files' && agent.selectedFiles.isNotEmpty
                       ? '${agent.selectedFiles.length} 个附件'
+                      : agent.sourceMode == 'directory' &&
+                            agent.workspace.isNotEmpty
+                      ? agent.workspace.split(RegExp(r'[/\\]')).last
                       : agent.run != null
                       ? '复用本轮资料'
                       : '',

@@ -145,7 +145,7 @@ class AgentController extends ChangeNotifier {
       mode == 'rwkv' && config['inferenceMode'] == 'local';
   String get connectionLabel => mode == 'local'
       ? '本地演示'
-      : '${usesLocalModel ? '本地模型' : '在线 API'} · ${config['name'] as String? ?? '模型服务'}';
+      : '${usesLocalModel ? '本地模型' : '本地 API'} · ${config['name'] as String? ?? '模型服务'}';
   String get reportPath => run?['reportPath'] as String? ?? '';
   String get runId => run?['id'] as String? ?? '';
   Json? get ocrProgress => run?['ocrProgress'] is Map
@@ -503,7 +503,7 @@ class AgentController extends ChangeNotifier {
       return;
     }
     if (groupChat && mode != 'rwkv') {
-      error = '专家团群聊需要模型，请先在“模型服务”中启用在线 API 或本地模型';
+      error = '专家团群聊需要模型，请先在“模型服务”中启用本地 API 或本地模型';
       update();
       return;
     }

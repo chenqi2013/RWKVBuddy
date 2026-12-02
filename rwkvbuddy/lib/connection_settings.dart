@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'agent_controller.dart';
 import 'windows_text_editing.dart';
 import 'local_model_panel.dart';
+import 'usage_summary.dart';
 
 class ConnectionSettings extends StatefulWidget {
   const ConnectionSettings({super.key, required this.agent, this.onClose});
@@ -280,6 +281,12 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
           ),
           automaticallyImplyLeading: widget.onClose == null,
           actions: [
+            TextButton.icon(
+              key: const Key('settings-usage-prices'),
+              onPressed: () => showUsagePriceDialog(context, widget.agent),
+              icon: const Icon(Icons.payments_outlined, size: 18),
+              label: const Text('费用对比'),
+            ),
             if (widget.onClose != null)
               IconButton(
                 tooltip: '关闭设置',
@@ -362,7 +369,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       segments: const [
         ButtonSegment(
           value: 'online',
-          label: Text('在线 API'),
+          label: Text('本地 API'),
           icon: Icon(Icons.cloud_outlined),
         ),
         ButtonSegment(
@@ -545,7 +552,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       value: inferenceMode,
       decoration: const InputDecoration(labelText: '运行模式'),
       items: [
-        const DropdownMenuItem(value: 'online', child: Text('在线 API')),
+        const DropdownMenuItem(value: 'online', child: Text('本地 API')),
         if (inferenceMode == 'local')
           const DropdownMenuItem(value: 'local', child: Text('本机 API（旧连接）')),
       ],

@@ -240,7 +240,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.mode, 'rwkv');
       expect(controller.config['model'], 'rwkv-test');
-      await tester.tap(find.textContaining('在线 API ·'));
+      await tester.tap(find.textContaining('本地 API ·'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('新建连接').last);
       await tester.pumpAndSettle();
