@@ -100,9 +100,9 @@ export class Provider {
       if (!native) {
         try {
           onDelta(0, '', { phase: 'requesting' });
-          response = await (config.inferenceMode === 'local' ? loopbackFetch : fetch)(target.endpoint, {
+          response = await (config.inferenceMode === 'local' || config.managedGufo === true ? loopbackFetch : fetch)(target.endpoint, {
             method: 'POST', headers, body: JSON.stringify(body), signal: requestSignal,
-            redirect: config.inferenceMode === 'local' ? 'error' : 'follow',
+            redirect: config.inferenceMode === 'local' || config.managedGufo === true ? 'error' : 'follow',
           });
         } catch (error) {
           if (signal.aborted) throw error;

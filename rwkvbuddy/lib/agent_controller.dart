@@ -74,6 +74,10 @@ class AgentController extends ChangeNotifier {
   String modelApiState = 'unknown';
   String modelApiDetail = '';
   DateTime? lastModelSuccess;
+  Json backendState = {'status': 'idle', 'message': '尚未部署本机推理'};
+  bool backendOperation = false;
+  bool get usesManagedBackend =>
+      mode == 'rwkv' && config['managedGufo'] == true;
 
   String _modelKey(Json value) => jsonEncode([
     value['baseUrl'],
@@ -81,6 +85,7 @@ class AgentController extends ChangeNotifier {
     value['model'],
     value['inferenceMode'],
     value['localModelId'],
+    value['managedGufo'],
     value['apiKey'],
     value['headers'],
     value['accessId'],
@@ -90,6 +95,13 @@ class AgentController extends ChangeNotifier {
   String get modelConnectionLabel {
     if (!connected) return '执行服务未连接';
     if (mode == 'local') return '本地演示就绪';
+    if (usesManagedBackend && backendState['status'] != 'ready') {
+      return backendState['status'] == 'loading' ? '模型正在加载' : '本机推理未就绪';
+    }
+    if (usesManagedBackend &&
+        backendState['status'] == 'ready' &&
+        modelApiState != 'failed')
+      return '本机模型已加载';
     if (config['localModelId'] != null || usesLocalModel) {
       if (localModelState['status'] == 'ready' &&
           localModelState['modelId'] == config['localModelId'])
@@ -111,12 +123,18 @@ class AgentController extends ChangeNotifier {
           ((config['localModelId'] != null || usesLocalModel)
               ? localModelState['status'] == 'ready' &&
                     localModelState['modelId'] == config['localModelId']
+              : usesManagedBackend
+              ? backendState['status'] == 'ready' && modelApiState != 'failed'
               : modelApiState == 'verified'));
 
   String get modelConnectionDetail => !connected
       ? '本地执行服务尚未连接，不能据此判断模型是否可用。'
       : mode == 'local'
       ? '当前是本地演示模式，不调用模型。'
+      : usesManagedBackend
+      ? modelApiState == 'failed' && backendState['status'] == 'ready'
+            ? modelApiDetail
+            : backendState['message'] as String? ?? '请在部署本机推理中启动模型。'
       : config['localModelId'] != null || usesLocalModel
       ? localModelState['message'] as String? ?? '请先加载本地模型。'
       : '${modelApiDetail.isEmpty ? '点击检查当前模型 API。' : modelApiDetail}\n模型列表可达不代表推理一定可用。${lastModelSuccess != null ? '\n最近推理成功：${lastModelSuccess!.toLocal()}' : ''}';
@@ -163,6 +181,7 @@ class AgentController extends ChangeNotifier {
         usesLocalModel ||
         config['localModelId'] != null)
       return;
+    if (usesManagedBackend && backendState['status'] != 'ready') return;
     final key = _modelKey(config);
     if (_checkingModel == key) return;
     _checkingModel = key;
@@ -458,6 +477,26 @@ class AgentController extends ChangeNotifier {
   void _event(Json event) {
     final payload = Map<String, dynamic>.from(event['payload'] as Map? ?? {});
     switch (event['type']) {
+      case 'backend.state':
+        final wasReady = backendState['status'] == 'ready';
+        backendState = payload;
+        if (usesManagedBackend &&
+            payload['status'] == 'ready' &&
+            payload['profile'] is Map) {
+          final profile = Map<String, dynamic>.from(payload['profile'] as Map);
+          if (!wasReady ||
+              config['baseUrl'] != profile['baseUrl'] ||
+              config['model'] != profile['model']) {
+            config = {...profile};
+            final index = connections.indexWhere(
+              (item) => item['id'] == profile['id'],
+            );
+            if (index >= 0) connections[index] = profile;
+            unawaited(savePreferences());
+          }
+        }
+      case 'backend.result':
+        _requests.remove(payload['requestId'])?.complete(payload);
       case 'local.models':
         _localModels(payload);
       case 'local.result':
@@ -467,6 +506,9 @@ class AgentController extends ChangeNotifier {
         _requests.remove(id)?.complete(payload);
       case 'service.ready':
         _historyVersion++;
+        backendState = Map<String, dynamic>.from(
+          payload['backend'] as Map? ?? {},
+        );
         if (payload['localModels'] is Map) {
           _localModels(
             Map<String, dynamic>.from(payload['localModels'] as Map),
@@ -486,6 +528,15 @@ class AgentController extends ChangeNotifier {
             }
             connected = true;
             historyLoading = false;
+            if (usesManagedBackend &&
+                (backendState['config'] as Map?)?['autoStart'] == true) {
+              unawaited(
+                backendCommand('backend.start').catchError((Object error) {
+                  notice = '本机推理自动启动失败：$error';
+                  update();
+                }),
+              );
+            }
             _modelPoll?.cancel();
             _modelPoll = Timer.periodic(const Duration(seconds: 15), (_) {
               if (!busy) unawaited(refreshModelConnection());
@@ -846,6 +897,32 @@ class AgentController extends ChangeNotifier {
     }
   }
 
+  Future<void> backendCommand(String type, {Json? options}) async {
+    if (!connected) throw StateError('本地执行服务尚未连接');
+    if (busy || backendOperation) throw StateError('请等待当前操作结束');
+    backendOperation = true;
+    final id = 'backend-${DateTime.now().microsecondsSinceEpoch}';
+    final completer = Completer<Json>();
+    _requests[id] = completer;
+    update();
+    send({'type': type, 'requestId': id, 'options': ?options});
+    try {
+      final response = await completer.future;
+      if (response['ok'] != true)
+        throw StateError(response['summary'] as String? ?? '后端操作失败');
+      if (response['profile'] is Map)
+        await saveConnection(
+          Map<String, dynamic>.from(response['profile'] as Map),
+        );
+    } finally {
+      _requests.remove(id);
+      backendOperation = false;
+      update();
+    }
+  }
+
+  void cancelBackendOperation() => send({'type': 'backend.cancel'});
+
   Future<void> importLocalModel(String path) async {
     if (busy || localModelOperation) return;
     localModelOperation = true;
@@ -1113,7 +1190,7 @@ class AgentController extends ChangeNotifier {
     try {
       process.stdin.writeln(jsonEncode({'type': 'shutdown'}));
       await process.stdin.flush();
-      await process.exitCode.timeout(const Duration(seconds: 3));
+      await process.exitCode.timeout(const Duration(seconds: 12));
     } catch (_) {
       process.kill();
     }

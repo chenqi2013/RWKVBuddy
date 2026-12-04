@@ -2,7 +2,7 @@ import { defaultConnection } from './defaults.mjs';
 import { loopbackFetch } from './loopback-http.mjs';
 
 export function connection(config = {}) {
-  const local = config.inferenceMode === 'local';
+  const local = config.inferenceMode === 'local' || config.managedGufo === true;
   if (local && !config.baseUrl) throw new Error('请填写本地模型服务地址');
   const url = new URL((config.baseUrl || process.env.FOREMAN_BASE_URL || defaultConnection.baseUrl).trim());
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
@@ -37,8 +37,8 @@ export async function listModels(config, signal) {
   const start = Date.now();
   let response;
   try {
-    response = await (config.inferenceMode === 'local' ? loopbackFetch : fetch)(`${target.baseUrl}/models`, { headers: target.headers,
-      redirect: config.inferenceMode === 'local' ? 'error' : 'follow',
+    response = await (config.inferenceMode === 'local' || config.managedGufo === true ? loopbackFetch : fetch)(`${target.baseUrl}/models`, { headers: target.headers,
+      redirect: config.inferenceMode === 'local' || config.managedGufo === true ? 'error' : 'follow',
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000) });
   } catch { throw new Error('连接失败或超过 15 秒，请检查地址、网络和代理配置'); }
   if (!response.ok) {

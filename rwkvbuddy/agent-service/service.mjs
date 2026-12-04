@@ -13,6 +13,7 @@ import { LocalModels } from './src/local-model.mjs';
 import { HistoryStore } from './src/history-store.mjs';
 import { savedGenerationStatus } from './src/run-status.mjs';
 import { contentCoverage } from './src/content-coverage.mjs';
+import { GufoBackend } from './src/gufo-backend.mjs';
 
 const legacyMacRoot = join(homedir(), '.local', 'share', 'RWKVBuddy', 'runs');
 const dataRoot = process.env.RWKVBUDDY_DATA_DIR || (process.platform === 'darwin' && existsSync(legacyMacRoot) ? legacyMacRoot :
@@ -34,6 +35,7 @@ let activePromise;
 let shuttingDown = false;
 const send = (event) => { if (!process.stdout.destroyed) process.stdout.write(`${JSON.stringify(event)}\n`); };
 const localModels = new LocalModels(dataRoot, payload => send({ type: 'local.models', payload }));
+const backend = new GufoBackend(join(dirname(dataRoot), 'gufo-backend'), payload => send({ type: 'backend.state', payload }));
 const historyStore = new HistoryStore(dataRoot);
 const savedRun = (id) => {
   if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw new Error('无效任务 ID');
@@ -53,6 +55,21 @@ function processCommand(command) {
   if (shuttingDown) return;
   try {
     switch (command.type) {
+      case 'backend.deploy':
+      case 'backend.start':
+      case 'backend.repair':
+      case 'backend.stop': {
+        void (async () => {
+          try {
+            if (active) throw new Error('请先等待当前任务完成或停止任务，再操作推理后端');
+            const profile = command.type === 'backend.deploy' ? await backend.deploy(command.options || {})
+              : command.type === 'backend.start' ? await backend.start() : command.type === 'backend.repair' ? await backend.repairAccess() : (await backend.stop(), null);
+            send({ type: 'backend.result', payload: { requestId: command.requestId, ok: true, profile } });
+          } catch (error) { send({ type: 'backend.result', payload: { requestId: command.requestId, ok: false, summary: error.message } }); }
+        })();
+        break;
+      }
+      case 'backend.cancel': backend.cancel(); break;
       case 'local.list': localModels.publish(); break;
       case 'local.import':
       case 'local.load':
@@ -114,6 +131,7 @@ function processCommand(command) {
           try {
             const start = Date.now();
             localModels.assertReady(command.config);
+            backend.assertReady(command.config);
             if (command.generate) {
               const provider = new Provider({ ...command.config, maxTokens: 256 }, new Pool(1), localModels);
               const answer = await provider.generate('连接测试。仅返回 {"ok":true}。', {},
@@ -172,6 +190,7 @@ function processCommand(command) {
         if (command.mode === 'rwkv') {
           if (!command.config?.localModelId) connection(command.config);
           localModels.assertReady(command.config);
+          backend.assertReady(command.config);
         }
         active = new AgentRun({ ...command, workspace: ['files', 'text'].includes(command.sourceMode) ? '' : resolve(command.workspace) }, dataRoot, send, { nativeModels: localModels });
         activePromise = active.execute().catch(() => send({ type: 'service.error', payload: { message: '运行记录写入失败，请检查用户数据目录权限' } })).finally(() => {
@@ -226,8 +245,10 @@ async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   active?.cancel();
+  const backendClosed = backend.close();
   if (activePromise) await activePromise;
   await localModels.close();
+  await backendClosed;
   process.exitCode = 0;
   input.close();
   process.stdin.destroy();
@@ -249,4 +270,5 @@ send({ type: 'service.ready', payload: {
   defaultConnection, hasEnvironmentCredentials: Boolean(process.env.FOREMAN_PASSWORD),
   runs: history(),
   localModels: localModels.snapshot(),
+  backend: backend.snapshot(),
 } });

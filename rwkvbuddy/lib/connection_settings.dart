@@ -3,6 +3,7 @@ import 'agent_controller.dart';
 import 'windows_text_editing.dart';
 import 'local_model_panel.dart';
 import 'usage_summary.dart';
+import 'backend_deployment.dart';
 
 class ConnectionSettings extends StatefulWidget {
   const ConnectionSettings({super.key, required this.agent, this.onClose});
@@ -155,6 +156,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
         'enableThinking': enableThinking,
       if (protocol == 'chat' && jsonOutput != null) 'jsonOutput': jsonOutput,
       'autoModel': model.text.trim().isEmpty,
+      if (editing == 'managed-gufo') 'managedGufo': true,
     };
   }
 
@@ -340,6 +342,16 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
   }
 
   List<Widget> _list() => [
+    Card(
+      child: ListTile(
+        leading: const Icon(Icons.install_desktop_outlined),
+        title: const Text('部署本机推理'),
+        subtitle: const Text('选择已有模型或网络下载，自动安装、启动并连接'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => showBackendDeployment(context, widget.agent),
+      ),
+    ),
+    const SizedBox(height: 16),
     SegmentedButton<String>(
       showSelectedIcon: false,
       style: ButtonStyle(
