@@ -717,21 +717,37 @@ class _WorkspacePageState extends State<WorkspacePage>
                       ),
                     ),
                     const SizedBox(height: 3),
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.circle,
-                          size: 5,
-                          color: agent.connected
-                              ? const Color(0xFF779783)
-                              : const Color(0xFFC89863),
+                    Tooltip(
+                      message: agent.modelConnectionDetail,
+                      child: InkWell(
+                        onTap: agent.connected && !agent.busy
+                            ? agent.refreshModelConnection
+                            : null,
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.circle,
+                              size: 5,
+                              color: agent.modelConnectionVerified
+                                  ? const Color(0xFF779783)
+                                  : agent.modelApiState == 'failed'
+                                  ? const Color(0xFFBA4138)
+                                  : const Color(0xFFC89863),
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                agent.modelConnectionLabel,
+                                key: const Key('model-connection-status'),
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  color: muted,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 5),
-                        Text(
-                          agent.connected ? '服务已连接' : '服务未连接',
-                          style: const TextStyle(fontSize: 10, color: muted),
-                        ),
-                      ],
+                      ),
                     ),
                   ],
                 ),

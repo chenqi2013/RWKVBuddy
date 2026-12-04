@@ -67,6 +67,115 @@ class AgentController extends ChangeNotifier {
   String _preferencesError = '';
   int _defaultConnectionVersion = 0;
   bool connected = false;
+  Timer? _modelPoll;
+  String _monitoredModel = '';
+  String? _checkingModel;
+  int _modelRevision = 0;
+  String modelApiState = 'unknown';
+  String modelApiDetail = '';
+  DateTime? lastModelSuccess;
+
+  String _modelKey(Json value) => jsonEncode([
+    value['baseUrl'],
+    value['protocol'],
+    value['model'],
+    value['inferenceMode'],
+    value['localModelId'],
+    value['apiKey'],
+    value['headers'],
+    value['accessId'],
+    value['accessSecret'],
+  ]);
+
+  String get modelConnectionLabel {
+    if (!connected) return '执行服务未连接';
+    if (mode == 'local') return '本地演示就绪';
+    if (config['localModelId'] != null || usesLocalModel) {
+      if (localModelState['status'] == 'ready' &&
+          localModelState['modelId'] == config['localModelId'])
+        return '本地模型已加载';
+      return localModelState['status'] == 'loading' ? '模型正在加载' : '本地模型未就绪';
+    }
+    return switch (modelApiState) {
+      'checking' => '正在检查模型 API',
+      'failed' => '模型 API 不可用',
+      'reachable' => 'API 可达，推理待验证',
+      'verified' => '最近推理成功',
+      _ => '模型 API 待检查',
+    };
+  }
+
+  bool get modelConnectionVerified =>
+      connected &&
+      (mode == 'local' ||
+          ((config['localModelId'] != null || usesLocalModel)
+              ? localModelState['status'] == 'ready' &&
+                    localModelState['modelId'] == config['localModelId']
+              : modelApiState == 'verified'));
+
+  String get modelConnectionDetail => !connected
+      ? '本地执行服务尚未连接，不能据此判断模型是否可用。'
+      : mode == 'local'
+      ? '当前是本地演示模式，不调用模型。'
+      : config['localModelId'] != null || usesLocalModel
+      ? localModelState['message'] as String? ?? '请先加载本地模型。'
+      : '${modelApiDetail.isEmpty ? '点击检查当前模型 API。' : modelApiDetail}\n模型列表可达不代表推理一定可用。${lastModelSuccess != null ? '\n最近推理成功：${lastModelSuccess!.toLocal()}' : ''}';
+
+  void _setModelFailure(String detail) {
+    _modelRevision++;
+    modelApiState = 'failed';
+    modelApiDetail = detail;
+    lastModelSuccess = null;
+  }
+
+  void _setModelSuccess() {
+    _modelRevision++;
+    modelApiState = 'verified';
+    modelApiDetail = '当前模型连接已实际返回推理结果；状态记录最近一次成功，不代表持续可用。';
+    lastModelSuccess = DateTime.now();
+  }
+
+  void _applyModelProbe(Json result, bool generate) {
+    if (result['ok'] != true) {
+      _setModelFailure(result['summary'] as String? ?? '模型连接检查失败');
+    } else if (generate) {
+      _setModelSuccess();
+    } else {
+      final models = result['models'] as List? ?? [];
+      final selected = config['model'] as String? ?? '';
+      if (models.isEmpty ||
+          (selected.isNotEmpty && !models.contains(selected))) {
+        _setModelFailure(
+          models.isEmpty ? '服务未列出可用模型，请先加载模型。' : '模型列表未包含所选模型，请检查加载状态和模型名称。',
+        );
+      } else {
+        modelApiState = lastModelSuccess == null ? 'reachable' : 'verified';
+        modelApiDetail =
+            '模型列表可达，已找到${selected.isEmpty ? '可用模型' : '所选模型'}；生成能力需实际推理验证。';
+      }
+    }
+  }
+
+  Future<void> refreshModelConnection() async {
+    if (_disposed ||
+        !connected ||
+        mode != 'rwkv' ||
+        usesLocalModel ||
+        config['localModelId'] != null)
+      return;
+    final key = _modelKey(config);
+    if (_checkingModel == key) return;
+    _checkingModel = key;
+    if (modelApiState == 'unknown') modelApiState = 'checking';
+    update();
+    try {
+      await testConnection({...config});
+    } finally {
+      if (_checkingModel == key) _checkingModel = null;
+      update();
+    }
+  }
+
   bool historyLoading = false;
   int _historyVersion = 0;
   final _secureStorage = connectionStorage;
@@ -195,7 +304,18 @@ class AgentController extends ChangeNotifier {
   }
 
   void update() {
-    if (!_disposed) notifyListeners();
+    if (_disposed) return;
+    final key = jsonEncode([connected, mode, _modelKey(config)]);
+    if (_monitoredModel != key) {
+      _monitoredModel = key;
+      _modelRevision++;
+      modelApiState = 'unknown';
+      modelApiDetail = '';
+      lastModelSuccess = null;
+      if (connected && _process != null)
+        scheduleMicrotask(refreshModelConnection);
+    }
+    notifyListeners();
   }
 
   Future<String> _findService() async {
@@ -262,6 +382,7 @@ class AgentController extends ChangeNotifier {
         process.exitCode.then((code) {
           if (_disposed || _process != process) return;
           connected = false;
+          _modelPoll?.cancel();
           historyLoading = false;
           busy = false;
           _process = null;
@@ -365,6 +486,10 @@ class AgentController extends ChangeNotifier {
             }
             connected = true;
             historyLoading = false;
+            _modelPoll?.cancel();
+            _modelPoll = Timer.periodic(const Duration(seconds: 15), (_) {
+              if (!busy) unawaited(refreshModelConnection());
+            });
             update();
           }),
         );
@@ -404,6 +529,18 @@ class AgentController extends ChangeNotifier {
       case 'trace.started':
       case 'trace.finished':
         final trace = Map<String, dynamic>.from(payload['trace'] as Map);
+        if (event['type'] == 'trace.finished' &&
+            event['runId'] == runId &&
+            trace['kind'] == 'model' &&
+            mode == 'rwkv') {
+          if (trace['status'] == 'completed') {
+            _setModelSuccess();
+          } else if (RegExp(
+            r'连接失败|连接中断|断开连接|网络|HTTP (?:401|403|404|5\d\d)|未加载|尚未加载',
+          ).hasMatch(trace['error'] as String? ?? '')) {
+            _setModelFailure(trace['error'] as String);
+          }
+        }
         final index = traces.indexWhere((item) => item['id'] == trace['id']);
         if (index < 0) {
           traces.add(trace);
@@ -467,6 +604,11 @@ class AgentController extends ChangeNotifier {
         notice = '执行轨迹已保存到 ${payload['path']}';
       case 'service.error':
         error = payload['message'] as String;
+        if (mode == 'rwkv' &&
+            RegExp(
+              r'模型.*(?:连接失败|未加载|不可用)|HTTP (?:401|403|404|5\d\d)',
+            ).hasMatch(error))
+          _setModelFailure(error);
         if (run == null || run!['status'] != 'running') busy = false;
     }
     if (event['runId'] == runId &&
@@ -638,6 +780,8 @@ class AgentController extends ChangeNotifier {
     final id = DateTime.now().microsecondsSinceEpoch.toString();
     final completer = Completer<Json>();
     _requests[id] = completer;
+    final key = _modelKey(draft);
+    final revision = _modelRevision;
     send({
       'type': 'connection.test',
       'requestId': id,
@@ -645,12 +789,28 @@ class AgentController extends ChangeNotifier {
       'generate': generate,
     });
     try {
-      return await completer.future.timeout(
+      final result = await completer.future.timeout(
         Duration(
           seconds: draft['inferenceMode'] == 'local' && generate ? 150 : 30,
         ),
       );
+      if (!_disposed &&
+          connected &&
+          mode == 'rwkv' &&
+          key == _modelKey(config) &&
+          revision == _modelRevision) {
+        _applyModelProbe(result, generate);
+        update();
+      }
+      return result;
     } catch (_) {
+      if (!_disposed &&
+          connected &&
+          key == _modelKey(config) &&
+          revision == _modelRevision) {
+        _setModelFailure('连接检查超时，请检查模型加载状态、网络与地址');
+        update();
+      }
       return {'ok': false, 'summary': '连接测试超时，请检查网络与地址'};
     } finally {
       _requests.remove(id);
@@ -939,6 +1099,14 @@ class AgentController extends ChangeNotifier {
   }
 
   Future<void> shutdown() async {
+    _modelPoll?.cancel();
+    _modelRevision++;
+    connected = false;
+    for (final request in _requests.values) {
+      if (!request.isCompleted)
+        request.complete({'ok': false, 'summary': '本地执行服务已停止'});
+    }
+    _requests.clear();
     final process = _process;
     if (process == null) return;
     _process = null;
