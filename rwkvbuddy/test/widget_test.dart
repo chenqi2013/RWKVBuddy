@@ -44,6 +44,61 @@ void main() {
     },
   );
   testWidgets(
+    'HTML progress preserves the answer and exposes retry and browser controls',
+    (tester) async {
+      final agent = AgentController(autoConnect: false);
+      addTearDown(agent.dispose);
+      tester.view.physicalSize = const Size(900, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      agent.workerConnectionId = 'web';
+      agent.connections = [
+        {'id': 'web', 'model': 'rwkv'},
+      ];
+      agent.run = {
+        'id': 'web-test',
+        'question': '分析并制作网页',
+        'status': 'completed',
+        'answer': 'Inkling 的正式分析答案',
+        'htmlGeneration': {'status': 'failed', 'error': 'RWKV 暂不可用'},
+      };
+      await tester.pumpWidget(MyApp(controller: agent));
+      await tester.pump();
+      expect(find.text('分析已完成 · 网页生成失败'), findsOneWidget);
+      expect(find.text('重试网页'), findsOneWidget);
+      expect(find.textContaining('Inkling 的正式分析答案'), findsOneWidget);
+      agent.run!['htmlGeneration'] = {
+        'status': 'completed',
+        'contentMode': 'free-html',
+      };
+      agent.htmlPreview =
+          '<!DOCTYPE html><html><head></head><body>自由生成网页</body></html>';
+      agent.htmlPreviewVerified = true;
+      agent.run!['deliverables'] = [
+        {'id': 'page', 'name': '分析网页.html', 'format': 'html', 'bytes': 800},
+      ];
+      agent.update();
+      await tester.pump();
+      expect(find.text('打开网页'), findsOneWidget);
+      expect(find.text('下载'), findsOneWidget);
+      expect(find.text('下载 HTML'), findsOneWidget);
+      expect(find.text('网页预览 · 已生成'), findsOneWidget);
+      expect(find.text('网页预览 · 内容核对已通过'), findsNothing);
+      agent.run!['deliverables'] = [];
+      for (final status in ['deciding', 'not_needed']) {
+        agent.run!['htmlGeneration'] = {'status': status};
+        agent.update();
+        await tester.pump();
+        expect(find.text('下载 HTML'), findsNothing);
+        expect(find.text('网页预览 · 已生成'), findsNothing);
+        expect(find.text('重试网页'), findsNothing);
+        expect(find.textContaining('Inkling 的正式分析答案'), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
     'composer removes redundant controls and generated files remain downloadable in history',
     (tester) async {
       final controller = AgentController(autoConnect: false);
@@ -236,6 +291,8 @@ void main() {
       await tester.tap(find.text('本地演示'));
       await tester.pumpAndSettle();
       expect(find.text('办公室服务'), findsOneWidget);
+      await tester.ensureVisible(find.text('使用此连接'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('使用此连接'));
       await tester.pumpAndSettle();
       expect(controller.mode, 'rwkv');

@@ -1,8 +1,9 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { unzipSync } from 'fflate';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
+import { documentTextLimit } from './document-limits.mjs';
 
-const limit = 1024 * 1024;
+const limit = documentTextLimit(workerData.extension);
 const array = (value) => value == null ? [] : Array.isArray(value) ? value : [value];
 const text = (value) => value == null ? '' : typeof value === 'object'
   ? Object.entries(value).filter(([key]) => !key.startsWith('@_')).map(([, item]) => array(item).map(text).join('')).join('')
@@ -53,15 +54,19 @@ function xlsx(bytes) {
     const path = target?.startsWith('xl/') ? target : `xl/${target}`;
     const data = read(path);
     if (!data?.worksheet) throw new Error(`无法读取工作表 ${sheet['@_name'] || ''}`);
-    lines.push(`[工作表：${sheet['@_name'] || path}]`);
+    const heading = `[工作表：${sheet['@_name'] || path}]`;
+    lines.push(heading);
+    size += Buffer.byteLength(heading, 'utf8') + 1;
     for (const row of array(data.worksheet.sheetData?.row)) {
-      const values = array(row.c).map((cell) => {
-        if (++cells > 50000) throw new Error('工作簿超过 50000 个单元格，请拆分后重试');
+      const values = array(row.c).flatMap((cell) => {
         const value = cell['@_t'] === 's' ? strings[Number(text(cell.v))] ?? ''
           : cell['@_t'] === 'inlineStr' ? text(cell.is) : text(cell.v);
+        // Styled empty cells carry no data; cell addresses retain sparse columns.
+        if (value === '' && !cell.f) return [];
+        if (++cells > 50000) throw new Error('工作簿超过 50000 个有内容的单元格，请拆分后重试');
         const result = `${cell['@_r'] || '?'}=${cell.f ? `=${text(cell.f)} [缓存值：${value || '无'}]` : value}`;
-        size += result.length;
-        if (size > limit) throw new Error('工作簿提取文本超过 1 MB，请拆分后重试');
+        size += Buffer.byteLength(result, 'utf8') + 1;
+        if (size > limit) throw new Error('工作簿提取文本超过 8 MB，请拆分后重试');
         return result;
       });
       if (values.length) lines.push(values.join('\t'));
@@ -102,6 +107,6 @@ try {
   const result = workerData.extension === '.pdf' ? await pdf(bytes)
     : workerData.extension === '.docx' ? docx(bytes) : xlsx(bytes);
   if (!result.content.trim()) throw new Error('文件没有可分析的文字');
-  if (Buffer.byteLength(result.content, 'utf8') > limit) throw new Error('提取文本超过 1 MB，请拆分后重试');
+  if (Buffer.byteLength(result.content, 'utf8') > limit) throw new Error(`提取文本超过 ${limit / 1024 / 1024} MB，请拆分后重试`);
   parentPort.postMessage(result);
 } catch (error) { parentPort.postMessage({ error: error.message }); }

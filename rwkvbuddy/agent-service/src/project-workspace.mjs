@@ -5,6 +5,7 @@ import { skip, extensions, manifestNames, sourcePriority, ignoredPaths, hash } f
 import { calculate } from './analysis-tools.mjs';
 import { Pool, checkAbort } from './runtime.mjs';
 import { parseDocument, imageExtensions } from './attachments.mjs';
+import { MAX_SNAPSHOT_TEXT_BYTES } from './document-limits.mjs';
 import { contentCoverage } from './content-coverage.mjs';
 
 const documents = new Set(['.pdf', '.docx', '.xlsx', ...imageExtensions]);
@@ -142,7 +143,7 @@ async function loadContent(snapshot, path, signal, provider, onDelta) {
   }
   const text = parsed.content;
   const total = Object.values(snapshot.files).reduce((sum, f) => sum + Buffer.byteLength(f.content), 0);
-  if (total + Buffer.byteLength(text) > 16 * 1024 * 1024) throw new Error('本轮读取达到 16 MB 上限，请缩小搜索范围');
+  if (total + Buffer.byteLength(text) > MAX_SNAPSHOT_TEXT_BYTES) throw new Error('本轮读取达到 16 MB 上限，请缩小搜索范围');
   if (parsed.ocr) {
     for (const warning of parsed.warnings) if (!snapshot.warnings.includes(warning)) snapshot.warnings.push(warning);
   } else snapshot.warnings.push(...parsed.warnings.map(w => `${path}：${w}`));

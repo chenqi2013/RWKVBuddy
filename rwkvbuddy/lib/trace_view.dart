@@ -507,6 +507,7 @@ class _TraceViewState extends State<TraceView> {
         final stage = switch (trace['phase']) {
           'queued' => '等待模型请求资源',
           'requesting' => '请求已发出，等待服务端响应',
+          'reasoning' => '模型正在推理，尚未开始输出正文',
           'streaming' when tokens > 0 => '已收到生成 token，等待可展示正文',
           _ => '正在等待模型响应',
         };
@@ -518,7 +519,13 @@ class _TraceViewState extends State<TraceView> {
           ),
         );
         if (!hasContent && elapsed >= 15) {
-          rows.add(_note('服务端尚未返回可展示的内容，收到后会在这里实时更新。'));
+          rows.add(
+            _note(
+              trace['phase'] == 'reasoning'
+                  ? '服务正在生成中间推理，正文开始后会实时显示。'
+                  : '服务端尚未返回可展示的内容，收到后会在这里实时更新。',
+            ),
+          );
         }
       } else if (trace['status'] == 'completed' && !project) {
         if (output['tool'] != null) {

@@ -4,6 +4,7 @@ import { basename, extname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { checkAbort, abortError } from './runtime.mjs';
 import { imageExtensions, recognizeImage, createOcrProgress } from './image-ocr.mjs';
+import { documentTextLimit, MAX_SNAPSHOT_TEXT_BYTES } from './document-limits.mjs';
 
 export { imageExtensions } from './image-ocr.mjs';
 
@@ -50,7 +51,8 @@ export async function parseDocument(bytes, extension, signal, provider, onDelta)
   checkAbort(signal);
   const content = parsed.content.replace(/^\uFEFF/, '').replaceAll('\r\n', '\n');
   if (!content.trim()) throw new Error('文件没有可分析的文字（扫描件需先 OCR）');
-  if (Buffer.byteLength(content) > 1024 * 1024) throw new Error('单文件提取文本超过 1 MB，请拆分后重试');
+  const limit = documentTextLimit(extension);
+  if (Buffer.byteLength(content) > limit) throw new Error(`单文件提取文本超过 ${limit / 1024 / 1024} MB，请拆分后重试`);
   return { ...parsed, content };
 }
 export async function readAttachments(paths, directory, signal, send = () => {}, provider) {
@@ -97,8 +99,7 @@ export async function readAttachments(paths, directory, signal, send = () => {},
       const content = parsed.content.replace(/^\uFEFF/, '').replaceAll('\r\n', '\n');
       const size = Buffer.byteLength(content, 'utf8');
       if (!content.trim()) throw new Error('文件没有可分析的文字');
-      if (size > 1024 * 1024) throw new Error('单文件提取文本超过 1 MB，请拆分后重试');
-      if (textBytes + size > 4 * 1024 * 1024) throw new Error('本次提取文本超过 4 MB，请减少文件');
+      if (textBytes + size > MAX_SNAPSHOT_TEXT_BYTES) throw new Error('本次提取文本超过 16 MB，请减少文件');
       textBytes += size;
       const snapshotName = `${String(index + 1).padStart(2, '0')}-${name}.txt`;
       const id = `${String(index + 1).padStart(2, '0')}/${name}`;

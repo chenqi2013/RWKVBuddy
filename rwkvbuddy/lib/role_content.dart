@@ -134,10 +134,14 @@ class _RoleProcessPanelState extends State<RoleProcessPanel> {
   @override
   void didUpdateWidget(covariant RoleProcessPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.live &&
-        (!oldWidget.live || oldWidget.latestStep != widget.latestStep)) {
+    if (oldWidget.live != widget.live) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && widget.live) _expansion.expand();
+        if (!mounted) return;
+        if (widget.live) {
+          _expansion.expand();
+        } else {
+          _expansion.collapse();
+        }
       });
     }
   }
@@ -152,6 +156,9 @@ class _RoleProcessPanelState extends State<RoleProcessPanel> {
   Widget build(BuildContext context) => ExpansionTile(
     controller: _expansion,
     tilePadding: EdgeInsets.zero,
+    dense: true,
+    minTileHeight: 36,
+    visualDensity: VisualDensity.compact,
     initiallyExpanded: widget.live,
     title: Text(
       '执行过程 · ${widget.steps} 步',
@@ -161,7 +168,7 @@ class _RoleProcessPanelState extends State<RoleProcessPanel> {
       LiveRoleScroll(
         id: widget.scrollId,
         live: widget.live,
-        maxHeight: 220,
+        maxHeight: 120,
         child: widget.child,
       ),
     ],

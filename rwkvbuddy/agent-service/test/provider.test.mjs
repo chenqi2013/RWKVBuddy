@@ -15,6 +15,20 @@ async function body(request) {
   for await (const chunk of request) text += chunk;
   return JSON.parse(text);
 }
+
+test('reasoning-only packets report their phase without exposing private text', async t => {
+  const baseUrl = await server(t, async (_request, response) => {
+    response.writeHead(200, {'Content-Type':'text/event-stream'});
+    response.write(`data: ${JSON.stringify({choices:[{delta:{reasoning_content:'private intermediate text'}}]})}\n\n`);
+    response.end(`data: ${JSON.stringify({choices:[{delta:{content:'{"progress":"已核算","answer":"30000元"}'},finish_reason:'stop'}]})}\n\ndata: [DONE]\n\n`);
+  });
+  const updates=[];
+  const result=await new Provider({baseUrl,protocol:'chat',model:'inkling-2-mini',enableThinking:false},new Pool(1))
+    .generate('核算',{},AbortSignal.timeout(3000),(_n,text,status)=>updates.push({text,...status}));
+  assert.equal(result.answer,'30000元');
+  assert.ok(updates.some(update=>update.phase==='reasoning'&&update.text===''));
+  assert.ok(updates.every(update=>!update.text.includes('private intermediate')));
+});
 test('real HTTP RWKV adapter parses split UTF-8 SSE and an unterminated last line', async (t) => {
   let path; let input;
   const baseUrl = await server(t, async (request, response) => {
@@ -318,7 +332,8 @@ test('chat streams public content before request completion and ignores reasonin
   release();
   const result = await pending;
   assert.equal(result.answer, '正在生成正文');
-  assert.deepEqual(phases.slice(0, 4), ['queued', 'requesting', 'waiting', 'streaming']);
+  assert.deepEqual(phases.slice(0, 4), ['queued', 'requesting', 'waiting', 'reasoning']);
+  assert.ok(phases.includes('streaming'));
 });
 
 test('reasoning-only deltas update token metrics before public output without exposing private text', async t => {

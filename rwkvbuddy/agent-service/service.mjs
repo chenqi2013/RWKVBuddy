@@ -1,6 +1,6 @@
 import readline from 'node:readline';
 import { mkdirSync, existsSync, readFileSync, copyFileSync, writeFileSync, renameSync, rmSync, lstatSync } from 'node:fs';
-import { join, resolve, dirname, extname, relative, sep, isAbsolute } from 'node:path';
+import { join, resolve, dirname, extname, relative, sep, isAbsolute, basename } from 'node:path';
 import { homedir } from 'node:os';
 import { AgentRun } from './src/engine.mjs';
 import { serviceRoot } from './src/runtime.mjs';
@@ -14,6 +14,10 @@ import { HistoryStore } from './src/history-store.mjs';
 import { savedGenerationStatus } from './src/run-status.mjs';
 import { contentCoverage } from './src/content-coverage.mjs';
 import { GufoBackend } from './src/gufo-backend.mjs';
+import { detectRwkv, workerEndpoint } from './src/rwkv-worker.mjs';
+import { RwkvHtml } from './src/rwkv-html.mjs';
+import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 
 const legacyMacRoot = join(homedir(), '.local', 'share', 'RWKVBuddy', 'runs');
 const dataRoot = process.env.RWKVBUDDY_DATA_DIR || (process.platform === 'darwin' && existsSync(legacyMacRoot) ? legacyMacRoot :
@@ -55,6 +59,10 @@ function processCommand(command) {
   if (shuttingDown) return;
   try {
     switch (command.type) {
+      case 'worker.detect':
+        void detectRwkv().then(profile => send({ type: 'worker.result', payload: { requestId: command.requestId, ok: true, profile } }))
+          .catch(error => send({ type: 'worker.result', payload: { requestId: command.requestId, ok: false, summary: error.message } }));
+        break;
       case 'backend.deploy':
       case 'backend.start':
       case 'backend.repair':
@@ -130,6 +138,12 @@ function processCommand(command) {
         void (async () => {
           try {
             const start = Date.now();
+            if (command.config?.workerBatch === true && command.generate) {
+              await new RwkvHtml(command.config).generate('制作连接测试页面', '连接测试成功。', AbortSignal.timeout(180000));
+              send({ type: 'connection.result', payload: { requestId: id, ok: true, generation: true, latencyMs: Date.now() - start,
+                summary: 'RWKV 网页生成测试通过，已收到完整 HTML' } });
+              return;
+            }
             localModels.assertReady(command.config);
             backend.assertReady(command.config);
             if (command.generate) {
@@ -188,6 +202,11 @@ function processCommand(command) {
         } else if (command.sourceMode !== 'text' && (typeof command.workspace !== 'string' || !command.workspace.trim())) throw new Error('请选择工作目录');
         if (!['local', 'rwkv'].includes(command.mode)) throw new Error('请选择有效执行模式');
         if (command.mode === 'rwkv') {
+          const htmlConfig = command.htmlConfig || command.workerConfig;
+          if (htmlConfig) {
+            workerEndpoint(htmlConfig);
+            if (typeof htmlConfig.model !== 'string' || !htmlConfig.model.trim()) throw new Error('请选择 RWKV 网页模型');
+          }
           if (!command.config?.localModelId) connection(command.config);
           localModels.assertReady(command.config);
           backend.assertReady(command.config);
@@ -200,6 +219,43 @@ function processCommand(command) {
         break;
       }
       case 'cancel': if (active && (!command.runId || command.runId === active.id)) active.cancel(); break;
+      case 'html.retry': {
+        if (active) throw new Error('请先等待当前任务完成');
+        const state = savedRun(command.runId);
+        if (!state.answer?.trim() || state.status === 'running') throw new Error('分析尚未完成');
+        if (!command.htmlConfig?.model) throw new Error('请先配置 RWKV 网页模型');
+        workerEndpoint(command.htmlConfig);
+        active = AgentRun.resumeHtml(state, join(dataRoot, state.id), send, command.htmlConfig, { config: command.config, nativeModels: localModels });
+        activePromise = active.retryHtml().catch(error => send({ type: 'service.error', payload: { message: error.message } })).finally(() => {
+          active = null; activePromise = null; send({ type: 'history', payload: { runs: history() } });
+        });
+        break;
+      }
+      case 'html.preview.read': {
+        const state = savedRun(command.runId);
+        const pages = state.htmlGeneration?.pages || [{fileId: state.htmlGeneration?.fileId}];
+        for (const page of pages) {
+        const file = state.deliverables?.find(item => item.id === page.fileId && item.format === 'html');
+        if (!file) continue;
+        if (basename(file.name) !== file.name) throw new Error('网页文件名无效');
+        const html = readFileSync(join(dataRoot, state.id, 'outputs', file.name), 'utf8');
+        if (Buffer.byteLength(html) > 2 * 1024 * 1024) throw new Error('网页超过预览上限');
+        send({ type: 'html.preview', runId: state.id, payload: { pageIndex: page.pageIndex || 0, html, verified: true } });
+        }
+        break;
+      }
+      case 'html.open': {
+        const state = savedRun(command.runId);
+        const file = state.deliverables?.find(item => item.id === command.fileId && item.format === 'html');
+        if (!file || basename(file.name) !== file.name) throw new Error('找不到该网页');
+        const target = join(dataRoot, state.id, 'outputs', file.name);
+        if (!existsSync(target)) throw new Error('网页文件不存在');
+        const url = pathToFileURL(target).href;
+        const child = process.platform === 'win32' ? spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], { windowsHide: true })
+          : spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { stdio: 'ignore' });
+        child.on('error', error => send({ type: 'service.error', payload: { message: `打开网页失败：${error.message}` } }));
+        child.unref(); break;
+      }
       case 'export.file': {
         const run = savedRun(command.runId);
         const file = run.deliverables?.find((item) => item.id === command.fileId);

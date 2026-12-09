@@ -68,17 +68,21 @@ export class Provider {
       const streamLimit = Math.max(256000, outputLimit * 4);
       const jsonOutput = config.inferenceMode === 'local' || config.jsonOutput === true || options.jsonOutput === true
         || (config.jsonOutput == null && /^rwkv/i.test(model));
+      const inkling = /^inkling-2-mini$/i.test(model);
+      // Inkling/Gufo ignores Qwen's enable_thinking flag. A zero reasoning
+      // budget is required to honor the user's explicit "thinking off" setting.
+      const reasoningBudget = inkling && config.enableThinking === false ? 0
+        : inkling && options.images?.length && options.reasoningEffort === 'none' ? 256 : undefined;
       const body = mode === 'chat' ? {
         model, stream: true, stream_options: { include_usage: true }, ...generation,
         ...(/^rwkv/i.test(model) ? { logprobs: true } : {}),
         messages: [{ role: 'system', content: system }, { role: 'user', content: options.images?.length
           ? [{ type: 'text', text: user }, ...options.images.map(url => ({ type: 'image_url', image_url: { url } }))] : user }],
         ...(jsonOutput ? { response_format: { type: 'json_object' } } : {}),
-        ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
+        ...(options.reasoningEffort || reasoningBudget === 0 ? { reasoning_effort: reasoningBudget === 0 ? 'none' : options.reasoningEffort } : {}),
         // Inkling's "none" selects low effort, not zero thinking. Bound OCR
         // reasoning explicitly so one invoice cannot consume the whole output.
-        ...(options.images?.length && options.reasoningEffort === 'none' && /^inkling-2-mini$/i.test(model)
-          ? { reasoning_budget_tokens: 256 } : {}),
+        ...(reasoningBudget !== undefined ? { reasoning_budget_tokens: reasoningBudget } : {}),
         ...(config.enableThinking === false || options.reasoningEffort === 'none' ? { chat_template_kwargs: { enable_thinking: false }, enable_thinking: false } : {}),
       } : {
         model, password, contents: [prompt],
@@ -136,7 +140,9 @@ export class Provider {
         if (chunk.error) throw new Error('模型服务返回错误');
         const generation = metrics.update(chunk);
         let hasPiece = false;
+        let hasReasoning = false;
         for (const choice of chunk.choices || []) {
+          if (choice.delta?.reasoning_content || choice.delta?.reasoning) hasReasoning = true;
           if (Number(choice.index ?? 0) !== 0) throw new Error('模型返回无效会话索引');
           if (choice.finish_reason) finishReason = choice.finish_reason;
           // Token records can arrive ahead of the decoded delta (IRWKV), and
@@ -152,7 +158,7 @@ export class Provider {
           if (piece) { hasPiece = true; onDelta(text.length, text, { phase: 'streaming', generation, metricsFinal: Boolean(chunk.usage) }); }
         }
         if (!hasPiece && (generation.completionTokens > 0 || chunk.usage)) {
-          onDelta(text.length, text, { phase: 'streaming', generation, metricsFinal: Boolean(chunk.usage) });
+          onDelta(text.length, text, { phase: hasReasoning && !text ? 'reasoning' : 'streaming', generation, metricsFinal: Boolean(chunk.usage) });
         }
       };
       try {

@@ -4,6 +4,7 @@ import 'windows_text_editing.dart';
 import 'local_model_panel.dart';
 import 'usage_summary.dart';
 import 'backend_deployment.dart';
+import 'worker_routing_panel.dart';
 
 class ConnectionSettings extends StatefulWidget {
   const ConnectionSettings({super.key, required this.agent, this.onClose});
@@ -156,6 +157,16 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
         'enableThinking': enableThinking,
       if (protocol == 'chat' && jsonOutput != null) 'jsonOutput': jsonOutput,
       'autoModel': model.text.trim().isEmpty,
+      if (widget.agent.connections.any(
+        (profile) => profile['id'] == editing && profile['workerBatch'] == true,
+      ))
+        'workerBatch': true,
+      if (widget.agent.connections.any(
+        (profile) => profile['id'] == editing && profile['workerBatch'] == true,
+      )) ...{
+        'workerTransport': 'chat',
+        'workerConcurrency': requestLimit.clamp(1, 6),
+      },
       if (editing == 'managed-gufo') 'managedGufo': true,
     };
   }
@@ -342,6 +353,8 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
   }
 
   List<Widget> _list() => [
+    WorkerRoutingPanel(agent: widget.agent),
+    const SizedBox(height: 16),
     Card(
       child: ListTile(
         leading: const Icon(Icons.install_desktop_outlined),

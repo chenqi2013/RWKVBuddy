@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:ui' show AppExitResponse;
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'agent_controller.dart';
 import 'connection_settings.dart';
 import 'trace_view.dart';
+import 'live_html_preview.dart';
 import 'team_chat.dart';
 import 'team_builder.dart';
 import 'usage_summary.dart';
@@ -405,6 +408,40 @@ class _WorkspacePageState extends State<WorkspacePage>
         'fileId': file['id'],
         'path': location.path,
       });
+    }
+  }
+
+  Future<void> exportHtmlPreview(
+    String html,
+    String runId, {
+    required bool verified,
+    int? pageIndex,
+  }) async {
+    final name =
+        '分析网页${verified ? '' : '-草稿'}${pageIndex == null ? '' : '-${pageIndex + 1}'}-${runId.split('-').first}.html';
+    try {
+      final location = await getSaveLocation(
+        suggestedName: name,
+        acceptedTypeGroups: const [
+          XTypeGroup(label: 'HTML 网页', extensions: ['html']),
+        ],
+      );
+      if (location == null) return;
+      final path = location.path.toLowerCase().endsWith('.html')
+          ? location.path
+          : '${location.path}.html';
+      await XFile.fromData(
+        Uint8List.fromList(utf8.encode(html)),
+        mimeType: 'text/html',
+        name: name,
+      ).saveTo(path);
+      if (!mounted) return;
+      agent.notice = '${verified ? '网页' : '网页草稿（未作为正式成果）'}已保存到 $path';
+      agent.update();
+    } catch (error) {
+      if (!mounted) return;
+      agent.error = '下载网页失败：$error';
+      agent.update();
     }
   }
 
@@ -1653,6 +1690,12 @@ class _WorkspacePageState extends State<WorkspacePage>
               ],
             ),
           ),
+        if (turn['htmlGeneration'] is Map &&
+            !const [
+              'deciding',
+              'not_needed',
+            ].contains(turn['htmlGeneration']['status']))
+          _htmlStatus(turn),
       ],
     ],
   );
@@ -1670,6 +1713,210 @@ class _WorkspacePageState extends State<WorkspacePage>
     return (turn['error'] as String? ?? '').isEmpty
         ? turn['report'] as String? ?? ''
         : '';
+  }
+
+  Widget _htmlStatus(Json turn) {
+    final group = Map<String, dynamic>.from(turn['htmlGeneration'] as Map);
+    final pages = (group['pages'] as List? ?? []).cast<Map>();
+    if (pages.isEmpty) return _htmlPageStatus(turn);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: Text(
+            '${pages.length} 个网页并发生成 · 已完成 ${group['completedCount'] ?? 0}/${pages.length}',
+            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+          ),
+        ),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final columns = constraints.maxWidth >= 1000
+                ? 3
+                : constraints.maxWidth >= 680
+                ? 2
+                : 1;
+            final width = (constraints.maxWidth - (columns - 1) * 12) / columns;
+            return Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                for (var i = 0; i < pages.length; i++)
+                  SizedBox(
+                    width: width,
+                    child: _htmlPageStatus(
+                      turn,
+                      page: Map<String, dynamic>.from(pages[i]),
+                      pageIndex: i,
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _htmlPageStatus(Json turn, {Json? page, int? pageIndex}) {
+    final stage =
+        page ?? Map<String, dynamic>.from(turn['htmlGeneration'] as Map);
+    final status = stage['status'] as String? ?? 'waiting';
+    final htmlFiles = (turn['deliverables'] as List? ?? [])
+        .whereType<Map>()
+        .where(
+          (file) =>
+              file['format'] == 'html' &&
+              (file['id'] == stage['fileId'] ||
+                  pageIndex == null && stage['fileId'] == null),
+        );
+    final htmlFile = htmlFiles.isEmpty
+        ? null
+        : Map<String, dynamic>.from(htmlFiles.last);
+    final current = turn['id'] == agent.runId;
+    final pagePreview = current && pageIndex != null
+        ? agent.htmlPagePreviews[pageIndex]
+        : null;
+    var preview = current
+        ? (pageIndex == null
+              ? agent.htmlPreview
+              : ((pagePreview?['html'] as String?) ?? ''))
+        : '';
+    var completeDraft = stage['documentComplete'] == true && preview.isNotEmpty;
+    // Older tasks retain the complete raw document in their HTML trace, even
+    // when review rejected it. Only the latest HTML attempt may be exported.
+    if (!completeDraft &&
+        const [
+          'verifying',
+          'failed',
+          'cancelled',
+          'completed',
+        ].contains(status)) {
+      final traces = current
+          ? agent.traces
+          : (turn['traces'] as List? ?? []).cast<Json>();
+      for (final trace in traces.reversed) {
+        if (trace['kind'] != 'html') continue;
+        if (pageIndex != null && trace['input']?['pageIndex'] != pageIndex)
+          continue;
+        if (trace['status'] == 'completed') {
+          try {
+            final output = jsonDecode(trace['output'] as String);
+            final raw = output is Map ? output['html'] : null;
+            if (raw is String && raw.isNotEmpty) {
+              preview = raw;
+              completeDraft = true;
+            }
+          } catch (_) {
+            // A malformed or unfinished trace is not a downloadable document.
+          }
+        }
+        break;
+      }
+    }
+    final verified =
+        htmlFile != null ||
+        current &&
+            (pageIndex == null
+                ? agent.htmlPreviewVerified
+                : pagePreview?['verified'] == true);
+    final failed = status == 'failed' || status == 'cancelled';
+    final label = switch (status) {
+      'running' =>
+        stage['contentMode'] == 'source-bound'
+            ? '分析已完成 · RWKV 正在设计网页样式'
+            : '分析已完成 · RWKV 正在生成网页',
+      'verifying' =>
+        stage['contentMode'] == 'free-html'
+            ? '分析已完成 · 正在保存网页'
+            : stage['contentMode'] == 'source-bound'
+            ? '分析已完成 · 正在校验原文一致性'
+            : '分析已完成 · 主模型正在核对网页内容',
+      'completed' => '分析与网页均已完成',
+      'failed' => '分析已完成 · 网页生成失败',
+      'cancelled' => '分析已保留 · 网页生成已停止',
+      'skipped' => '分析尚未完成 · 未生成网页',
+      _ => 'Inkling 正在分析 · 完成后由 RWKV 生成网页',
+    };
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                if (status == 'running' || status == 'verifying')
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                else
+                  Icon(
+                    failed ? Icons.info_outline : Icons.web_outlined,
+                    size: 18,
+                  ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${pageIndex == null ? '' : '网页 ${pageIndex + 1} · '}$label',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+                if (htmlFile != null || completeDraft)
+                  TextButton.icon(
+                    key: ValueKey(
+                      'download-html-${turn['id']}${pageIndex == null ? '' : '-$pageIndex'}',
+                    ),
+                    onPressed: () => htmlFile != null
+                        ? exportFile(htmlFile, turn['id'] as String)
+                        : exportHtmlPreview(
+                            preview,
+                            turn['id'] as String,
+                            verified: verified,
+                            pageIndex: pageIndex,
+                          ),
+                    icon: const Icon(Icons.download_outlined, size: 16),
+                    label: Text(verified ? '下载 HTML' : '下载草稿 HTML'),
+                  ),
+                if (failed &&
+                    turn['id'] == agent.runId &&
+                    agent.workerConnection != null)
+                  TextButton(
+                    onPressed: agent.busy ? null : agent.retryHtml,
+                    child: Text(pageIndex == null ? '重试网页' : '重新生成3个网页'),
+                  ),
+              ],
+            ),
+            if (status == 'running')
+              Text(
+                '已生成 ${stage['characters'] ?? 0} 字符 · ${stage['model'] ?? 'RWKV'}',
+                style: const TextStyle(fontSize: 11, color: muted),
+              ),
+            if (failed)
+              SelectableText(
+                stage['error'] as String? ?? '',
+                style: const TextStyle(fontSize: 11, color: Colors.deepOrange),
+              ),
+            if (current && preview.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              LiveHtmlPreview(
+                key: ValueKey(
+                  'html-preview-${turn['id']}-${stage['startedAt']}-$pageIndex',
+                ),
+                html: preview,
+                verified: verified,
+                sourceBound: stage['contentMode'] == 'source-bound',
+                freeGeneration: stage['contentMode'] == 'free-html',
+                status: status,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _deliveryCards(Json turn) => Padding(
@@ -1700,13 +1947,27 @@ class _WorkspacePageState extends State<WorkspacePage>
               '${((item['bytes'] as num) / 1024).toStringAsFixed(1)} KB',
               style: const TextStyle(fontSize: 10),
             ),
-            trailing: TextButton.icon(
-              onPressed: () => exportFile(
-                Map<String, dynamic>.from(item as Map),
-                turn['id'] as String,
-              ),
-              icon: const Icon(Icons.download_outlined, size: 16),
-              label: const Text('下载'),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (item['format'] == 'html')
+                  TextButton.icon(
+                    onPressed: () => agent.openHtml(
+                      turn['id'] as String,
+                      item['id'] as String,
+                    ),
+                    icon: const Icon(Icons.open_in_browser, size: 16),
+                    label: const Text('打开网页'),
+                  ),
+                TextButton.icon(
+                  onPressed: () => exportFile(
+                    Map<String, dynamic>.from(item as Map),
+                    turn['id'] as String,
+                  ),
+                  icon: const Icon(Icons.download_outlined, size: 16),
+                  label: const Text('下载'),
+                ),
+              ],
             ),
           ),
       ],

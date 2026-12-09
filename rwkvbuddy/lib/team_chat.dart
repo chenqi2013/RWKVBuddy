@@ -438,11 +438,42 @@ class TeamConversation extends StatelessWidget {
                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                 ),
               ),
+            if ((message['model'] as String? ?? '').isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  '执行模型：${message['model']}',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: Color(0xFF65716B),
+                  ),
+                ),
+              ),
+            if (message['fallbackFrom'] != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  'RWKV 未完成，已由主模型接管',
+                  style: TextStyle(fontSize: 11, color: Colors.orange.shade800),
+                ),
+              ),
             if (usage.hasUsage)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
                   '${usage.estimated ? '≈ ' : ''}${tokenCount(usage.total)} tokens · 输出 ${tokenCount(usage.completionTokens)}${usage.inputComplete ? ' · 输入 ${tokenCount(usage.promptTokens)}' : ' · 输入未完整回传'}',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: Color(0xFF65716B),
+                  ),
+                ),
+              ),
+            if (generation is Map && generation['physicalBatch'] != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  '本角色 ${generation['tokensPerSecond'] == null ? '测速中' : '${(generation['tokensPerSecond'] as num).toStringAsFixed(1)} tok/s'} · 合批 B${generation['physicalBatch']}'
+                  '${generation['batchTokensPerSecond'] == null ? '' : ' · 批次总解码 ${(generation['batchTokensPerSecond'] as num).toStringAsFixed(1)} tok/s'}',
                   style: const TextStyle(
                     fontSize: 11,
                     color: Color(0xFF65716B),

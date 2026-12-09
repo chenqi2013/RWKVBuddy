@@ -1,0 +1,82 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {AgentRun} from '../src/engine.mjs';
+const html='<!DOCTYPE html><html><head><title>报告</title></head><body><table><tr><td>收入</td><td>120000</td></tr></table></body></html>';
+async function setup(t){const root=await mkdtemp(join(tmpdir(),'buddy-html-pipeline-'));t.after(()=>rm(root,{recursive:true,force:true}));return root;}
+const command={mode:'rwkv',sourceMode:'text',question:'整理数据并生成网页',config:{model:'inkling-2-mini',protocol:'chat'},htmlConfig:{model:'rwkv-g1n-7b-4119',baseUrl:'http://127.0.0.1:7861/v1',apiKey:'secret-do-not-store'}};
+test('Inkling answers first, then the model page is saved without replacing the analysis',async t=>{
+ const root=await setup(t),calls=[],events=[];
+ const run=new AgentRun(command,root,e=>events.push(e),{
+  provider:{generate:async(_i,p)=>{if(p.webpageText){calls.push('verify');return {valid:true,issues:[]};}calls.push('inkling');return {answer:'收入120000，待核实成本。'};}},
+  htmlGenerator:{generate:async(q,a)=>{calls.push('html');assert.equal(a,'收入120000，待核实成本。');assert.equal(await readFile(join(run.directory,'analysis.md'),'utf8'),a);return {html};}},
+ });const state=await run.execute();assert.equal(state.status,'completed',state.error);assert.equal(state.answer,'收入120000，待核实成本。');assert.deepEqual(calls,['inkling','html','html','html']);assert.equal(state.deliverables.length,3);
+ assert.equal(state.team,null);assert.equal(state.htmlGeneration.status,'completed');assert.equal(state.deliverables[0].format,'html');assert.ok(events.some(e=>e.type==='html.updated'));
+ assert.equal(await readFile(state.deliverables[0].path,'utf8'),html);assert.equal(state.htmlGeneration.review.method,'html-structure');assert.equal(state.htmlGeneration.review.contentChecked,false);assert.ok(!(await readFile(join(run.directory,'run.json'),'utf8')).includes('secret-do-not-store'));
+});
+test('all team analysis roles use Inkling, HTML runs only after final host summary',async t=>{
+ const root=await setup(t);let generated=false;
+ const run=new AgentRun({...command,team:{name:'分析团队',speakingMode:'parallel',members:[{id:'reader',name:'整理',prompt:'整理事实'},{id:'analyst',name:'分析',prompt:'分析事实'}]}},root,()=>{},{
+ provider:{generate:async(_i,p)=>p.webpageText?{valid:true,issues:[]}:({answer:p.member.id==='host'?'主持人最终答案':'成员答案'})},
+ htmlGenerator:{generate:async(_q,a)=>{assert.equal(a,'主持人最终答案');assert.ok(run.state.messages.every(m=>m.status==='completed'));generated=true;return {html};}},
+ });const state=await run.execute();assert.equal(state.status,'completed',state.error);assert.ok(generated);assert.ok(state.messages.every(m=>m.model==='inkling-2-mini'));
+});
+test('webpage failure preserves answer, completed analysis and existing file delivery; retry only regenerates HTML',async t=>{
+ const root=await setup(t);let mainCalls=0;
+ const run=new AgentRun(command,root,()=>{},{provider:{generate:async(_i,p)=>{if(p.webpageText)return {valid:true,issues:[]};mainCalls++;return {answer:'完整分析答案',files:[{name:'报告.md',content:'正式分析文档'}]};}},htmlGenerator:{generate:async()=>{throw Error('RWKV offline');}}});
+ let state=await run.execute();assert.equal(state.status,'completed',state.error);assert.equal(state.htmlGeneration.status,'failed');assert.equal(state.answer,'完整分析答案');assert.equal(state.deliverables[0].format,'md');
+ const resumed=AgentRun.resumeHtml(state,run.directory,()=>{},command.htmlConfig,{htmlGenerator:{generate:async()=>({html})},provider:{generate:async()=>({valid:true,issues:[]})}});
+ state=await resumed.retryHtml();assert.equal(mainCalls,1);assert.equal(state.status,'completed');assert.equal(state.htmlGeneration.status,'completed');assert.equal(state.deliverables.length,4);assert.equal(await readFile(state.deliverables[0].path,'utf8'),'正式分析文档');
+});
+test('analysis failure never invokes webpage generation',async t=>{
+ const root=await setup(t);const run=new AgentRun(command,root,()=>{},{provider:{generate:async()=>{throw Error('main failure');}},htmlGenerator:{generate:async()=>assert.fail('must not render failed analysis')}});
+ const state=await run.execute();assert.equal(state.status,'failed');assert.equal(state.deliverables.length,0);
+});
+test('cancelling only HTML preserves the completed analysis and does not publish a partial file',async t=>{
+ const root=await setup(t);const run=new AgentRun(command,root,()=>{}, {provider:{generate:async()=>({answer:'已完成的分析'})},htmlGenerator:{generate:async()=>{run.cancel();throw run.signal.reason;}}});
+ const state=await run.execute();assert.equal(state.answer,'已完成的分析');assert.equal(state.status,'completed',state.error);assert.equal(state.htmlGeneration.status,'cancelled');assert.equal(state.deliverables.length,0);
+});
+
+test('free generation retains model CSS, scripts and markup while preserving the original report separately',async t=>{
+ const root=await setup(t),events=[];let calls=0;
+ const source='## 整体月度数据\n\n| 月份 | 销售额 |\n|---|---|\n| 2026-11 | 2,780,000 |\n\n华东销售额约0.78M。\n\n说明：估算值不应作为最终财务结论。';
+ const raw='<!DOCTYPE html><html><head><style>.dashboard{display:grid;gap:30px}</style></head><body><main class="dashboard"><h1>整体月度数据</h1><p>销售额2,780,000</p><button id="chart">切换图表</button></main><script>document.getElementById("chart").onclick=()=>{};</script></body></html>';
+ const run=new AgentRun(command,root,e=>events.push(e),{provider:{generate:async()=>{calls++;return {answer:source};}},htmlGenerator:{generate:async(_q,_a,_s,onDelta)=>{onDelta(raw.length,'',{previewHtml:raw});return {html:raw};}}});
+ const state=await run.execute();assert.equal(state.htmlGeneration.status,'completed',state.htmlGeneration.error);assert.equal(calls,1);
+ const pages=events.filter(e=>e.type==='html.preview').map(e=>e.payload.html);pages.push(await readFile(state.deliverables[0].path,'utf8'));
+ for(const page of pages)assert.equal(page,raw);
+ assert.equal(state.answer,source);assert.equal(await readFile(join(run.directory,'analysis.md'),'utf8'),source);
+ assert.equal(state.htmlGeneration.contentMode,'free-html');assert.equal(state.htmlGeneration.review.contentChecked,false);
+});
+
+test('free generation still rejects incomplete HTML instead of publishing a partial page',async t=>{
+ const root=await setup(t);const run=new AgentRun(command,root,()=>{},{provider:{generate:async()=>({answer:'原分析保留'})},htmlGenerator:{generate:async()=>({html:'<!DOCTYPE html><html><head></head><body>未完成'})}});
+ const state=await run.execute();assert.equal(state.answer,'原分析保留');assert.equal(state.htmlGeneration.status,'failed');assert.equal(state.deliverables.length,0);
+});
+
+test('three requests start together and a failed variant preserves the other two',async t=>{
+ const root=await setup(t),events=[];let entered=0,release;const barrier=new Promise(resolve=>release=resolve);
+ const run=new AgentRun(command,root,e=>events.push(e),{provider:{generate:async()=>({answer:'原始分析'})},htmlGenerator:{generate:async(_q,_a,_s,onDelta)=>{
+  const index=entered++;const page=html.replace('120000',`page-${index}`);
+  onDelta(page.length,'',{previewHtml:page});if(entered===3)release();await barrier;
+  if(index===1)throw Error('variant-specific failure');return {html:page};
+ }}});
+ const state=await run.execute();assert.equal(entered,3);assert.equal(state.answer,'原始分析');assert.equal(state.status,'completed');assert.equal(state.htmlGeneration.status,'partial');assert.equal(state.htmlGeneration.completedCount,2);
+ assert.deepEqual(state.htmlGeneration.pages.map(p=>p.status),['completed','failed','completed']);assert.equal(state.deliverables.length,2);
+ for(const index of [0,2]){const page=state.htmlGeneration.pages[index];const file=state.deliverables.find(f=>f.id===page.fileId);assert.ok((await readFile(file.path,'utf8')).includes(`page-${index}`));assert.ok(events.some(e=>e.type==='html.preview'&&e.payload.pageIndex===index&&e.payload.verified));}
+});
+
+test('ordinary follow-up does not inherit a prior webpage request or spend any RWKV calls',async t=>{
+ const root=await setup(t);const run=new AgentRun({...command,question:'这些数字是什么意思',context:{question:'生成网页',answer:'旧回答'}},root,()=>{},
+ {provider:{generate:async()=>({answer:'数字的解释',generateWebpage:false})},htmlGenerator:{generate:async()=>assert.fail('ordinary question must not start HTML')}});
+ const state=await run.execute();assert.equal(state.htmlGeneration.status,'not_needed');assert.equal(state.answer,'数字的解释');assert.equal(state.deliverables.length,0);
+});
+test('primary model can recommend pages for a suitable report, but user opt-out takes priority',async t=>{
+ for(const [question,expected] of [['根据这些资料整理经营趋势和风险建议',3],['根据这些资料整理经营趋势，不要生成网页',0]]){
+  const root=await setup(t);let calls=0;
+  const run=new AgentRun({...command,question},root,()=>{},{provider:{generate:async()=>({answer:'综合分析',generateWebpage:true,webpageReason:'适合综合展示'})},htmlGenerator:{generate:async()=>{calls++;return {html};}}});
+  const state=await run.execute();assert.equal(calls,expected);assert.equal(state.answer,'综合分析');
+ }
+});

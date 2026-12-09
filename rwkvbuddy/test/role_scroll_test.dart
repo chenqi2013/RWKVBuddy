@@ -6,7 +6,7 @@ import 'package:rwkvbuddy/team_chat.dart';
 
 void main() {
   testWidgets(
-    'live roles open their process and follow process and answer independently',
+    'live roles keep a compact process, respect collapse and prioritize completed answers',
     (tester) async {
       tester.view.physicalSize = const Size(1200, 1600);
       tester.view.devicePixelRatio = 1;
@@ -95,7 +95,16 @@ void main() {
       for (final role in ['a', 'b']) {
         atBottom('process', role);
         atBottom('answer', role);
+        expect(
+          tester.getSize(view('process', role)).height,
+          lessThanOrEqualTo(120),
+        );
+        expect(
+          tester.getSize(view('process', role)).height,
+          lessThan(tester.getSize(view('answer', role)).height),
+        );
       }
+      final processHeight = tester.getSize(view('process', 'a')).height;
       // New output must reach both scroll areas without moving another role.
       agent.traces.add({
         'id': 'a-new-tool',
@@ -114,6 +123,7 @@ void main() {
       await follow();
       atBottom('process', 'a');
       atBottom('answer', 'a');
+      expect(tester.getSize(view('process', 'a')).height, processHeight);
 
       await tester.drag(view('answer', 'a'), const Offset(0, 220));
       await tester.pump(const Duration(milliseconds: 300));
@@ -132,7 +142,7 @@ void main() {
       await follow();
       atBottom('answer', 'a');
 
-      // A manually collapsed process reopens on the next actual execution step.
+      // New steps update the same region and respect a manual collapse.
       final panel = find.byKey(const ValueKey('role-process-scroll-a'));
       await tester.tap(
         find.descendant(of: panel, matching: find.byType(ListTile)).first,
@@ -151,6 +161,11 @@ void main() {
       });
       await tester.pumpWidget(screen());
       await follow();
+      expect(find.byKey(const ValueKey('role-traces-a')), findsNothing);
+      await tester.tap(
+        find.descendant(of: panel, matching: find.byType(ListTile)).first,
+      );
+      await follow();
       expect(find.byKey(const ValueKey('role-traces-a')), findsOneWidget);
       atBottom('process', 'a');
 
@@ -168,6 +183,8 @@ void main() {
       await follow();
       atBottom('answer', 'a');
       atBottom('answer', 'b');
+      expect(find.byKey(const ValueKey('role-traces-a')), findsNothing);
+      expect(find.byKey(const ValueKey('role-traces-b')), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
       turn['id'] = 'history';
       await tester.pumpWidget(screen());

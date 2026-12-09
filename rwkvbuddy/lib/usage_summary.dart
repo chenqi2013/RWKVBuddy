@@ -10,7 +10,8 @@ class TokenUsage {
   TokenUsage(Iterable<Json> records, {Map? ocr}) {
     final metrics = [
       for (final record in records)
-        if (record['kind'] == 'model' && record['generation'] is Map)
+        if ((record['kind'] == 'model' || record['kind'] == 'html') &&
+            record['generation'] is Map)
           record['generation'] as Map,
       if (ocr != null) ocr,
     ];

@@ -204,6 +204,41 @@ class AgentController extends ChangeNotifier {
   bool inputsChanged = false;
   bool busy = false;
   bool groupChat = false;
+  bool delegateToRwkv = false;
+  String workerConnectionId = '';
+  Json? get workerConnection {
+    for (final profile in connections) {
+      if (profile['id'] == workerConnectionId) return profile;
+    }
+    return null;
+  }
+
+  void configureWorker(bool enabled, String id) {
+    if (busy) return;
+    delegateToRwkv = enabled;
+    workerConnectionId = id;
+    update();
+    unawaited(savePreferences());
+  }
+
+  Future<void> detectWorker() async {
+    if (!connected || busy) throw StateError('请先连接执行服务并等待当前任务结束');
+    final id = 'worker-${DateTime.now().microsecondsSinceEpoch}';
+    final pending = Completer<Json>();
+    _requests[id] = pending;
+    send({'type': 'worker.detect', 'requestId': id});
+    try {
+      final result = await pending.future.timeout(const Duration(seconds: 20));
+      if (result['ok'] != true)
+        throw StateError(result['summary'] as String? ?? '检测失败');
+      final profile = Map<String, dynamic>.from(result['profile'] as Map);
+      await saveConnection(profile, activate: false);
+      configureWorker(true, profile['id'] as String);
+    } finally {
+      _requests.remove(id);
+    }
+  }
+
   Json usageComparison = {...defaultUsageComparison};
 
   void setUsageComparison(Json value) {
@@ -267,6 +302,12 @@ class AgentController extends ChangeNotifier {
   Json localModelState = {'status': 'idle', 'message': '尚未加载模型'};
   bool localRuntimeAvailable = false;
   bool localModelOperation = false;
+  String htmlPreview = '';
+  bool htmlPreviewVerified = false;
+  final Map<int, Json> htmlPagePreviews = {};
+  void requestHtmlPreview() =>
+      send({'type': 'html.preview.read', 'runId': runId});
+
   String get report => run?['report'] as String? ?? '';
   String get answer => run?['answer'] as String? ?? '';
   bool get usesLocalModel =>
@@ -497,6 +538,8 @@ class AgentController extends ChangeNotifier {
         }
       case 'backend.result':
         _requests.remove(payload['requestId'])?.complete(payload);
+      case 'worker.result':
+        _requests.remove(payload['requestId'])?.complete(payload);
       case 'local.models':
         _localModels(payload);
       case 'local.result':
@@ -557,12 +600,18 @@ class AgentController extends ChangeNotifier {
           turns.removeWhere((item) => item['id'] == deletedId);
         }
       case 'run.started':
+        htmlPagePreviews.clear();
+        htmlPreview = '';
+        htmlPreviewVerified = false;
         run = Map<String, dynamic>.from(payload['run'] as Map);
         events = [];
         traces = [];
         busy = true;
         error = '';
       case 'run.loaded':
+        htmlPagePreviews.clear();
+        htmlPreview = '';
+        htmlPreviewVerified = false;
         final loaded = Map<String, dynamic>.from(payload['run'] as Map);
         run = loaded;
         groupChat = loaded['team'] is Map;
@@ -577,6 +626,7 @@ class AgentController extends ChangeNotifier {
           loaded['selectedFiles'] as List? ?? [],
         );
         error = loaded['error'] as String? ?? '';
+        if (loaded['htmlGeneration']?['fileId'] != null) requestHtmlPreview();
       case 'trace.started':
       case 'trace.finished':
         final trace = Map<String, dynamic>.from(payload['trace'] as Map);
@@ -601,6 +651,8 @@ class AgentController extends ChangeNotifier {
       case 'trace.delta':
         final index = traces.indexWhere((item) => item['id'] == payload['id']);
         if (index >= 0) traces[index].addAll(payload);
+      case 'worker.recovering':
+        notice = payload['message'] as String? ?? '正在恢复 RWKV 子任务';
       case 'team.updated':
         run?['team'] = payload['team'];
         run?['template'] = payload['template'];
@@ -635,6 +687,27 @@ class AgentController extends ChangeNotifier {
         sourceMode = 'directory';
         selectedFiles = [];
         run?.addAll(payload);
+      case 'html.preview':
+        if (event['runId'] != runId) break;
+        final pageIndex = (payload['pageIndex'] as num?)?.toInt() ?? 0;
+        htmlPagePreviews[pageIndex] = Map<String, dynamic>.from(payload);
+        if (pageIndex != 0) break;
+        htmlPreview = payload['html'] as String? ?? '';
+        htmlPreviewVerified = payload['verified'] == true;
+      case 'html.updated':
+        if (payload['status'] == 'running' &&
+            (payload['characters'] as num? ?? 0) == 0 &&
+            (run?['htmlGeneration']?['startedAt'] != payload['startedAt'] ||
+                run?['htmlGeneration']?['status'] != 'running')) {
+          htmlPagePreviews.clear();
+          htmlPreview = '';
+          htmlPreviewVerified = false;
+        }
+        run?['htmlGeneration'] = Map<String, dynamic>.from(payload);
+      case 'analysis.completed':
+        run?['answer'] = payload['answer'];
+        run?['report'] = payload['report'];
+        run?['reportPath'] = payload['reportPath'];
       case 'files.created':
         run?['deliverables'] = payload['files'];
       case 'run.error':
@@ -664,6 +737,7 @@ class AgentController extends ChangeNotifier {
     }
     if (event['runId'] == runId &&
         event['type'] != 'run.started' &&
+        event['type'] != 'html.preview' &&
         event['type'] != 'trace.delta' &&
         event['type'] != 'input.ocr_delta') {
       events.add(event);
@@ -687,6 +761,18 @@ class AgentController extends ChangeNotifier {
 
   void start(String question) {
     if (busy || question.trim().isEmpty) return;
+    if (delegateToRwkv && (mode != 'rwkv' || workerConnection == null)) {
+      error = '请先启用主模型，并在模型服务中配置 RWKV 网页生成连接';
+      update();
+      return;
+    }
+    if (delegateToRwkv &&
+        workerConnection!['baseUrl'] == config['baseUrl'] &&
+        workerConnection!['model'] == config['model']) {
+      error = '请选择负责分析、图片识别和回答的主模型，RWKV 连接仅用于生成网页';
+      update();
+      return;
+    }
     if (config['localModelId'] != null &&
         mode == 'rwkv' &&
         (localModelState['status'] != 'ready' ||
@@ -737,10 +823,27 @@ class AgentController extends ChangeNotifier {
       'outputMode': 'auto',
       if (groupChat) 'team': team,
       'config': config,
+      if (delegateToRwkv) 'htmlConfig': workerConnection,
     });
     inputsChanged = false;
     update();
   }
+
+  void retryHtml() {
+    if (busy || workerConnection == null || answer.isEmpty) return;
+    busy = true;
+    error = '';
+    send({
+      'type': 'html.retry',
+      'runId': runId,
+      'htmlConfig': workerConnection,
+      'config': config,
+    });
+    update();
+  }
+
+  void openHtml(String id, String fileId) =>
+      send({'type': 'html.open', 'runId': id, 'fileId': fileId});
 
   void cancel() => send({'type': 'cancel', 'runId': runId});
   void pinRun(String id, bool pinned) =>
@@ -1065,6 +1168,8 @@ class AgentController extends ChangeNotifier {
           jsonDecode(await _preferences!.readAsString()) as Map,
         );
         groupChat = saved['groupChat'] == true;
+        delegateToRwkv = saved['delegateToRwkv'] == true;
+        workerConnectionId = saved['workerConnectionId'] as String? ?? '';
         if (saved['usageComparison'] is Map) {
           usageComparison = resolveUsageComparison(
             Map<String, dynamic>.from(saved['usageComparison'] as Map),
@@ -1081,6 +1186,18 @@ class AgentController extends ChangeNotifier {
         }
         connections = _maps(saved['connections']);
         for (final profile in connections) {
+          if (profile['workerBatch'] == true) {
+            profile['htmlRenderer'] = true;
+            if (profile['name'] == 'RWKV 文字子任务') {
+              profile['name'] = 'RWKV 网页生成';
+            }
+          }
+          if (profile['workerBatch'] == true &&
+              profile['workerTransport'] == null) {
+            profile['workerTransport'] = 'chat';
+            profile['workerConcurrency'] = 6;
+            profile['concurrency'] = 6;
+          }
           try {
             final secret = await _secureStorage.read(
               key: 'rwkvbuddy.connection.${profile['id']}',
@@ -1144,6 +1261,8 @@ class AgentController extends ChangeNotifier {
     final content = jsonEncode({
       'workspace': workspace,
       'groupChat': groupChat,
+      'delegateToRwkv': delegateToRwkv,
+      'workerConnectionId': workerConnectionId,
       'usageComparison': usageComparison,
       'team': team,
       'expertLibrary': expertLibrary,

@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { RwkvHtml, htmlRequest, HTML_SETTINGS, HTML_PREFIX, extractHtml, htmlDraft } from '../src/rwkv-html.mjs';
+const html='<!DOCTYPE html><html><head><title>测试</title></head><body><p>收入120000</p></body></html>';
+test('free HTML prompt receives the complete report without slot or CSS restrictions and keeps sampling stable',()=>{
+ const body=htmlRequest('分析收入','收入120000','rwkv');
+ assert.equal(body.contents[0],'User: Write HTML: 根据下面已经完成的分析结果，制作一个完整、精美的中文分析报告网页：\n{"分析正文":"收入120000"}\n\n先输出body中的可见正文，较长的style和script放在正文之后，以便尽早显示网页。\n\nAssistant: <think></think');
+ assert.equal(body.contents.length,1);assert.ok(body.contents[0].startsWith('User: '+HTML_PREFIX+' '));assert.ok(body.contents[0].endsWith('\n\nAssistant: <think></think'));
+ assert.equal(body.messages,undefined);assert.equal(body.enable_thinking,undefined);assert.equal(body.enable_think,false);assert.equal(body.temperature,1);assert.equal(body.top_k,500);assert.equal(body.top_p,.5);
+ assert.deepEqual(Object.fromEntries(Object.keys(HTML_SETTINGS).map(k=>[k,body[k]])),HTML_SETTINGS);
+ assert.equal(body.chunk_size,1);
+ assert.ok(body.contents[0].includes('收入120000'));assert.throws(()=>htmlRequest('问题','','rwkv'),/分析尚未完成/);
+ const prompt=htmlRequest('请重新聚合所有区域并补充缺失数字','已核算华东营收780000，华南未核算。','rwkv').contents[0];
+ assert.ok(!prompt.includes('请重新聚合所有区域并补充缺失数字'));
+ assert.ok(!/Unsplash|三个以上|120行|写满具体文案/.test(prompt));
+ assert.ok(prompt.includes('780000'));
+ assert.ok(!/data-report-slot|data-report-columns|占位|report-palette|不能拆开|顺序不变/.test(prompt));
+ const marker='中文分析报告网页：\n';
+ const data=JSON.parse(prompt.slice(prompt.indexOf(marker)+marker.length,prompt.indexOf('\n\n先输出body')));
+ assert.deepEqual(data,{分析正文:'已核算华东营收780000，华南未核算。'});
+ assert.deepEqual(HTML_SETTINGS,{temperature:1,top_k:500,top_p:.5,max_tokens:16000,presence_penalty:1,count_penalty:.1,penalty_decay:.99,chunk_size:1,stream:true,enable_think:false,pad_zero:true});
+ assert.ok(!Object.keys(body).some(key=>key.startsWith('alpha_')));
+ const retry=htmlRequest('原问题','正式答案','rwkv','区域与客户口径混淆').contents[0];
+ assert.ok(!retry.includes('区域与客户口径混淆'));
+});
+test('extractor rejects incomplete documents and strips surrounding thought or markdown',()=>{
+ assert.equal(extractHtml('<html><body>partial'),null);assert.equal(extractHtml('<!DOCTYPE html><html><body>x</body></html>'),null);
+ assert.equal(extractHtml('<think>排版</think>\n```html\n'+html+'\n```'),html);
+ const scripted=html.replace('<p>', '<script>const example="</body></html>";</script><p>');
+ assert.equal(extractHtml(scripted),scripted);
+ assert.equal(extractHtml('<!DOCTYPE html><html><head></head><body><script>const example="</body></html>";'),null);
+});
+test('preview shows the model-authored partial page while HTML is streaming',async()=>{
+ const partial='<!DOCTYPE html><html><head><title>报告</title></head><body><h1>生成中</h1>';
+ assert.equal(htmlDraft('<think>private</think>'+partial),partial);
+ assert.equal(htmlDraft('<think>'+partial), '');
+ assert.equal(htmlDraft('<!DOCTYPE html><html><head>'), '');
+ let observed=false;const previews=[];
+ const gen=new RwkvHtml({baseUrl:'http://127.0.0.1:7861/v1',model:'rwkv'},{request:async(_u,{onLine})=>{
+   const bodyAt=partial.indexOf('<body>');
+   onLine('data: '+JSON.stringify({choices:[{index:0,text:partial.slice(0,bodyAt)}]}));
+   assert.equal(observed,false);
+   onLine('data: '+JSON.stringify({choices:[{index:0,text:partial.slice(bodyAt)}]}));
+   assert.ok(observed,'preview must arrive while the HTTP request is still running');
+   onLine('data: '+JSON.stringify({choices:[{index:0,text:'</body></html>',finish_reason:'stop'}]}));
+   return {status:200};
+ }});
+ const result=await gen.generate('问题','答案',AbortSignal.timeout(1000),(_n,_text,status)=>{if(status.previewHtml){observed=true;previews.push(status.previewHtml);}});
+ assert.ok(previews.includes(partial));assert.equal(result.html,partial+'</body></html>');for(const preview of previews)assert.ok(!preview.includes('private'));
+});
+test('real HTTP stream cancels its own request at complete HTML, leaving unrelated work untouched',async t=>{
+ let received,closed=false;
+ const server=http.createServer((req,res)=>{let text='';req.on('data',c=>text+=c);req.on('end',()=>{
+  received=JSON.parse(text);res.writeHead(200,{'Content-Type':'text/event-stream'});
+  res.write('data: '+JSON.stringify({choices:[{index:0,text:html.slice(0,30)}]})+'\n\n');
+  res.write('data: '+JSON.stringify({rwkv:{generated_tokens:40},choices:[{index:0,text:html.slice(30)}]})+'\n\n');
+  res.on('close',()=>{closed=true;});
+ });});
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>server.close());
+ const gen=new RwkvHtml({baseUrl:`http://127.0.0.1:${server.address().port}/v1`,model:'rwkv'});
+ const result=await gen.generate('分析','收入120000',AbortSignal.timeout(3000));assert.equal(result.html,html);assert.ok(received.prompt.startsWith('User: '));assert.equal(received.contents,undefined);assert.equal(received.presence_penalty,1);assert.equal(received.alpha_presence,undefined);
+ await new Promise(r=>setTimeout(r,30));assert.ok(closed);
+});
+test('incomplete output, backend rejection and cancellation are not published as completed webpages',async()=>{
+ const config={baseUrl:'http://127.0.0.1:7861/v1',model:'rwkv'};
+ const bad=new RwkvHtml(config,{request:async(_u,{onLine})=>{onLine('data: '+JSON.stringify({choices:[{delta:{content:'<!DOCTYPE html>'},finish_reason:'length'}]}));onLine('data: [DONE]');return {status:200};}});
+ await assert.rejects(bad.generate('问题','答案',AbortSignal.timeout(1000)),/16000 token/);
+ await assert.rejects(new RwkvHtml(config,{request:async()=>({status:400})}).generate('问题','答案',AbortSignal.timeout(1000)),/HTTP 400/);
+ const controller=new AbortController();controller.abort();
+ await assert.rejects(new RwkvHtml(config,{request:async()=>{throw controller.signal.reason;}}).generate('问题','答案',controller.signal),/abort/i);
+});
