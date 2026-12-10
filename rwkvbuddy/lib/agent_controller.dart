@@ -285,6 +285,8 @@ class AgentController extends ChangeNotifier {
   String sampleWorkspace = '';
   String sourceMode = 'directory';
   List<String> selectedFiles = [];
+  // Pending chips are separate from the files retained for follow-up context.
+  List<String> pendingFiles = [];
   String dataRoot = '';
   String mode = 'local';
   Json? run;
@@ -305,6 +307,109 @@ class AgentController extends ChangeNotifier {
   String htmlPreview = '';
   bool htmlPreviewVerified = false;
   final Map<int, Json> htmlPagePreviews = {};
+  Json? _webPreview;
+  int _webPreviewRevision = 0;
+
+  Json? get webPreview {
+    final selected = _webPreview;
+    if (selected == null ||
+        selected['followLive'] != true ||
+        selected['runId'] != runId) {
+      return selected;
+    }
+    final index = selected['pageIndex'] as int;
+    final generation = run?['htmlGeneration'] as Map? ?? {};
+    final pages = _maps(generation['pages']);
+    final page =
+        pages.where((p) => p['pageIndex'] == index).firstOrNull ?? generation;
+    final live = htmlPagePreviews[index];
+    final sameAttempt = selected['startedAt'] == generation['startedAt'];
+    return {
+      ...selected,
+      'html':
+          live?['html'] ??
+          (index == 0 && htmlPreview.isNotEmpty
+              ? htmlPreview
+              : sameAttempt
+              ? selected['html']
+              : ''),
+      'verified':
+          live?['verified'] ??
+          (index == 0 && htmlPreview.isNotEmpty
+              ? htmlPreviewVerified
+              : selected['verified']),
+      'status': page['status'] ?? selected['status'],
+      'contentMode': page['contentMode'] ?? selected['contentMode'],
+      'documentComplete':
+          page['documentComplete'] == true ||
+          sameAttempt && selected['documentComplete'] == true,
+    };
+  }
+
+  List<Json> get webPreviewPages {
+    final selected = _webPreview;
+    if (selected == null) return [];
+    final state = runId == selected['runId']
+        ? run
+        : turns.where((t) => t['id'] == selected['runId']).firstOrNull;
+    final files = _maps(
+      state?['deliverables'],
+    ).where((f) => f['format'] == 'html').toList();
+    final stage = state?['htmlGeneration'] as Map? ?? {};
+    final pages = _maps(stage['pages']);
+    if (pages.isNotEmpty) {
+      return [
+        for (final page in pages)
+          {
+            ...page,
+            'name': '网页 ${(page['pageIndex'] as num? ?? 0) + 1}',
+            'fileId': files
+                .where((f) => f['id'] == page['fileId'])
+                .firstOrNull?['id'],
+            'canOpen':
+                selected['runId'] == runId ||
+                files.any((f) => f['id'] == page['fileId']),
+          },
+      ];
+    }
+    return [
+      for (var i = 0; i < files.length; i++)
+        {'pageIndex': i, 'fileId': files[i]['id'], 'name': files[i]['name']},
+    ];
+  }
+
+  void closeWebPreview() {
+    _webPreviewRevision++;
+    _webPreview = null;
+    update();
+  }
+
+  void openHtmlPreview(
+    String id,
+    int pageIndex, {
+    String html = '',
+    bool verified = false,
+    String status = 'running',
+    String contentMode = 'free-html',
+    bool documentComplete = false,
+  }) {
+    _webPreviewRevision++;
+    _webPreview = {
+      'runId': id,
+      'pageIndex': pageIndex,
+      'name': '网页 ${pageIndex + 1}',
+      'html': html,
+      'verified': verified,
+      'status': status,
+      'contentMode': contentMode,
+      'followLive': id == runId,
+      'loading': false,
+      'documentComplete': documentComplete,
+      'startedAt': id == runId ? run?['htmlGeneration']?['startedAt'] : null,
+    };
+    update();
+  }
+
   void requestHtmlPreview() =>
       send({'type': 'html.preview.read', 'runId': runId});
 
@@ -383,11 +488,20 @@ class AgentController extends ChangeNotifier {
         serviceEnvironment?['RWKVBUDDY_SERVICE_DIR'] ??
         Platform.environment['RWKVBUDDY_SERVICE_DIR'];
     final exe = File(Platform.resolvedExecutable).parent.path;
+    final project = Directory.current.path;
+    final projectService = '$project${Platform.pathSeparator}agent-service';
+    final useProjectService =
+        kDebugMode &&
+        await File('$project${Platform.pathSeparator}pubspec.yaml').exists() &&
+        await File(
+          '$project${Platform.pathSeparator}lib${Platform.pathSeparator}agent_controller.dart',
+        ).exists();
     for (final path in [
       ?overridden,
+      if (useProjectService) projectService,
       '$exe${Platform.pathSeparator}agent-service',
       if (Platform.isMacOS) '$exe/../Resources/agent-service',
-      '${Directory.current.path}${Platform.pathSeparator}agent-service',
+      projectService,
     ]) {
       if (await File('$path${Platform.pathSeparator}service.mjs').exists()) {
         return path;
@@ -547,6 +661,8 @@ class AgentController extends ChangeNotifier {
       case 'connection.result':
         final id = payload['requestId'] as String?;
         _requests.remove(id)?.complete(payload);
+      case 'html.document.result':
+        _requests.remove(payload['requestId'])?.complete(payload);
       case 'service.ready':
         _historyVersion++;
         backendState = Map<String, dynamic>.from(
@@ -600,6 +716,10 @@ class AgentController extends ChangeNotifier {
           turns.removeWhere((item) => item['id'] == deletedId);
         }
       case 'run.started':
+        if (_webPreview?['followLive'] == true) {
+          _webPreviewRevision++;
+          _webPreview = null;
+        }
         htmlPagePreviews.clear();
         htmlPreview = '';
         htmlPreviewVerified = false;
@@ -609,6 +729,8 @@ class AgentController extends ChangeNotifier {
         busy = true;
         error = '';
       case 'run.loaded':
+        _webPreviewRevision++;
+        _webPreview = null;
         htmlPagePreviews.clear();
         htmlPreview = '';
         htmlPreviewVerified = false;
@@ -625,6 +747,7 @@ class AgentController extends ChangeNotifier {
         selectedFiles = List<String>.from(
           loaded['selectedFiles'] as List? ?? [],
         );
+        pendingFiles = [];
         error = loaded['error'] as String? ?? '';
         if (loaded['htmlGeneration']?['fileId'] != null) requestHtmlPreview();
       case 'trace.started':
@@ -686,6 +809,7 @@ class AgentController extends ChangeNotifier {
         workspace = payload['workspace'] as String;
         sourceMode = 'directory';
         selectedFiles = [];
+        pendingFiles = [];
         run?.addAll(payload);
       case 'html.preview':
         if (event['runId'] != runId) break;
@@ -825,7 +949,10 @@ class AgentController extends ChangeNotifier {
       'config': config,
       if (delegateToRwkv) 'htmlConfig': workerConnection,
     });
-    inputsChanged = false;
+    if (error.isEmpty) {
+      inputsChanged = false;
+      pendingFiles = [];
+    }
     update();
   }
 
@@ -842,8 +969,56 @@ class AgentController extends ChangeNotifier {
     update();
   }
 
-  void openHtml(String id, String fileId) =>
-      send({'type': 'html.open', 'runId': id, 'fileId': fileId});
+  Future<Json> readHtmlDocument(String id, String fileId) async {
+    if (!connected || _process == null) {
+      return {'ok': false, 'summary': '本地执行服务尚未连接，请连接后重试'};
+    }
+    final requestId = 'html-${DateTime.now().microsecondsSinceEpoch}';
+    final pending = Completer<Json>();
+    _requests[requestId] = pending;
+    try {
+      send({
+        'type': 'html.document.read',
+        'requestId': requestId,
+        'runId': id,
+        'fileId': fileId,
+      });
+      return await pending.future.timeout(const Duration(seconds: 15));
+    } on TimeoutException {
+      return {'ok': false, 'summary': '读取网页超时，请重试'};
+    } catch (error) {
+      return {'ok': false, 'summary': '读取网页失败：$error'};
+    } finally {
+      _requests.remove(requestId);
+    }
+  }
+
+  Future<void> openHtml(String id, String fileId) async {
+    final revision = ++_webPreviewRevision;
+    _webPreview = {
+      'runId': id,
+      'fileId': fileId,
+      'name': '网页预览',
+      'loading': true,
+    };
+    update();
+    final result = await readHtmlDocument(id, fileId);
+    if (_disposed || revision != _webPreviewRevision) return;
+    _webPreview = {
+      ..._webPreview!,
+      'loading': false,
+      if (result['ok'] == true) ...{
+        'html': result['html'],
+        'file': result['file'],
+        'name': result['file']?['name'] ?? '网页预览',
+        'verified': true,
+        'status': 'completed',
+        'contentMode': result['contentMode'] ?? 'free-html',
+      } else
+        'error': result['summary'] ?? '读取网页失败，请重试',
+    };
+    update();
+  }
 
   void cancel() => send({'type': 'cancel', 'runId': runId});
   void pinRun(String id, bool pinned) =>
@@ -855,6 +1030,8 @@ class AgentController extends ChangeNotifier {
 
   void newTask() {
     if (busy) return;
+    _webPreviewRevision++;
+    _webPreview = null;
     groupChat = false;
     run = null;
     events = [];
@@ -865,6 +1042,7 @@ class AgentController extends ChangeNotifier {
     sourceMode = 'directory';
     workspace = '';
     selectedFiles = [];
+    pendingFiles = [];
     inputsChanged = false;
     update();
   }
@@ -874,6 +1052,7 @@ class AgentController extends ChangeNotifier {
       workspace = sampleWorkspace;
       sourceMode = 'directory';
       selectedFiles = [];
+      pendingFiles = [];
       inputsChanged = true;
       update();
     }
@@ -884,6 +1063,7 @@ class AgentController extends ChangeNotifier {
     workspace = value;
     sourceMode = 'directory';
     selectedFiles = [];
+    pendingFiles = [];
     inputsChanged = true;
     update();
     unawaited(savePreferences());
@@ -891,10 +1071,12 @@ class AgentController extends ChangeNotifier {
 
   void addFiles(Iterable<String> paths) {
     if (busy) return;
+    final added = List<String>.from(paths);
+    if (added.isEmpty) return;
     final next = <String>[];
     final seen = <String>{};
-    for (final path in [...selectedFiles, ...paths]) {
-      final key = Platform.isWindows ? path.toLowerCase() : path;
+    for (final path in [...selectedFiles, ...added]) {
+      final key = _fileKey(path);
       if (seen.add(key)) next.add(path);
     }
     if (next.length > 20) {
@@ -903,6 +1085,10 @@ class AgentController extends ChangeNotifier {
       return;
     }
     if (next.isEmpty) return;
+    final pendingKeys = [...pendingFiles, ...added].map(_fileKey).toSet();
+    pendingFiles = next
+        .where((path) => pendingKeys.contains(_fileKey(path)))
+        .toList();
     selectedFiles = next;
     inputsChanged = true;
     sourceMode = 'files';
@@ -912,10 +1098,17 @@ class AgentController extends ChangeNotifier {
 
   void removeFile(String path) {
     if (busy) return;
-    selectedFiles = selectedFiles.where((item) => item != path).toList();
+    final key = _fileKey(path);
+    selectedFiles = selectedFiles
+        .where((item) => _fileKey(item) != key)
+        .toList();
+    pendingFiles = pendingFiles.where((item) => _fileKey(item) != key).toList();
     inputsChanged = true;
     update();
   }
+
+  String _fileKey(String path) =>
+      Platform.isWindows ? path.toLowerCase() : path;
 
   void setMode(String value) {
     mode = value;

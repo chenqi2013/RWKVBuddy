@@ -11,6 +11,7 @@ import 'agent_controller.dart';
 import 'connection_settings.dart';
 import 'trace_view.dart';
 import 'live_html_preview.dart';
+import 'html_preview_pane.dart';
 import 'team_chat.dart';
 import 'team_builder.dart';
 import 'usage_summary.dart';
@@ -223,6 +224,8 @@ class _WorkspacePageState extends State<WorkspacePage>
   Duration _lastFollowTick = Duration.zero;
   bool _exiting = false;
   bool _sidebarOpen = true;
+  bool _previewExpanded = false;
+  double _previewFraction = .5;
   String? _hoveredHistoryId;
   String? _historyMenuId;
   int _category = 0;
@@ -344,6 +347,7 @@ class _WorkspacePageState extends State<WorkspacePage>
             label: '文档、表格、图片与文本',
             extensions: [
               'pdf',
+              'doc',
               'docx',
               'xlsx',
               'png',
@@ -451,33 +455,146 @@ class _WorkspacePageState extends State<WorkspacePage>
     if (agent.error.isEmpty) prompt.clear();
   }
 
+  KeyEventResult _onPromptKey(FocusNode node, KeyEvent event) {
+    if (event.logicalKey != LogicalKeyboardKey.enter &&
+        event.logicalKey != LogicalKeyboardKey.numpadEnter) {
+      return KeyEventResult.ignored;
+    }
+    final composing = prompt.value.composing;
+    if (composing.isValid && !composing.isCollapsed) {
+      // Let the platform IME confirm candidates without submitting the prompt.
+      return KeyEventResult.skipRemainingHandlers;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    if (keyboard.isAltPressed) return KeyEventResult.ignored;
+    if (keyboard.isShiftPressed) {
+      if (event is KeyDownEvent || event is KeyRepeatEvent) {
+        Actions.invoke(
+          promptFocus.context!,
+          ReplaceTextIntent(
+            prompt.value,
+            '\n',
+            prompt.selection,
+            SelectionChangedCause.keyboard,
+          ),
+        );
+      }
+      return KeyEventResult.handled;
+    }
+    if (event is KeyDownEvent) submit();
+    return KeyEventResult.handled;
+  }
+
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: agent,
     builder: (context, _) => LayoutBuilder(
       builder: (context, constraints) {
-        final sidebar = constraints.maxWidth >= 880 && _sidebarOpen;
+        final sidebar =
+            constraints.maxWidth >= 880 &&
+            _sidebarOpen &&
+            !(agent.webPreview != null && _previewExpanded);
         return Scaffold(
           body: Row(
             children: [
               if (sidebar) SizedBox(width: 248, child: _sidebar()),
-              Expanded(
-                child: Column(
-                  children: [
-                    _header(sidebar),
-                    if (agent.error.isNotEmpty) _message(agent.error, true),
-                    if (agent.notice.isNotEmpty) _message(agent.notice, false),
-                    Expanded(
-                      child: agent.run == null ? _welcome() : _taskWorkspace(),
-                    ),
-                  ],
-                ),
-              ),
+              Expanded(child: _workspaceWithPreview(sidebar)),
             ],
           ),
         );
       },
     ),
+  );
+
+  Widget _workspaceColumn(bool sidebar) => Column(
+    children: [
+      _header(sidebar),
+      if (agent.error.isNotEmpty) _message(agent.error, true),
+      if (agent.notice.isNotEmpty) _message(agent.notice, false),
+      Expanded(child: agent.run == null ? _welcome() : _taskWorkspace()),
+    ],
+  );
+
+  Widget _workspaceWithPreview(bool sidebar) => LayoutBuilder(
+    builder: (context, constraints) {
+      final document = agent.webPreview;
+      if (document == null) return _workspaceColumn(sidebar);
+      final pane = HtmlPreviewPane(
+        document: document,
+        pages: agent.webPreviewPages,
+        expanded: _previewExpanded,
+        onExpand: () => setState(() => _previewExpanded = !_previewExpanded),
+        onClose: () {
+          _previewExpanded = false;
+          agent.closeWebPreview();
+        },
+        onRetry: () => agent.openHtml(
+          document['runId'] as String,
+          document['fileId'] as String,
+        ),
+        onSelect: (page) => page['fileId'] != null
+            ? agent.openHtml(
+                document['runId'] as String,
+                page['fileId'] as String,
+              )
+            : agent.openHtmlPreview(
+                document['runId'] as String,
+                (page['pageIndex'] as num?)?.toInt() ?? 0,
+              ),
+        onDownload:
+            document['loading'] == true ||
+                document['verified'] != true &&
+                    document['documentComplete'] != true ||
+                (document['html'] as String? ?? '').isEmpty
+            ? null
+            : () => document['file'] is Map
+                  ? exportFile(
+                      Map<String, dynamic>.from(document['file'] as Map),
+                      document['runId'] as String,
+                    )
+                  : exportHtmlPreview(
+                      document['html'] as String,
+                      document['runId'] as String,
+                      verified: document['verified'] == true,
+                      pageIndex: document['pageIndex'] as int?,
+                    ),
+      );
+      if (_previewExpanded || constraints.maxWidth < 850) return pane;
+      final width = (constraints.maxWidth * _previewFraction).clamp(
+        400.0,
+        constraints.maxWidth - 408,
+      );
+      return Row(
+        children: [
+          Expanded(child: _workspaceColumn(sidebar)),
+          MouseRegion(
+            cursor: SystemMouseCursors.resizeColumn,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onHorizontalDragUpdate: (details) => setState(() {
+                _previewFraction =
+                    ((width - details.delta.dx) / constraints.maxWidth).clamp(
+                      .25,
+                      .75,
+                    );
+              }),
+              child: Container(
+                width: 8,
+                color: const Color(0xFFF1F1F1),
+                child: const Center(
+                  child: SizedBox(
+                    width: 2,
+                    height: 32,
+                    child: ColoredBox(color: Color(0xFFCCCCCC)),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          SizedBox(width: width, child: pane),
+        ],
+      );
+    },
   );
 
   void _newTask() {
@@ -839,7 +956,16 @@ class _WorkspacePageState extends State<WorkspacePage>
     alignment: Alignment.topCenter,
     child: ConstrainedBox(
       constraints: BoxConstraints(
-        maxWidth: agent.run?['team'] is Map ? double.infinity : 920,
+        maxWidth:
+            agent.run?['team'] is Map ||
+                [...agent.turns, if (agent.run != null) agent.run!].any((turn) {
+                  final stage = turn['htmlGeneration'];
+                  return stage is Map &&
+                      stage['pages'] is List &&
+                      (stage['pages'] as List).length > 1;
+                })
+            ? double.infinity
+            : 920,
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 28),
@@ -1121,7 +1247,7 @@ class _WorkspacePageState extends State<WorkspacePage>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (agent.sourceMode == 'files' && agent.selectedFiles.isNotEmpty)
+              if (agent.sourceMode == 'files' && agent.pendingFiles.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 5),
                   child: ConstrainedBox(
@@ -1130,7 +1256,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                       child: Wrap(
                         spacing: 6,
                         runSpacing: 4,
-                        children: agent.selectedFiles
+                        children: agent.pendingFiles
                             .map(
                               (path) => Tooltip(
                                 message: path,
@@ -1160,41 +1286,29 @@ class _WorkspacePageState extends State<WorkspacePage>
                     ),
                   ),
                 ),
-              Shortcuts(
-                shortcuts: const {
-                  SingleActivator(LogicalKeyboardKey.enter, control: true):
-                      ActivateIntent(),
-                  SingleActivator(LogicalKeyboardKey.enter, meta: true):
-                      ActivateIntent(),
-                },
-                child: Actions(
-                  actions: {
-                    ActivateIntent: CallbackAction<ActivateIntent>(
-                      onInvoke: (_) {
-                        submit();
-                        return null;
-                      },
-                    ),
-                  },
-                  child: TextField(
-                    controller: prompt,
-                    focusNode: promptFocus,
-                    enabled: true,
-                    minLines: home ? 3 : 1,
-                    maxLines: home ? 5 : 3,
-                    style: const TextStyle(fontSize: 14, height: 1.8),
-                    decoration: InputDecoration(
-                      hintText: agent.groupChat
-                          ? '向专家团提问，或 @成员名 单独交流…'
-                          : home
-                          ? '今天帮你做些什么？添加文件，或直接说说你的想法…'
-                          : '继续提问，或告诉我需要怎样修改…',
-                      filled: false,
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      contentPadding: const EdgeInsets.symmetric(vertical: 8),
-                    ),
+              Focus(
+                onKeyEvent: _onPromptKey,
+                canRequestFocus: false,
+                child: TextField(
+                  key: const Key('message-input'),
+                  controller: prompt,
+                  focusNode: promptFocus,
+                  keyboardType: TextInputType.multiline,
+                  enabled: true,
+                  minLines: home ? 3 : 1,
+                  maxLines: home ? 5 : 3,
+                  style: const TextStyle(fontSize: 14, height: 1.8),
+                  decoration: InputDecoration(
+                    hintText: agent.groupChat
+                        ? '向专家团提问，或 @成员名 单独交流…'
+                        : home
+                        ? '今天帮你做些什么？添加文件，或直接说说你的想法…'
+                        : '继续提问，或告诉我需要怎样修改…',
+                    filled: false,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 8),
                   ),
                 ),
               ),
@@ -1251,7 +1365,9 @@ class _WorkspacePageState extends State<WorkspacePage>
                       valueListenable: prompt,
                       builder: (context, value, _) => IconButton.filled(
                         key: const Key('send-message'),
-                        tooltip: agent.run == null ? '开始处理' : '发送追问',
+                        tooltip: agent.run == null
+                            ? '发送（Enter）· Shift+Enter 换行'
+                            : '发送追问（Enter）· Shift+Enter 换行',
                         onPressed:
                             agent.connected && value.text.trim().isNotEmpty
                             ? submit
@@ -1329,8 +1445,8 @@ class _WorkspacePageState extends State<WorkspacePage>
               ),
               Expanded(
                 child: Text(
-                  agent.sourceMode == 'files' && agent.selectedFiles.isNotEmpty
-                      ? '${agent.selectedFiles.length} 个附件'
+                  agent.sourceMode == 'files' && agent.pendingFiles.isNotEmpty
+                      ? '${agent.pendingFiles.length} 个附件'
                       : agent.sourceMode == 'directory' &&
                             agent.workspace.isNotEmpty
                       ? agent.workspace.split(RegExp(r'[/\\]')).last
@@ -1436,6 +1552,7 @@ class _WorkspacePageState extends State<WorkspacePage>
   Widget _runContent() => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
+      UsageSummary(agent: agent, turn: agent.run!, records: agent.traces),
       const SizedBox(height: 4),
       Row(
         children: [
@@ -1534,13 +1651,6 @@ class _WorkspacePageState extends State<WorkspacePage>
           InputCoverage(
             coverage: Map<String, dynamic>.from(turn['coverage'] as Map),
           ),
-        UsageSummary(
-          agent: agent,
-          turn: turn,
-          records: turn['id'] == agent.runId
-              ? agent.traces
-              : (turn['traces'] as List? ?? []).cast<Json>(),
-        ),
         if (turn['team'] is Map)
           TeamConversation(
             agent: agent,
@@ -1731,23 +1841,37 @@ class _WorkspacePageState extends State<WorkspacePage>
         ),
         LayoutBuilder(
           builder: (context, constraints) {
-            final columns = constraints.maxWidth >= 1000
+            final capacity = (constraints.maxWidth / 280).floor();
+            final columns = capacity < 1
+                ? 1
+                : capacity > 3
                 ? 3
-                : constraints.maxWidth >= 680
-                ? 2
-                : 1;
-            final width = (constraints.maxWidth - (columns - 1) * 12) / columns;
-            return Wrap(
-              spacing: 12,
-              runSpacing: 12,
+                : capacity;
+            return Column(
+              key: ValueKey('html-grid-${turn['id']}'),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                for (var i = 0; i < pages.length; i++)
-                  SizedBox(
-                    width: width,
-                    child: _htmlPageStatus(
-                      turn,
-                      page: Map<String, dynamic>.from(pages[i]),
-                      pageIndex: i,
+                for (var start = 0; start < pages.length; start += columns)
+                  Padding(
+                    padding: EdgeInsets.only(top: start == 0 ? 0 : 12),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (
+                          var i = start;
+                          i < start + columns && i < pages.length;
+                          i++
+                        ) ...[
+                          if (i > start) const SizedBox(width: 12),
+                          Expanded(
+                            child: _htmlPageStatus(
+                              turn,
+                              page: Map<String, dynamic>.from(pages[i]),
+                              pageIndex: i,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
               ],
@@ -1821,6 +1945,23 @@ class _WorkspacePageState extends State<WorkspacePage>
                 ? agent.htmlPreviewVerified
                 : pagePreview?['verified'] == true);
     final failed = status == 'failed' || status == 'cancelled';
+    final badgeStatus = switch (status) {
+      'running' || 'verifying' => '正在处理',
+      'completed' => '已完成',
+      'failed' => '失败',
+      'cancelled' => '已取消',
+      'skipped' => '未参与',
+      _ => '等待模型资源',
+    };
+    final badgeLabel = switch (status) {
+      'running' => '生成中',
+      'verifying' => stage['contentMode'] == 'free-html' ? '保存中' : '核对中',
+      'cancelled' => '已停止',
+      'skipped' => '未生成',
+      'waiting' => '等待生成',
+      _ => badgeStatus,
+    };
+    final statusColor = roleStatusColor(badgeStatus);
     final label = switch (status) {
       'running' =>
         stage['contentMode'] == 'source-bound'
@@ -1839,7 +1980,14 @@ class _WorkspacePageState extends State<WorkspacePage>
       _ => 'Inkling 正在分析 · 完成后由 RWKV 生成网页',
     };
     return Card(
-      margin: const EdgeInsets.only(bottom: 12),
+      key: ValueKey('html-card-${turn['id']}-${pageIndex ?? 0}'),
+      margin: EdgeInsets.only(bottom: pageIndex == null ? 12 : 0),
+      color: Colors.white,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        side: BorderSide(color: statusColor, width: 2),
+        borderRadius: BorderRadius.circular(14),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
@@ -1847,24 +1995,62 @@ class _WorkspacePageState extends State<WorkspacePage>
           children: [
             Row(
               children: [
-                if (status == 'running' || status == 'verifying')
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                else
-                  Icon(
-                    failed ? Icons.info_outline : Icons.web_outlined,
-                    size: 18,
-                  ),
+                CircleAvatar(
+                  radius: 15,
+                  backgroundColor: statusColor.withValues(alpha: .10),
+                  child: Icon(Icons.web_outlined, color: statusColor, size: 17),
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    '${pageIndex == null ? '' : '网页 ${pageIndex + 1} · '}$label',
-                    style: const TextStyle(fontSize: 12),
+                    pageIndex == null ? '分析网页' : '网页 ${pageIndex + 1}',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
+                RoleStatusBadge(
+                  key: ValueKey('html-status-${turn['id']}-${pageIndex ?? 0}'),
+                  label: badgeLabel,
+                  status: badgeStatus,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(label, style: const TextStyle(fontSize: 12, color: muted)),
+            if (status == 'running')
+              Text(
+                '已生成 ${stage['characters'] ?? 0} 字符 · ${stage['model'] ?? 'RWKV'}',
+                style: const TextStyle(fontSize: 11, color: muted),
+              ),
+            Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              children: [
+                if (htmlFile != null ||
+                    preview.isNotEmpty ||
+                    status == 'running')
+                  TextButton.icon(
+                    key: ValueKey('open-html-${turn['id']}-${pageIndex ?? 0}'),
+                    onPressed: () => htmlFile != null
+                        ? agent.openHtml(
+                            turn['id'] as String,
+                            htmlFile['id'] as String,
+                          )
+                        : agent.openHtmlPreview(
+                            turn['id'] as String,
+                            pageIndex ?? 0,
+                            html: preview,
+                            verified: verified,
+                            status: status,
+                            documentComplete: completeDraft,
+                            contentMode:
+                                stage['contentMode'] as String? ?? 'free-html',
+                          ),
+                    icon: const Icon(Icons.open_in_browser, size: 16),
+                    label: const Text('右侧预览'),
+                  ),
                 if (htmlFile != null || completeDraft)
                   TextButton.icon(
                     key: ValueKey(
@@ -1890,17 +2076,12 @@ class _WorkspacePageState extends State<WorkspacePage>
                   ),
               ],
             ),
-            if (status == 'running')
-              Text(
-                '已生成 ${stage['characters'] ?? 0} 字符 · ${stage['model'] ?? 'RWKV'}',
-                style: const TextStyle(fontSize: 11, color: muted),
-              ),
             if (failed)
               SelectableText(
                 stage['error'] as String? ?? '',
                 style: const TextStyle(fontSize: 11, color: Colors.deepOrange),
               ),
-            if (current && preview.isNotEmpty) ...[
+            if (current && (preview.isNotEmpty || status == 'running')) ...[
               const SizedBox(height: 12),
               LiveHtmlPreview(
                 key: ValueKey(

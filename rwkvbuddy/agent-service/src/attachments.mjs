@@ -4,11 +4,11 @@ import { basename, extname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { checkAbort, abortError } from './runtime.mjs';
 import { imageExtensions, recognizeImage, createOcrProgress } from './image-ocr.mjs';
-import { documentTextLimit, MAX_SNAPSHOT_TEXT_BYTES } from './document-limits.mjs';
+import { documentTextLimit, MAX_SNAPSHOT_TEXT_BYTES, DOCUMENT_READER_REVISION } from './document-limits.mjs';
 
 export { imageExtensions } from './image-ocr.mjs';
 
-export const attachmentExtensions = new Set(['.pdf', '.docx', '.xlsx', ...imageExtensions, '.txt', '.md', '.csv', '.tsv', '.json', '.jsonl', '.yaml', '.yml', '.dart', '.ts', '.js', '.mjs', '.py', '.toml']);
+export const attachmentExtensions = new Set(['.pdf', '.doc', '.docx', '.xlsx', ...imageExtensions, '.txt', '.md', '.csv', '.tsv', '.json', '.jsonl', '.yaml', '.yml', '.dart', '.ts', '.js', '.mjs', '.py', '.toml']);
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 function extract(bytes, extension, signal) {
   checkAbort(signal);
@@ -46,7 +46,7 @@ function decodeText(bytes) {
 // Shared by selected attachments and secure, indexed directory reads.
 export async function parseDocument(bytes, extension, signal, provider, onDelta) {
   const parsed = imageExtensions.has(extension) ? await recognizeImage(bytes, extension, signal, provider, onDelta)
-    : ['.pdf', '.docx', '.xlsx'].includes(extension)
+    : ['.pdf', '.doc', '.docx', '.xlsx'].includes(extension)
     ? await extract(bytes, extension, signal) : { content: decodeText(bytes), warnings: [] };
   checkAbort(signal);
   const content = parsed.content.replace(/^\uFEFF/, '').replaceAll('\r\n', '\n');
@@ -72,7 +72,7 @@ export async function readAttachments(paths, directory, signal, send = () => {},
     const name = basename(source);
     const image = imageExtensions.has(extname(name).toLowerCase());
     const onOcrDelta = image ? progress.start(name) : undefined;
-    const attachment = { name, originalPath: resolve(source), status: 'reading' };
+    const attachment = { name, originalPath: resolve(source), status: 'reading', readerRevision: DOCUMENT_READER_REVISION };
     attachments.push(attachment);
     send('input.file_started', { name, summary: `正在读取：${name}` });
     try {
@@ -83,7 +83,7 @@ export async function readAttachments(paths, directory, signal, send = () => {},
       if (seen.has(key)) throw new Error('重复文件，已跳过');
       seen.add(key);
       const extension = extname(name).toLowerCase();
-      if (!attachmentExtensions.has(extension)) throw new Error('暂不支持此格式，请选择 PDF、DOCX、XLSX、PNG/JPEG/BMP/TIFF 图片或文本');
+      if (!attachmentExtensions.has(extension)) throw new Error('暂不支持此格式，请选择 PDF、DOC/DOCX、XLSX、PNG/JPEG/BMP/TIFF 图片或文本');
       if (stat.size > (imageExtensions.has(extension) ? 32 : 10) * 1024 * 1024) throw new Error('单文件超过大小上限（图片 32 MB，文档 10 MB）');
       if (totalBytes + stat.size > 100 * 1024 * 1024) throw new Error('本次文件总大小超过 100 MB');
       const bytes = await readFile(source);
@@ -104,7 +104,7 @@ export async function readAttachments(paths, directory, signal, send = () => {},
       const snapshotName = `${String(index + 1).padStart(2, '0')}-${name}.txt`;
       const id = `${String(index + 1).padStart(2, '0')}/${name}`;
       const metadata = { content, hash: digest, textHash: hash(content), originalPath: canonical,
-        lines: content.split('\n').length, extracted: ['.pdf', '.docx', '.xlsx'].includes(extension) || imageExtensions.has(extension),
+        lines: content.split('\n').length, extracted: ['.pdf', '.doc', '.docx', '.xlsx'].includes(extension) || imageExtensions.has(extension),
         ...(parsed.ocr ? { ocr: parsed.ocr, partial: parsed.partial || false } : {}) };
       await writeFile(join(inputDirectory, snapshotName), content, 'utf8');
       files[id] = metadata;

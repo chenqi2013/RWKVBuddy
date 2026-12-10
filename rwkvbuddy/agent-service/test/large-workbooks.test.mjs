@@ -58,7 +58,7 @@ test('style-only empty cells do not consume cell budget; zero values and formula
   assert.match(parsed.content, /C60000=0\tD60000==1-1 \[缓存值：0\]/);
 });
 
-test('workbook extraction still rejects expansion beyond 8 MB and ordinary text retains its 1 MB limit', async () => {
+test('workbooks and ordinary text share the bounded 8 MB extraction limit', async () => {
   await assert.rejects(parseDocument(workbook(300, 'a'.repeat(32760)), '.xlsx'), /8 MB/);
-  await assert.rejects(parseDocument(Buffer.alloc(1024 * 1024 + 1, 65), '.txt'), /1 MB/);
+  await assert.rejects(parseDocument(Buffer.alloc(8 * 1024 * 1024 + 1, 65), '.txt'), /8 MB/);
 });

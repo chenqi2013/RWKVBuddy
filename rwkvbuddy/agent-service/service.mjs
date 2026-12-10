@@ -4,6 +4,7 @@ import { join, resolve, dirname, extname, relative, sep, isAbsolute, basename } 
 import { homedir } from 'node:os';
 import { AgentRun } from './src/engine.mjs';
 import { serviceRoot } from './src/runtime.mjs';
+import { documentReaderInfo } from './src/document-limits.mjs';
 import { connection, listModels } from './src/connection.mjs';
 import { Provider } from './src/provider.mjs';
 import { Pool } from './src/runtime.mjs';
@@ -54,6 +55,19 @@ const savedRun = (id) => {
 };
 function history() {
   return historyStore.list({ pinned: pinnedRuns, activeId: active?.id });
+}
+function htmlDocument(state, fileId) {
+  const file = state.deliverables?.find(item => item.id === fileId && item.format === 'html');
+  if (!file || typeof file.name !== 'string' || basename(file.name) !== file.name ||
+      /[\\/]/.test(file.name) || extname(file.name).toLowerCase() !== '.html') throw new Error('找不到该网页');
+  const outputs = join(dataRoot, state.id, 'outputs');
+  if (lstatSync(outputs).isSymbolicLink()) throw new Error('网页目录无效');
+  const target = join(outputs, file.name);
+  if (!existsSync(target)) throw new Error('网页文件不存在，请重新生成网页');
+  const stat = lstatSync(target);
+  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('网页文件无效');
+  if (stat.size > 2 * 1024 * 1024) throw new Error('网页超过预览上限（2 MB），可下载后查看');
+  return { file, html: readFileSync(target, 'utf8') };
 }
 function processCommand(command) {
   if (shuttingDown) return;
@@ -237,10 +251,21 @@ function processCommand(command) {
         for (const page of pages) {
         const file = state.deliverables?.find(item => item.id === page.fileId && item.format === 'html');
         if (!file) continue;
-        if (basename(file.name) !== file.name) throw new Error('网页文件名无效');
-        const html = readFileSync(join(dataRoot, state.id, 'outputs', file.name), 'utf8');
-        if (Buffer.byteLength(html) > 2 * 1024 * 1024) throw new Error('网页超过预览上限');
+        const { html } = htmlDocument(state, file.id);
         send({ type: 'html.preview', runId: state.id, payload: { pageIndex: page.pageIndex || 0, html, verified: true } });
+        }
+        break;
+      }
+      case 'html.document.read': {
+        try {
+          const state = savedRun(command.runId);
+          const document = htmlDocument(state, command.fileId);
+          const stage = state.htmlGeneration;
+          const page = stage?.pages?.find(item => item.fileId === command.fileId) || stage;
+          send({ type: 'html.document.result', payload: { requestId: command.requestId, ok: true,
+            runId: state.id, ...document, contentMode: page?.contentMode || 'free-html' } });
+        } catch (error) {
+          send({ type: 'html.document.result', payload: { requestId: command.requestId, ok: false, summary: `打开网页失败：${error.message}` } });
         }
         break;
       }
@@ -321,6 +346,7 @@ process.on('SIGINT', () => { void shutdown(); });
 process.stdout.on('error', () => { void shutdown(); });
 send({ type: 'service.ready', payload: {
   protocolVersion: 1, sampleWorkspace: join(serviceRoot, 'fixtures'), dataRoot,
+  documentReader: documentReaderInfo(serviceRoot),
   baseUrl: process.env.FOREMAN_BASE_URL || defaultConnection.baseUrl,
   model: process.env.FOREMAN_MODEL || defaultConnection.model,
   defaultConnection, hasEnvironmentCredentials: Boolean(process.env.FOREMAN_PASSWORD),

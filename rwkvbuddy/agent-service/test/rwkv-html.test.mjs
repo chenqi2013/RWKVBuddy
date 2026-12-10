@@ -46,8 +46,53 @@ test('preview shows the model-authored partial page while HTML is streaming',asy
    onLine('data: '+JSON.stringify({choices:[{index:0,text:'</body></html>',finish_reason:'stop'}]}));
    return {status:200};
  }});
- const result=await gen.generate('问题','答案',AbortSignal.timeout(1000),(_n,_text,status)=>{if(status.previewHtml){observed=true;previews.push(status.previewHtml);}});
+ const result=await gen.generate('问题','答案',AbortSignal.timeout(1000),(_n,_text,status)=>{if(status.previewHtml&&status.phase!=='requesting'){observed=true;previews.push(status.previewHtml);}});
  assert.ok(previews.includes(partial));assert.equal(result.html,partial+'</body></html>');for(const preview of previews)assert.ok(!preview.includes('private'));
+});
+
+test('full-page output keeps all model CSS and first visible text bypasses the preview throttle',async()=>{
+ const updates=[];
+ const head='<!DOCTYPE html><html><head><title>完整设计</title><style>'+'.card{padding:24px;}'.repeat(400)+'</style></head>';
+ const opening='<body><h1>';
+ const title='经营分析';
+ const ending='</h1><p>收入120000</p><script>const n=1;</script></body></html>';
+ const gen=new RwkvHtml({baseUrl:'http://127.0.0.1:7861/v1',model:'rwkv'},{request:async(_u,{body,onLine})=>{
+   assert.ok(body.prompt.endsWith('\n\nAssistant: <think></think'));
+   assert.ok(!body.prompt.includes('<!DOCTYPE html>'));
+   assert.equal(updates[0].length,0);
+   assert.equal(updates[0].status.previewHtml,undefined);
+   onLine('data: '+JSON.stringify({choices:[{text:head}]}));
+   assert.ok(updates.every(u=>!u.status.previewHtml));
+   onLine('data: '+JSON.stringify({choices:[{text:opening}]}));
+   onLine('data: '+JSON.stringify({choices:[{text:title}]}));
+   const first=updates.find(u=>u.status.previewHtml?.includes('经营分析'));
+   assert.ok(first,'first title must bypass the preview debounce');
+   assert.equal(first.length,head.length+opening.length+title.length);
+   assert.ok(first.status.timing.firstOutputMs>=0);
+   assert.ok(first.status.timing.firstContentMs>=first.status.timing.firstOutputMs);
+   assert.equal(first.status.timing.firstContentCharacters,first.length);
+   assert.ok(first.status.previewHtml.includes(head));
+   onLine('data: '+JSON.stringify({choices:[{text:ending}]}));
+   return {status:200};
+ }});
+ const result=await gen.generate('问题','答案',AbortSignal.timeout(1000),(length,_text,status)=>updates.push({length,status}));
+ assert.equal(result.html,head+opening+title+ending);
+ assert.ok(extractHtml(result.html));
+ assert.ok(result.timing.firstContentMs>=0);
+});
+
+test('unfinished styles and comments are not counted as visible report content',async()=>{
+ const gen=new RwkvHtml({baseUrl:'http://127.0.0.1:7861/v1',model:'rwkv'},{request:async(_u,{onLine})=>{
+   onLine('data: '+JSON.stringify({choices:[{text:'<!DOCTYPE html><html><head></head><body><style>body{color:red}'}]}));
+   onLine('data: '+JSON.stringify({choices:[{text:'</style><!-- preparing'}]}));
+   onLine('data: '+JSON.stringify({choices:[{text:' --><p>正文</p></body></html>'}]}));
+   return {status:200};
+ }});
+ const updates=[];
+ await gen.generate('问题','答案',AbortSignal.timeout(1000),(_n,_t,s)=>updates.push(s));
+ for(const s of updates.filter(s=>s.previewHtml&&!s.previewHtml.includes('正文')))
+   assert.equal(s.timing?.firstContentMs,undefined);
+ assert.ok(updates.at(-1).timing.firstContentMs>=0);
 });
 test('real HTTP stream cancels its own request at complete HTML, leaving unrelated work untouched',async t=>{
  let received,closed=false;

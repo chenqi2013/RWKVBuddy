@@ -33,6 +33,53 @@ function launch(directory) {
   return { child, events, wait, send: (value) => child.stdin.write(`${JSON.stringify(value)}\n`) };
 }
 
+test('saved HTML opens in the desktop preview protocol with explicit per-request failures', { timeout: 15000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'buddy-html-preview-'));
+  const id = '11111111-1111-4111-8111-111111111111';
+  const output = join(root, id, 'outputs');
+  await mkdir(output, { recursive: true });
+  const html = '<!doctype html><html><head><style>h1{color:navy}</style></head><body><h1>中文报告</h1><script>console.log("图表")</script></body></html>';
+  await writeFile(join(output, '报告.html'), html);
+  await writeFile(join(output, 'too-big.html'), 'x'.repeat(2 * 1024 * 1024 + 1));
+  await writeFile(join(root, id, 'run.json'), JSON.stringify({ id, status: 'completed', question: '报告',
+    htmlGeneration: { pages: [{ pageIndex: 2, fileId: 'html', contentMode: 'free-html' }] },
+    deliverables: [
+      { id: 'html', name: '报告.html', format: 'html' },
+      { id: 'missing', name: 'missing.html', format: 'html' },
+      { id: 'large', name: 'too-big.html', format: 'html' },
+      { id: 'escape', name: '../outside.html', format: 'html' },
+      { id: 'not-html', name: '报告.html', format: 'text' },
+    ] }));
+  const service = launch(root);
+  t.after(async () => {
+    service.child.kill();
+    assert.equal(dirname(resolve(root)), resolve(tmpdir()));
+    assert.ok(root.split(/[\\/]/).at(-1).startsWith('buddy-html-preview-'));
+    await rm(root, { recursive: true, force: true });
+  });
+  await service.wait('service.ready');
+  for (const fileId of ['html', 'missing', 'large', 'escape', 'not-html']) {
+    const marker = service.events.length;
+    service.send({ type: 'html.document.read', runId: id, fileId, requestId: `read-${fileId}` });
+    const result = (await service.wait('html.document.result', marker)).payload;
+    assert.equal(result.requestId, `read-${fileId}`);
+    assert.equal(result.ok, fileId === 'html');
+    if (result.ok) {
+      assert.equal(result.html, html);
+      assert.equal(result.file.id, fileId);
+      assert.equal(result.runId, id);
+      assert.equal(result.contentMode, 'free-html');
+    } else assert.match(result.summary, /打开网页失败/);
+  }
+  const marker = service.events.length;
+  service.send({ type: 'html.preview.read', runId: id });
+  const preview = (await service.wait('html.preview', marker)).payload;
+  assert.equal(preview.pageIndex, 2);
+  assert.equal(preview.html, html);
+  service.send({ type: 'shutdown' });
+  await new Promise(done => service.child.once('exit', done));
+});
+
 test('saved successful team replies upgrade coverage-only partial status without rewriting history', { timeout: 15000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'buddy-summary-compat-'));
   const id = '11111111-1111-4111-8111-111111111111';

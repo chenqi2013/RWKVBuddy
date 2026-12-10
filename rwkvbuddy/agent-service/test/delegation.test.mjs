@@ -11,9 +11,10 @@ test('Inkling answers first, then the model page is saved without replacing the 
  const root=await setup(t),calls=[],events=[];
  const run=new AgentRun(command,root,e=>events.push(e),{
   provider:{generate:async(_i,p)=>{if(p.webpageText){calls.push('verify');return {valid:true,issues:[]};}calls.push('inkling');return {answer:'收入120000，待核实成本。'};}},
-  htmlGenerator:{generate:async(q,a)=>{calls.push('html');assert.equal(a,'收入120000，待核实成本。');assert.equal(await readFile(join(run.directory,'analysis.md'),'utf8'),a);return {html};}},
+  htmlGenerator:{generate:async(q,a,_signal,onDelta)=>{calls.push('html');assert.equal(a,'收入120000，待核实成本。');assert.equal(await readFile(join(run.directory,'analysis.md'),'utf8'),a);onDelta(4,'',{phase:'streaming',previewHtml:html,timing:{firstOutputMs:5,firstContentMs:8,firstContentCharacters:4}});return {html};}},
  });const state=await run.execute();assert.equal(state.status,'completed',state.error);assert.equal(state.answer,'收入120000，待核实成本。');assert.deepEqual(calls,['inkling','html','html','html']);assert.equal(state.deliverables.length,3);
  assert.equal(state.team,null);assert.equal(state.htmlGeneration.status,'completed');assert.equal(state.deliverables[0].format,'html');assert.ok(events.some(e=>e.type==='html.updated'));
+ assert.ok(state.htmlGeneration.pages.every(p=>p.timing.firstContentMs===8&&p.timing.firstContentCharacters===4));
  assert.equal(await readFile(state.deliverables[0].path,'utf8'),html);assert.equal(state.htmlGeneration.review.method,'html-structure');assert.equal(state.htmlGeneration.review.contentChecked,false);assert.ok(!(await readFile(join(run.directory,'run.json'),'utf8')).includes('secret-do-not-store'));
 });
 test('all team analysis roles use Inkling, HTML runs only after final host summary',async t=>{

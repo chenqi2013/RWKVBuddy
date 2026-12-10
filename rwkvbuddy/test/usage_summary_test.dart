@@ -77,7 +77,7 @@ void main() {
   });
 
   testWidgets(
-    'usage discloses missing input, never invents savings, and prices can be saved',
+    'usage stays on one compact line, rounds costs and retains details and editable prices',
     (tester) async {
       final agent = AgentController(autoConnect: false);
       addTearDown(agent.dispose);
@@ -113,15 +113,26 @@ void main() {
         final edit = tester.getRect(
           find.byKey(const ValueKey('usage-edit-one')),
         );
-        expect(panel.right - edit.right, closeTo(17, .1));
+        expect(panel.right - edit.right, closeTo(13, .1));
+        expect(panel.height, lessThanOrEqualTo(44));
+        expect(
+          tester.getCenter(find.byKey(const ValueKey('usage-total-one'))).dy,
+          tester.getCenter(find.byKey(const ValueKey('usage-cost-one'))).dy,
+        );
         expect(tester.takeException(), isNull);
       }
       expect(find.text('≈ 500 tokens'), findsOneWidget);
-      expect(find.textContaining('部分输入 token 未回传'), findsOneWidget);
+      expect(find.textContaining('部分输入 token 未回传'), findsNothing);
+      expect(
+        tester
+            .widget<Tooltip>(find.byKey(const ValueKey('usage-details-one')))
+            .message,
+        contains('部分输入 token 未回传'),
+      );
       expect(find.textContaining('预计节省'), findsNothing);
-      expect(find.text('云端 API 费用参考'), findsOneWidget);
-      expect(find.text('≈ \$0.000300'), findsOneWidget);
-      await tester.tap(find.text('调整对比单价'));
+      expect(find.text('· 参考费用 < \$0.01'), findsOneWidget);
+      expect(find.text('本轮已记录用量'), findsNothing);
+      await tester.tap(find.byTooltip('调整对比单价'));
       await tester.pumpAndSettle();
       expect(
         tester
@@ -138,7 +149,7 @@ void main() {
         '0.6',
       );
       await tester.enterText(find.byKey(const Key('usage-input-price')), '-1');
-      await tester.enterText(find.byKey(const Key('usage-output-price')), '2');
+      await tester.enterText(find.byKey(const Key('usage-output-price')), '40');
       await tester.tap(find.text('保存单价'));
       await tester.pump();
       expect(find.text('请输入大于或等于 0 的有效美元单价'), findsOneWidget);
@@ -146,18 +157,17 @@ void main() {
       await tester.tap(find.text('保存单价'));
       await tester.pumpAndSettle();
       expect(agent.usageComparison['inputPerMillion'], 1);
-      expect(find.text('云端 API 费用参考'), findsOneWidget);
-      expect(find.text('≈ \$0.001000'), findsOneWidget);
+      expect(find.text('· 参考费用 ≈ \$0.02'), findsOneWidget);
       expect(find.textContaining('预计节省'), findsNothing);
       agent.setUsageComparison({...agent.usageComparison, 'selfHosted': true});
       await tester.pump();
-      expect(find.text('预计节省云端 API 费用'), findsOneWidget);
-      await tester.tap(find.text('调整对比单价'));
+      expect(find.text('· 预计节省 ≈ \$0.02'), findsOneWidget);
+      await tester.tap(find.byTooltip('调整对比单价'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('恢复默认'));
       await tester.pumpAndSettle();
       expect(agent.usageComparison, defaultUsageComparison);
-      expect(find.text('≈ \$0.000300'), findsOneWidget);
+      expect(find.text('· 参考费用 < \$0.01'), findsOneWidget);
       expect(find.textContaining('预计节省'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 350));
@@ -198,8 +208,12 @@ void main() {
       await tester.tap(find.byTooltip('关闭设置'));
       await tester.pumpAndSettle();
       expect(
-        find.textContaining('输入 \$2.5 / 百万，输出 \$3.5 / 百万'),
-        findsOneWidget,
+        tester
+            .widget<Tooltip>(
+              find.byKey(const ValueKey('usage-details-settings-prices')),
+            )
+            .message,
+        contains('输入 \$2.5 / 百万，输出 \$3.5 / 百万'),
       );
       await tester.tap(
         find.byKey(const ValueKey('usage-edit-settings-prices')),
@@ -223,6 +237,60 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+  testWidgets(
+    'current usage remains above the conversation while scrolling and never repeats in history',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final agent = AgentController(autoConnect: false);
+      addTearDown(agent.dispose);
+      agent.turns = [
+        {
+          'id': 'older',
+          'question': '上一轮问题',
+          'mode': 'rwkv',
+          'status': 'completed',
+          'answer': List.generate(80, (i) => '历史结论 $i').join('\n\n'),
+        },
+      ];
+      agent.run = {
+        'id': 'current',
+        'question': '本轮问题',
+        'template': '当前任务',
+        'mode': 'rwkv',
+        'status': 'completed',
+        'answer': '当前结论',
+      };
+      agent.traces = [
+        {
+          'kind': 'model',
+          'generation': {
+            'promptTokens': 1000,
+            'completionTokens': 100,
+            'source': 'usage',
+          },
+        },
+      ];
+      await tester.pumpWidget(MyApp(controller: agent));
+      await tester.pump();
+      expect(find.byType(UsageSummary), findsOneWidget);
+      expect(find.byKey(const ValueKey('usage-summary-older')), findsNothing);
+      expect(find.text('1,100 tokens'), findsOneWidget);
+      final summary = find.byKey(const ValueKey('usage-summary-current'));
+      final initial = tester.getRect(summary);
+      expect(initial.bottom, lessThan(tester.getTopLeft(find.text('当前任务')).dy));
+      final scroll = tester
+          .widget<SingleChildScrollView>(find.byKey(const ValueKey('current')))
+          .controller!;
+      expect(scroll.position.maxScrollExtent, greaterThan(300));
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await tester.pump();
+      expect(tester.getRect(summary), initial);
+      expect(tester.takeException(), isNull);
     },
   );
 }

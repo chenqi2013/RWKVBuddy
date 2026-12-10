@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rwkvbuddy/agent_controller.dart';
 import 'package:rwkvbuddy/main.dart';
 import 'package:rwkvbuddy/live_html_preview.dart';
+import 'package:rwkvbuddy/team_chat.dart';
 
 class HtmlSavePicker extends FileSelectorPlatform {
   String? path;
@@ -22,6 +23,59 @@ class HtmlSavePicker extends FileSelectorPlatform {
 }
 
 void main() {
+  testWidgets(
+    'three previews initialize before body output and retain their state when HTML arrives',
+    (tester) async {
+      tester.view.physicalSize = const Size(1500, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final agent = AgentController(autoConnect: false);
+      addTearDown(agent.dispose);
+      agent.run = {
+        'id': 'prepare',
+        'question': '生成网页',
+        'answer': '已完成的分析',
+        'status': 'running',
+        'htmlGeneration': {
+          'status': 'running',
+          'pages': [
+            for (var i = 0; i < 3; i++)
+              {
+                'pageIndex': i,
+                'status': 'running',
+                'startedAt': 'same-attempt',
+                'contentMode': 'free-html',
+              },
+          ],
+        },
+      };
+      await tester.pumpWidget(MyApp(controller: agent));
+      await tester.pump();
+      final previews = find.byType(LiveHtmlPreview);
+      expect(previews, findsNWidgets(3));
+      expect(
+        tester
+            .widgetList<LiveHtmlPreview>(previews)
+            .every((p) => p.html.isEmpty),
+        true,
+      );
+      expect(find.text('网页预览准备中'), findsNWidgets(3));
+      final prepared = tester.state(previews.first);
+      const partial =
+          '<!DOCTYPE html><html><head><style>h1{color:navy}</style></head><body><h1>报告';
+      agent.htmlPagePreviews[0] = {'html': partial, 'verified': false};
+      agent.update();
+      await tester.pump();
+      expect(identical(tester.state(previews.first), prepared), true);
+      expect(tester.widget<LiveHtmlPreview>(previews.first).html, partial);
+      expect(find.text('网页预览准备中'), findsNWidgets(2));
+      expect(find.text('实时预览 · 正在生成网页'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('three variants show their own previews and downloads', (
     tester,
   ) async {
@@ -74,6 +128,59 @@ void main() {
     for (var i = 0; i < 3; i++) {
       expect(previews[i].html, contains('page$i'));
       expect(find.byKey(ValueKey('download-html-three-$i')), findsOneWidget);
+    }
+    final grid = find.byKey(const ValueKey('html-grid-three'));
+    Finder card(int i) => find.byKey(ValueKey('html-card-three-$i'));
+    final bounds = tester.getRect(grid);
+    expect(bounds.width, greaterThan(920));
+    for (var i = 0; i < 3; i++) {
+      final rect = tester.getRect(card(i));
+      expect(rect.top, tester.getRect(card(0)).top);
+      expect(rect.width, closeTo((bounds.width - 24) / 3, .1));
+      final badge = tester.getRect(
+        find.byKey(ValueKey('html-status-three-$i')),
+      );
+      expect(badge.right, closeTo(rect.right - 12, .1));
+    }
+    expect(tester.getRect(card(0)).left, bounds.left);
+    expect(tester.getRect(card(2)).right, closeTo(bounds.right, .1));
+
+    // Each card updates independently, using the same status colors as roles.
+    final pages = agent.run!['htmlGeneration']['pages'] as List;
+    pages[0]['status'] = 'running';
+    pages[0]['characters'] = 321;
+    pages[2]['status'] = 'failed';
+    pages[2]['error'] = '第三路失败，其余网页保留';
+    agent.run!['deliverables'] = [agent.run!['deliverables'][1]];
+    agent.htmlPagePreviews.remove(2);
+    agent.htmlPagePreviews[0]!['verified'] = false;
+    agent.update();
+    await tester.pump();
+    for (final entry in {0: '正在处理', 1: '已完成', 2: '失败'}.entries) {
+      final shape =
+          tester.widget<Card>(card(entry.key)).shape as RoundedRectangleBorder;
+      expect(shape.side.color, roleStatusColor(entry.value));
+      final badge = tester.widget<RoleStatusBadge>(
+        find.byKey(ValueKey('html-status-three-${entry.key}')),
+      );
+      expect(badge.status, entry.value);
+    }
+    expect(find.textContaining('已生成 321 字符'), findsOneWidget);
+    expect(find.text('第三路失败，其余网页保留'), findsOneWidget);
+    expect(find.byKey(const ValueKey('download-html-three-1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('download-html-three-0')), findsNothing);
+    expect(find.byKey(const ValueKey('download-html-three-2')), findsNothing);
+
+    // On a narrow window, each card takes the full row without overflowing.
+    tester.view.physicalSize = const Size(400, 1200);
+    await tester.pump();
+    final narrow = tester.getRect(grid);
+    for (var i = 0; i < 3; i++) {
+      final rect = tester.getRect(card(i));
+      expect(rect.left, narrow.left);
+      expect(rect.right, closeTo(narrow.right, .1));
+      if (i > 0)
+        expect(rect.top, greaterThan(tester.getRect(card(i - 1)).bottom));
     }
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());

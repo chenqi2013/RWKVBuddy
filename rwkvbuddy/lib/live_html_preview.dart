@@ -64,6 +64,7 @@ class LiveHtmlPreview extends StatefulWidget {
     this.sourceBound = false,
     this.freeGeneration = false,
     this.onRendered,
+    this.fillAvailableSpace = false,
   });
   final String html;
   final bool verified;
@@ -71,6 +72,7 @@ class LiveHtmlPreview extends StatefulWidget {
   final bool sourceBound;
   final bool freeGeneration;
   final VoidCallback? onRendered;
+  final bool fillAvailableSpace;
   @override
   State<LiveHtmlPreview> createState() => _LiveHtmlPreviewState();
 }
@@ -134,7 +136,8 @@ class _LiveHtmlPreviewState extends State<LiveHtmlPreview> {
   }
 
   void _schedule() {
-    if (!_ready || _paused || _timer?.isActive == true) return;
+    if (!_ready || _paused || widget.html.isEmpty || _timer?.isActive == true)
+      return;
     _timer = Timer(
       widget.verified || _sent.isEmpty
           ? Duration.zero
@@ -183,7 +186,9 @@ class _LiveHtmlPreviewState extends State<LiveHtmlPreview> {
           Expanded(
             child: Text(
               widget.freeGeneration
-                  ? widget.verified
+                  ? widget.html.isEmpty
+                        ? '网页预览准备中'
+                        : widget.verified
                         ? '网页预览 · 已生成'
                         : widget.status == 'failed' ||
                               widget.status == 'cancelled'
@@ -219,29 +224,42 @@ class _LiveHtmlPreviewState extends State<LiveHtmlPreview> {
           padding: const EdgeInsets.all(12),
           child: SelectableText(_error, style: const TextStyle(fontSize: 12)),
         )
+      else if (widget.fillAvailableSpace)
+        Expanded(child: _viewport())
       else
-        SizedBox(
-          height: 500,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: Stack(
-              children: [
-                if (_controller?.value.isInitialized == true)
-                  Webview(
-                    _controller!,
-                    permissionRequested: (_, _, _) =>
-                        WebviewPermissionDecision.deny,
-                  ),
-                if (!_rendered)
-                  const Positioned(
-                    top: 12,
-                    left: 12,
-                    child: Text('正在渲染网页…', style: TextStyle(fontSize: 12)),
-                  ),
-              ],
-            ),
-          ),
-        ),
+        SizedBox(height: widget.html.isEmpty ? 120 : 500, child: _viewport()),
     ],
+  );
+
+  Widget _viewport() => ClipRRect(
+    borderRadius: BorderRadius.circular(8),
+    child: Stack(
+      children: [
+        if (_controller?.value.isInitialized == true && widget.html.isNotEmpty)
+          Webview(
+            _controller!,
+            permissionRequested: (_, _, _) => WebviewPermissionDecision.deny,
+          ),
+        if (widget.html.isEmpty)
+          const Positioned.fill(
+            child: Center(
+              child: Padding(
+                padding: EdgeInsets.all(12),
+                child: Text(
+                  '正在生成网页样式与结构，正文就绪后自动预览',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12, color: Color(0xFF8A8A8A)),
+                ),
+              ),
+            ),
+          )
+        else if (!_rendered)
+          const Positioned(
+            top: 12,
+            left: 12,
+            child: Text('正在渲染网页…', style: TextStyle(fontSize: 12)),
+          ),
+      ],
+    ),
   );
 }

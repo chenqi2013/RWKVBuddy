@@ -19,7 +19,7 @@ function office(bytes) {
   return unzipSync(bytes, { filter: (file) => {
     if (!/^(word\/document\.xml|xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|worksheets\/sheet\d+\.xml))$/.test(file.name)) return false;
     expanded += file.originalSize;
-    if (file.originalSize > 8 * 1024 * 1024 || expanded > 24 * 1024 * 1024) throw new Error('文档解压后超过读取上限');
+    if (file.originalSize > 16 * 1024 * 1024 || expanded > 32 * 1024 * 1024) throw new Error('文档解压后超过读取上限');
     return true;
   } });
 }
@@ -87,8 +87,8 @@ async function pdf(bytes) {
       const page = await document.getPage(i);
       const items = await page.getTextContent();
       const content = items.items.map((item) => (item.str || '') + (item.hasEOL ? '\n' : ' ')).join('');
-      size += content.length;
-      if (size > limit) throw new Error('PDF 提取文本超过 1 MB，请拆分后重试');
+      size += Buffer.byteLength(content, 'utf8');
+      if (size > limit) throw new Error('PDF 提取文本超过 8 MB，请拆分后重试');
       pages.push(`[第 ${i} 页]\n${content}`);
       page.cleanup();
     }
@@ -102,10 +102,31 @@ async function pdf(bytes) {
     throw error;
   } finally { await task.destroy(); }
 }
+async function legacyDoc(bytes) {
+  const signature = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+  if (!Buffer.from(bytes.subarray(0, 8)).equals(signature)) throw new Error('不是有效的二进制 DOC 文件，请另存为 DOCX 后重试');
+  // Pinned word-extractor 1.0.4: reject encrypted FIBs before decoding text.
+  const { default: WordOleExtractor } = await import('word-extractor/lib/word-ole-extractor.js');
+  const { default: BufferReader } = await import('word-extractor/lib/buffer-reader.js');
+  class CheckedWordExtractor extends WordOleExtractor {
+    extractWordDocument(document, buffer) {
+      if (buffer.length >= 12 && (buffer.readUInt16LE(10) & 0x0100)) throw new Error('encrypted DOC');
+      return super.extractWordDocument(document, buffer);
+    }
+  }
+  try {
+    const document = await new CheckedWordExtractor().extract(new BufferReader(Buffer.from(bytes)));
+    return { content: document.getBody(), warnings: ['DOC 已本地提取正文文字；图片、批注、页眉页脚未纳入，不执行宏。复杂排版和表格结构可能缺失。'] };
+  } catch (error) {
+    if (/encrypt|password/i.test(error.message)) throw new Error('DOC 已加密，请先解密后重试');
+    throw new Error('DOC 解析失败，请检查文件是否损坏，或另存为 DOCX 后重试');
+  }
+}
 try {
   const bytes = new Uint8Array(workerData.bytes);
   const result = workerData.extension === '.pdf' ? await pdf(bytes)
-    : workerData.extension === '.docx' ? docx(bytes) : xlsx(bytes);
+    : workerData.extension === '.docx' ? docx(bytes)
+    : workerData.extension === '.doc' ? await legacyDoc(bytes) : xlsx(bytes);
   if (!result.content.trim()) throw new Error('文件没有可分析的文字');
   if (Buffer.byteLength(result.content, 'utf8') > limit) throw new Error(`提取文本超过 ${limit / 1024 / 1024} MB，请拆分后重试`);
   parentPort.postMessage(result);

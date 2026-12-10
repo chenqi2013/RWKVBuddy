@@ -1,7 +1,8 @@
 import { mkdirSync, writeFileSync, appendFileSync, renameSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { Pool, runLua, checkAbort } from './runtime.mjs';
+import { Pool, runLua, checkAbort, serviceRoot } from './runtime.mjs';
+import { documentReaderInfo } from './document-limits.mjs';
 import { normalizeTeam, teamSpeakers } from './team.mjs';
 import { Provider, MAX_OUTPUT_TOKENS } from './provider.mjs';
 import { webpageIntent } from './webpage-intent.mjs';
@@ -119,6 +120,7 @@ export class AgentRun {
     this.forceJsonOutput = false;
     this.state = {
       id: this.id, question: command.question.trim(), workspace: command.workspace || '',
+      documentReader: documentReaderInfo(serviceRoot),
       sourceMode: ['files', 'text'].includes(command.sourceMode) ? command.sourceMode : 'directory', selectedFiles: command.sourceMode === 'files' ? command.selectedFiles : [], attachments: [], warnings: [],
       parentRunId: command.parentRunId || '', conversationId: command.conversationId || this.id,
       context: command.context || null, answer: '', traces: [], connection: command.mode === 'rwkv' ? { name: command.config?.name || '模型服务', model: command.config?.model || '', protocol: command.config?.protocol || 'rwkv', inferenceMode: command.config?.inferenceMode || 'online' } : null,
@@ -391,7 +393,8 @@ export class AgentRun {
         { pageIndex, question: this.state.question, answer, settings: HTML_SETTINGS, templateRevision: HTML_TEMPLATE_REVISION, ...(feedback ? { feedback } : {}) },
         onDelta => this.htmlGenerator.generate(this.state.question, answer, this.signal, (length, output, status) => {
           onDelta(length, output, status);
-          Object.assign(page, { characters: length, generation: status.generation });
+          Object.assign(page, { characters: length, generation: status.generation,
+            ...(status.timing ? { timing: status.timing } : {}) });
           if (status.previewHtml) this.send({ type: 'html.preview', runId: this.id,
             payload: { pageIndex, html: status.previewHtml, verified: false } });
           update();

@@ -62,119 +62,76 @@ class UsageSummary extends StatelessWidget {
         prices['inputPerMillion'] is num && prices['outputPerMillion'] is num;
     final selfHosted = prices['selfHosted'] == true;
     final amount = usage.referenceCost(prices);
+    final formattedAmount = amount > 0 && amount < .01
+        ? '< \$0.01'
+        : '≈ \$${amount.toStringAsFixed(2)}';
+    final details = [
+      '本轮分析、重试、网页和 OCR 的已记录用量；≈ 表示估算。',
+      if (usage.hasUsage && !usage.inputComplete) '部分输入 token 未回传，费用仅按已记录部分估算。',
+      if (configured)
+        '参考单价：输入 \$${prices['inputPerMillion']} / 百万，输出 \$${prices['outputPerMillion']} / 百万 tokens。',
+      if (configured && selfHosted) '预计节省仅对比云端 API 费用，不含硬件、电费等成本。',
+    ].join(' ');
     return Container(
       key: ValueKey('usage-summary-${turn['id']}'),
-      margin: const EdgeInsets.symmetric(vertical: 10),
-      padding: const EdgeInsets.all(16),
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
       decoration: BoxDecoration(
         color: const Color(0xFFF1F6F4),
         border: Border.all(color: const Color(0xFFDCE8E1)),
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(8),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Row(
         children: [
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final metrics = Wrap(
-                spacing: 28,
-                runSpacing: 12,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+          Expanded(
+            child: Tooltip(
+              key: ValueKey('usage-details-${turn['id']}'),
+              message: details,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                heightFactor: 1,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Text('本轮已记录用量', style: TextStyle(fontSize: 12)),
-                      const SizedBox(height: 4),
                       Text(
                         '${usage.estimated ? '≈ ' : ''}${tokenCount(usage.total)} tokens',
                         key: ValueKey('usage-total-${turn['id']}'),
-                        style: const TextStyle(
-                          fontSize: 24,
-                          fontWeight: FontWeight.w700,
-                        ),
+                        maxLines: 1,
+                        style: const TextStyle(fontSize: 13),
                       ),
+                      const SizedBox(width: 10),
                       Text(
-                        '${usage.inputComplete && usage.hasUsage ? '输入 ${tokenCount(usage.promptTokens)}' : '输入 ${usage.promptTokens > 0 ? '≥ ${tokenCount(usage.promptTokens)}' : '未回传'}'} · 输出 ${tokenCount(usage.completionTokens)}',
+                        configured
+                            ? '· ${selfHosted ? '预计节省' : '参考费用'} $formattedAmount'
+                            : '· 费用待设置',
+                        key: ValueKey('usage-cost-${turn['id']}'),
+                        maxLines: 1,
                         style: const TextStyle(
-                          fontSize: 12,
-                          color: Color(0xFF53665B),
+                          fontSize: 13,
+                          color: Color(0xFF277650),
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
                     ],
                   ),
-                  if (configured)
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          selfHosted ? '预计节省云端 API 费用' : '云端 API 费用参考',
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '≈ \$${amount.toStringAsFixed(amount > 0 && amount < .01 ? 6 : 4)}',
-                          key: ValueKey('usage-cost-${turn['id']}'),
-                          style: const TextStyle(
-                            fontSize: 24,
-                            color: Color(0xFF277650),
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        Text(
-                          '${prices['name'] ?? '自定义单价'} · 按已记录用量估算',
-                          style: const TextStyle(
-                            fontSize: 11,
-                            color: Color(0xFF53665B),
-                          ),
-                        ),
-                      ],
-                    ),
-                ],
-              );
-              final edit = TextButton.icon(
-                key: ValueKey('usage-edit-${turn['id']}'),
-                onPressed: () => showUsagePriceDialog(context, agent),
-                icon: const Icon(Icons.tune, size: 16),
-                label: Text(configured ? '调整对比单价' : '设置费用对比'),
-              );
-              if (constraints.maxWidth < 560) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Align(alignment: Alignment.centerRight, child: edit),
-                    const SizedBox(height: 4),
-                    metrics,
-                  ],
-                );
-              }
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(child: metrics),
-                  const SizedBox(width: 12),
-                  edit,
-                ],
-              );
-            },
+                ),
+              ),
+            ),
           ),
-          const SizedBox(height: 8),
-          Text(
-            [
-              '统计本轮分析、重试和 OCR 的已回传用量；≈ 表示估算。',
-              if (usage.hasUsage && !usage.inputComplete)
-                '部分输入 token 未回传，合计和费用尚不完整。',
-              if (!configured) '设置对比单价后显示美元费用估算。',
-              if (configured)
-                '参考单价：输入 \$${prices['inputPerMillion']} / 百万，输出 \$${prices['outputPerMillion']} / 百万 tokens。',
-              if (prices['pricingCheckedOn'] != null)
-                '默认公开价核对日期：${prices['pricingCheckedOn']}；可编辑。',
-              if (configured && selfHosted) '仅对比云端 API 费用，不含硬件、电费等运行成本。',
-            ].join(' '),
-            style: const TextStyle(
-              fontSize: 11,
-              color: Color(0xFF65766C),
-              height: 1.5,
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 28,
+            height: 28,
+            child: IconButton(
+              key: ValueKey('usage-edit-${turn['id']}'),
+              tooltip: configured ? '调整对比单价' : '设置费用对比',
+              padding: EdgeInsets.zero,
+              iconSize: 16,
+              onPressed: () => showUsagePriceDialog(context, agent),
+              icon: const Icon(Icons.tune),
             ),
           ),
         ],

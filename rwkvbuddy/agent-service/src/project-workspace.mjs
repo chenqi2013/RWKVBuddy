@@ -5,10 +5,10 @@ import { skip, extensions, manifestNames, sourcePriority, ignoredPaths, hash } f
 import { calculate } from './analysis-tools.mjs';
 import { Pool, checkAbort } from './runtime.mjs';
 import { parseDocument, imageExtensions } from './attachments.mjs';
-import { MAX_SNAPSHOT_TEXT_BYTES } from './document-limits.mjs';
+import { MAX_SNAPSHOT_TEXT_BYTES, MAX_DOCUMENT_TEXT_BYTES } from './document-limits.mjs';
 import { contentCoverage } from './content-coverage.mjs';
 
-const documents = new Set(['.pdf', '.docx', '.xlsx', ...imageExtensions]);
+const documents = new Set(['.pdf', '.doc', '.docx', '.xlsx', ...imageExtensions]);
 const prose = new Set(['.txt', '.md', '.csv', '.tsv', ...documents]);
 const pendingReads = new WeakMap();
 // Image results, including failures, belong to this snapshot only. Later copies
@@ -68,7 +68,7 @@ export async function indexProject(path, signal, send = () => {}) {
         const supported = extensions.has(extension) || documents.has(extension) || manifestNames.test(entry.name);
         const reason = !supported ? /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(name) ? '此图片格式暂不支持 OCR，请转换为 PNG 或 JPEG'
           : extension === '.xls' ? '旧版 XLS 暂不支持，请另存为 XLSX' : '暂不支持此文件格式'
-          : stat.size > (imageExtensions.has(extension) ? 32 : documents.has(extension) ? 10 : 1) * 1024 * 1024 ? '文件超过读取大小上限' : '';
+          : stat.size > (imageExtensions.has(extension) ? 32 * 1024 * 1024 : documents.has(extension) ? 10 * 1024 * 1024 : MAX_DOCUMENT_TEXT_BYTES) ? '文件超过读取大小上限' : '';
         index[name] = { type: 'file', bytes: stat.size, readable: !reason, ...(reason ? { reason } : {}) };
       }
     }
@@ -109,7 +109,7 @@ async function loadContent(snapshot, path, signal, provider, onDelta) {
   let buffer;
   try {
     const extension = extname(path).toLowerCase();
-    const limit = (imageExtensions.has(extension) ? 32 : documents.has(extension) ? 10 : 1) * 1024 * 1024;
+    const limit = imageExtensions.has(extension) ? 32 * 1024 * 1024 : documents.has(extension) ? 10 * 1024 * 1024 : MAX_DOCUMENT_TEXT_BYTES;
     const bytes = Buffer.alloc(limit + 1);
     let length = 0;
     while (length < bytes.length) {

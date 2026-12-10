@@ -27,8 +27,8 @@ export function htmlRequest(_question, answer, model, feedback = '') {
 }
 
 export function webpageText(html) {
-  return html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
-    .replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  return html.replace(/<(script|style|template|noscript)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+    .replace(/<!--(?:[\s\S]*?-->|[\s\S]*$)/g, '').replace(/<[^>]*(?:>|$)/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function visibleHtml(content) {
@@ -70,6 +70,8 @@ export class RwkvHtml {
     const controller = new AbortController();
     const requestSignal = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(30 * 60 * 1000)]);
     let content = '', completed, done = false, finish = '', generation = {}, lastPublished = 0, lastPreview = 0;
+    const started = Date.now();
+    const timing = {};
     const metrics = new GenerationMetrics();
     onDelta(0, '', { phase: 'requesting' });
     const consume = line => {
@@ -83,15 +85,20 @@ export class RwkvHtml {
         content += choice.text ?? choice.delta?.content ?? choice.message?.content ?? '';
         if (choice.finish_reason) finish = choice.finish_reason;
       }
+      if (content && timing.firstOutputMs == null) timing.firstOutputMs = Date.now() - started;
       if (Buffer.byteLength(content) > 2 * 1024 * 1024) throw new Error('网页输出超过 2 MB 上限');
       const count = event.rwkv?.generated_tokens;
       generation = metrics.update({ ...event, ...(Number.isSafeInteger(count) ? { usage: { ...event.usage, completion_tokens: count } } : {}) });
       completed = extractHtml(content);
       const draft = htmlDraft(content);
-      if (completed || !lastPreview && draft || Date.now() - lastPublished > 250) {
-        const preview = completed || !lastPreview || Date.now() - lastPreview > 300 ? draft : '';
+      const bodyAt = /<body\b[^>]*>/i.exec(draft);
+      const firstContent = timing.firstContentMs == null && bodyAt && webpageText(draft.slice(bodyAt.index + bodyAt[0].length));
+      if (firstContent) Object.assign(timing, { firstContentMs: Date.now() - started,
+        firstContentCharacters: content.length });
+      if (completed || firstContent || !lastPreview && draft || Date.now() - lastPublished > 250) {
+        const preview = completed || firstContent || !lastPreview || Date.now() - lastPreview > 300 ? draft : '';
         if (preview) lastPreview = Date.now();
-        onDelta(content.length, draft.slice(-8000), { phase: 'streaming', generation, htmlCharacters: content.length,
+        onDelta(content.length, draft.slice(-8000), { phase: 'streaming', generation, htmlCharacters: content.length, timing: { ...timing },
           ...(preview ? { previewHtml: preview } : {}) }); lastPublished = Date.now();
       }
       // Once a complete document is received, cancel only this HTTP request.
@@ -105,8 +112,8 @@ export class RwkvHtml {
     if (!completed && !done && response?.text) for (const line of response.text.split(/\r?\n/)) consume(line);
     if (!completed) throw new Error(finish === 'length' ? `网页生成达到 ${HTML_SETTINGS.max_tokens} token 上限，未收到完整 HTML；分析答案已保留` : 'RWKV 未提交完整 HTML；分析答案已保留');
     const html = completed;
-    onDelta(content.length, '', { phase: 'completed', previewHtml: html, generation, metricsFinal: true });
-    return { html, generation };
+    onDelta(content.length, '', { phase: 'completed', previewHtml: html, generation, timing: { ...timing }, metricsFinal: true });
+    return { html, generation, timing: { ...timing } };
   }
 }
 
