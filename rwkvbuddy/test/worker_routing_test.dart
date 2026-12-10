@@ -165,6 +165,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{const c=JSON.pa
       expect(find.textContaining('Top K 500'), findsOneWidget);
       final countSelector = find.byKey(const Key('html-page-count'));
       await tester.ensureVisible(countSelector);
+      await tester.pumpAndSettle();
       expect(tester.widget<DropdownButton<int>>(countSelector).value, 1);
       await tester.tap(countSelector);
       await tester.pumpAndSettle();
@@ -192,7 +193,9 @@ readline.createInterface({input:process.stdin}).on('line',line=>{const c=JSON.pa
       expect(agent.config['model'], 'vision-main');
       agent.configureWorker(true, 'missing');
       await tester.pump();
-      await tester.ensureVisible(find.byKey(const Key('rwkv-delegation-switch')));
+      await tester.ensureVisible(
+        find.byKey(const Key('rwkv-delegation-switch')),
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('rwkv-delegation-switch')));
       await tester.pumpAndSettle();

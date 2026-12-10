@@ -75,7 +75,7 @@ export class Provider {
         : inkling && options.images?.length && options.reasoningEffort === 'none' ? 256 : undefined;
       const body = mode === 'chat' ? {
         model, stream: true, stream_options: { include_usage: true }, ...generation,
-        ...(/^rwkv/i.test(model) ? { logprobs: true } : {}),
+        ...(/^rwkv/i.test(model) && config.logprobs !== false ? { logprobs: true } : {}),
         messages: [{ role: 'system', content: system }, { role: 'user', content: options.images?.length
           ? [{ type: 'text', text: user }, ...options.images.map(url => ({ type: 'image_url', image_url: { url } }))] : user }],
         ...(jsonOutput ? { response_format: { type: 'json_object' } } : {}),

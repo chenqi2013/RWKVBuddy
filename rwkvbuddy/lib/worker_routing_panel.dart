@@ -121,10 +121,12 @@ class _WorkerRoutingPanelState extends State<WorkerRoutingPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final agent = widget.agent, profile = widget.agent.workerConnection;
+    final agent = widget.agent, profile = widget.agent.htmlConnection;
     return Card(
       child: ExpansionTile(
-        title: const Text('Inkling 分析与 RWKV 网页'),
+        title: Text(
+          agent.inferenceRoute == 'edge' ? 'Inkling 分析与 RWKV 网页' : '分析与网页生成',
+        ),
         subtitle: Text(
           agent.delegateToRwkv
               ? '已启用：主模型完成分析，RWKV 制作 HTML 网页'
@@ -142,7 +144,7 @@ class _WorkerRoutingPanelState extends State<WorkerRoutingPanel> {
                   contentPadding: EdgeInsets.zero,
                   title: const Text('根据问题按需生成网页'),
                   subtitle: Text(
-                    '主模型判断本轮是否需要网页；需要时由 RWKV 根据完整回答生成 ${agent.htmlPageCount} 个网页，普通问答直接回复。',
+                    '主模型判断本轮是否需要网页；需要时根据完整回答生成 ${agent.htmlPageCount} 个网页，普通问答直接回复。',
                   ),
                   value: agent.delegateToRwkv,
                   onChanged:
@@ -182,12 +184,12 @@ class _WorkerRoutingPanelState extends State<WorkerRoutingPanel> {
                   ),
                 ),
                 const SizedBox(height: 16),
-                Text('主模型：${agent.config['model'] ?? '尚未选择'}'),
+                Text('主模型：${agent.taskConfig['model'] ?? '尚未选择'}'),
                 if (profile != null)
                   Text('网页模型：${profile['model']} · ${profile['baseUrl']}'),
                 const SizedBox(height: 8),
                 const Text(
-                  '网页模板：Albatross 自由生成 · 完整 HTML\n参考 app4b：Temperature 1 · Top K 500 · Top P 0.5 · 最多 16000 tokens',
+                  '网页模板：Albatross 蓝白分析看板 · 多期数据优先展示趋势图\n参考 app4b：Temperature 1 · Top K 500 · Top P 0.5 · 最多 16000 tokens\n云端使用 Chat Completions 标准采样参数，智能混合按任务难度选择位置。',
                   style: TextStyle(fontSize: 12),
                 ),
                 const SizedBox(height: 8),

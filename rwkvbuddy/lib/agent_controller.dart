@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'inference_routing.dart';
 
 typedef Json = Map<String, dynamic>;
 
@@ -77,7 +78,7 @@ class AgentController extends ChangeNotifier {
   Json backendState = {'status': 'idle', 'message': '尚未部署本机推理'};
   bool backendOperation = false;
   bool get usesManagedBackend =>
-      mode == 'rwkv' && config['managedGufo'] == true;
+      mode == 'rwkv' && taskConfig['managedGufo'] == true;
 
   String _modelKey(Json value) => jsonEncode([
     value['baseUrl'],
@@ -102,9 +103,9 @@ class AgentController extends ChangeNotifier {
         backendState['status'] == 'ready' &&
         modelApiState != 'failed')
       return '本机模型已加载';
-    if (config['localModelId'] != null || usesLocalModel) {
+    if (taskConfig['localModelId'] != null || usesLocalModel) {
       if (localModelState['status'] == 'ready' &&
-          localModelState['modelId'] == config['localModelId'])
+          localModelState['modelId'] == taskConfig['localModelId'])
         return '本地模型已加载';
       return localModelState['status'] == 'loading' ? '模型正在加载' : '本地模型未就绪';
     }
@@ -120,9 +121,9 @@ class AgentController extends ChangeNotifier {
   bool get modelConnectionVerified =>
       connected &&
       (mode == 'local' ||
-          ((config['localModelId'] != null || usesLocalModel)
+          ((taskConfig['localModelId'] != null || usesLocalModel)
               ? localModelState['status'] == 'ready' &&
-                    localModelState['modelId'] == config['localModelId']
+                    localModelState['modelId'] == taskConfig['localModelId']
               : usesManagedBackend
               ? backendState['status'] == 'ready' && modelApiState != 'failed'
               : modelApiState == 'verified'));
@@ -135,7 +136,7 @@ class AgentController extends ChangeNotifier {
       ? modelApiState == 'failed' && backendState['status'] == 'ready'
             ? modelApiDetail
             : backendState['message'] as String? ?? '请在部署本机推理中启动模型。'
-      : config['localModelId'] != null || usesLocalModel
+      : taskConfig['localModelId'] != null || usesLocalModel
       ? localModelState['message'] as String? ?? '请先加载本地模型。'
       : '${modelApiDetail.isEmpty ? '点击检查当前模型 API。' : modelApiDetail}\n模型列表可达不代表推理一定可用。${lastModelSuccess != null ? '\n最近推理成功：${lastModelSuccess!.toLocal()}' : ''}';
 
@@ -160,7 +161,7 @@ class AgentController extends ChangeNotifier {
       _setModelSuccess();
     } else {
       final models = result['models'] as List? ?? [];
-      final selected = config['model'] as String? ?? '';
+      final selected = taskConfig['model'] as String? ?? '';
       if (models.isEmpty ||
           (selected.isNotEmpty && !models.contains(selected))) {
         _setModelFailure(
@@ -175,20 +176,26 @@ class AgentController extends ChangeNotifier {
   }
 
   Future<void> refreshModelConnection() async {
+    if (inferenceRoute != 'cloud' &&
+        connectionExecutionLocation(config) != 'edge') {
+      _setModelFailure('请先为端侧选择本机或局域网的模型连接');
+      update();
+      return;
+    }
     if (_disposed ||
         !connected ||
         mode != 'rwkv' ||
         usesLocalModel ||
-        config['localModelId'] != null)
+        taskConfig['localModelId'] != null)
       return;
     if (usesManagedBackend && backendState['status'] != 'ready') return;
-    final key = _modelKey(config);
+    final key = _modelKey(taskConfig);
     if (_checkingModel == key) return;
     _checkingModel = key;
     if (modelApiState == 'unknown') modelApiState = 'checking';
     update();
     try {
-      await testConnection({...config});
+      await testConnection({...taskConfig});
     } finally {
       if (_checkingModel == key) _checkingModel = null;
       update();
@@ -205,6 +212,59 @@ class AgentController extends ChangeNotifier {
   bool busy = false;
   bool groupChat = false;
   bool delegateToRwkv = false;
+  String inferenceRoute = 'edge';
+  String cloudConnectionId = 'rwkv-cloud-shenzhen';
+  Json? get cloudConnection =>
+      connections.where((p) => p['id'] == cloudConnectionId).firstOrNull;
+  Json get taskConfig => inferenceRoute == 'cloud'
+      ? cloudConnection ?? {...cloudRoutingPreset}
+      : config;
+  Json? get htmlConnection => inferenceRoute == 'cloud'
+      ? cloudConnection == null
+            ? null
+            : {...cloudConnection!, 'htmlTransport': 'openai-chat'}
+      : workerConnection ??
+            (mode == 'rwkv' &&
+                    config['localModelId'] == null &&
+                    (config['model'] as String? ?? '').isNotEmpty &&
+                    config['protocol'] == 'chat'
+                ? {...config, 'htmlTransport': 'openai-chat'}
+                : null);
+  Json get routingCommand => {
+    'mode': inferenceRoute,
+    'edge': config,
+    if (cloudConnection != null)
+      'cloud': {...cloudConnection!, 'executionLocation': 'cloud'},
+    if (inferenceRoute != 'cloud' && htmlConnection != null)
+      'edgeHtml': htmlConnection,
+  };
+  void setInferenceRoute(String value) {
+    if (busy || !['edge', 'cloud', 'hybrid'].contains(value)) return;
+    inferenceRoute = value;
+    if (value == 'cloud' && cloudConnection != null) mode = 'rwkv';
+    update();
+    unawaited(savePreferences());
+  }
+
+  void setCloudConnection(String id) {
+    if (busy) return;
+    cloudConnectionId = id;
+    update();
+    unawaited(savePreferences());
+  }
+
+  Future<void> installCloudConnection([Json? profile]) async {
+    final existing = connections
+        .where((p) => p['id'] == cloudRoutingPreset['id'])
+        .firstOrNull;
+    if (profile == null && existing != null) return;
+    await saveConnection({
+      ...cloudRoutingPreset,
+      ...?existing,
+      ...?profile,
+    }, activate: false);
+  }
+
   int htmlPageCount = 1;
 
   static int _resolveHtmlPageCount(dynamic value) =>
@@ -434,10 +494,10 @@ class AgentController extends ChangeNotifier {
   String get report => run?['report'] as String? ?? '';
   String get answer => run?['answer'] as String? ?? '';
   bool get usesLocalModel =>
-      mode == 'rwkv' && config['inferenceMode'] == 'local';
+      mode == 'rwkv' && taskConfig['inferenceMode'] == 'local';
   String get connectionLabel => mode == 'local'
       ? '本地演示'
-      : '${usesLocalModel ? '本地模型' : '本地 API'} · ${config['name'] as String? ?? '模型服务'}';
+      : '${inferenceRouteLabel(inferenceRoute)} · ${taskConfig['name'] as String? ?? '模型服务'}';
   String get reportPath => run?['reportPath'] as String? ?? '';
   String get runId => run?['id'] as String? ?? '';
   Json? get ocrProgress => run?['ocrProgress'] is Map
@@ -488,7 +548,12 @@ class AgentController extends ChangeNotifier {
 
   void update() {
     if (_disposed) return;
-    final key = jsonEncode([connected, mode, _modelKey(config)]);
+    final key = jsonEncode([
+      connected,
+      mode,
+      inferenceRoute,
+      _modelKey(taskConfig),
+    ]);
     if (_monitoredModel != key) {
       _monitoredModel = key;
       _modelRevision++;
@@ -703,7 +768,23 @@ class AgentController extends ChangeNotifier {
                 Map<String, dynamic>.from(payload['defaultConnection'] as Map),
               );
             }
+            var cloudImported = false;
+            try {
+              await installCloudConnection(
+                payload['cloudBootstrap'] is Map
+                    ? Map<String, dynamic>.from(
+                        payload['cloudBootstrap'] as Map,
+                      )
+                    : null,
+              );
+              cloudImported = true;
+            } catch (_) {
+              notice = '云端连接未能保存，请在端云路由设置中检查系统凭据库与连接配置';
+            }
             connected = true;
+            if (payload['cloudBootstrap'] is Map && cloudImported) {
+              send({'type': 'cloud.bootstrap.complete'});
+            }
             historyLoading = false;
             if (usesManagedBackend &&
                 (backendState['config'] as Map?)?['autoStart'] == true) {
@@ -774,6 +855,8 @@ class AgentController extends ChangeNotifier {
         if (event['type'] == 'trace.finished' &&
             event['runId'] == runId &&
             trace['kind'] == 'model' &&
+            (inferenceRoute != 'hybrid' ||
+                trace['name'] == taskConfig['model']) &&
             mode == 'rwkv') {
           if (trace['status'] == 'completed') {
             _setModelSuccess();
@@ -850,6 +933,15 @@ class AgentController extends ChangeNotifier {
         run?['answer'] = payload['answer'];
         run?['report'] = payload['report'];
         run?['reportPath'] = payload['reportPath'];
+      case 'routing.decided':
+        final routing = Map<String, dynamic>.from(
+          run?['routing'] as Map? ?? {},
+        );
+        routing['mode'] = payload['mode'] ?? routing['mode'];
+        routing['decisions'] = [..._maps(routing['decisions']), payload]
+            .skip((_maps(routing['decisions']).length - 99).clamp(0, 100000))
+            .toList();
+        run?['routing'] = routing;
       case 'files.created':
         run?['deliverables'] = payload['files'];
       case 'run.error':
@@ -903,22 +995,30 @@ class AgentController extends ChangeNotifier {
 
   void start(String question) {
     if (busy || question.trim().isEmpty) return;
-    if (delegateToRwkv && (mode != 'rwkv' || workerConnection == null)) {
+    if (mode == 'rwkv' &&
+        inferenceRoute != 'edge' &&
+        (cloudConnection == null ||
+            (cloudConnection!['apiKey'] as String? ?? '').isEmpty)) {
+      error = '请先在“模型服务 → 端云路由”配置云端连接与 API Key';
+      update();
+      return;
+    }
+    if (mode == 'rwkv' &&
+        inferenceRoute != 'cloud' &&
+        connectionExecutionLocation(config) != 'edge') {
+      error = '全端侧或端云混合需要先选择本机或局域网的端侧主模型';
+      update();
+      return;
+    }
+    if (delegateToRwkv && (mode != 'rwkv' || htmlConnection == null)) {
       error = '请先启用主模型，并在模型服务中配置 RWKV 网页生成连接';
       update();
       return;
     }
-    if (delegateToRwkv &&
-        workerConnection!['baseUrl'] == config['baseUrl'] &&
-        workerConnection!['model'] == config['model']) {
-      error = '请选择负责分析、图片识别和回答的主模型，RWKV 连接仅用于生成网页';
-      update();
-      return;
-    }
-    if (config['localModelId'] != null &&
+    if (taskConfig['localModelId'] != null &&
         mode == 'rwkv' &&
         (localModelState['status'] != 'ready' ||
-            localModelState['modelId'] != config['localModelId'])) {
+            localModelState['modelId'] != taskConfig['localModelId'])) {
       error = '请在“模型服务 → 本地模型”中加载此模型后再使用';
       update();
       return;
@@ -964,8 +1064,9 @@ class AgentController extends ChangeNotifier {
       'mode': mode,
       'outputMode': 'auto',
       if (groupChat) 'team': team,
-      'config': config,
-      if (delegateToRwkv) 'htmlConfig': workerConnection,
+      'config': taskConfig,
+      if (mode == 'rwkv') 'routing': routingCommand,
+      if (delegateToRwkv) 'htmlConfig': htmlConnection,
       if (delegateToRwkv) 'htmlPageCount': htmlPageCount,
     });
     if (error.isEmpty) {
@@ -976,15 +1077,16 @@ class AgentController extends ChangeNotifier {
   }
 
   void retryHtml() {
-    if (busy || workerConnection == null || answer.isEmpty) return;
+    if (busy || htmlConnection == null || answer.isEmpty) return;
     busy = true;
     error = '';
     send({
       'type': 'html.retry',
       'runId': runId,
-      'htmlConfig': workerConnection,
+      'htmlConfig': htmlConnection,
+      'routing': routingCommand,
       'htmlPageCount': htmlPageCount,
-      'config': config,
+      'config': taskConfig,
     });
     update();
   }
@@ -1164,7 +1266,7 @@ class AgentController extends ChangeNotifier {
       if (!_disposed &&
           connected &&
           mode == 'rwkv' &&
-          key == _modelKey(config) &&
+          key == _modelKey(taskConfig) &&
           revision == _modelRevision) {
         _applyModelProbe(result, generate);
         update();
@@ -1173,7 +1275,7 @@ class AgentController extends ChangeNotifier {
     } catch (_) {
       if (!_disposed &&
           connected &&
-          key == _modelKey(config) &&
+          key == _modelKey(taskConfig) &&
           revision == _modelRevision) {
         _setModelFailure('连接检查超时，请检查模型加载状态、网络与地址');
         update();
@@ -1303,6 +1405,15 @@ class AgentController extends ChangeNotifier {
   void activateConnection(String id) {
     if (busy) return;
     final profile = connections.firstWhere((item) => item['id'] == id);
+    if (profile['executionLocation'] == 'cloud') {
+      cloudConnectionId = id;
+      inferenceRoute = 'cloud';
+      mode = 'rwkv';
+      update();
+      unawaited(savePreferences());
+      return;
+    }
+    if (inferenceRoute == 'cloud') inferenceRoute = 'edge';
     activeConnectionId = id;
     config = {...profile};
     mode = 'rwkv';
@@ -1322,8 +1433,13 @@ class AgentController extends ChangeNotifier {
       connections[index] = value;
     }
     if (activate) {
-      activeConnectionId = id;
-      config = {...value};
+      if (value['executionLocation'] == 'cloud') {
+        cloudConnectionId = id;
+        inferenceRoute = 'cloud';
+      } else {
+        activeConnectionId = id;
+        config = {...value};
+      }
       mode = 'rwkv';
     }
     await savePreferences();
@@ -1382,6 +1498,10 @@ class AgentController extends ChangeNotifier {
         );
         groupChat = saved['groupChat'] == true;
         delegateToRwkv = saved['delegateToRwkv'] == true;
+        if (['edge', 'cloud', 'hybrid'].contains(saved['inferenceRoute']))
+          inferenceRoute = saved['inferenceRoute'] as String;
+        cloudConnectionId =
+            saved['cloudConnectionId'] as String? ?? 'rwkv-cloud-shenzhen';
         htmlPageCount = _resolveHtmlPageCount(saved['htmlPageCount']);
         workerConnectionId = saved['workerConnectionId'] as String? ?? '';
         if (saved['usageComparison'] is Map) {
@@ -1476,6 +1596,8 @@ class AgentController extends ChangeNotifier {
       'workspace': workspace,
       'groupChat': groupChat,
       'delegateToRwkv': delegateToRwkv,
+      'inferenceRoute': inferenceRoute,
+      'cloudConnectionId': cloudConnectionId,
       'htmlPageCount': htmlPageCount,
       'workerConnectionId': workerConnectionId,
       'usageComparison': usageComparison,

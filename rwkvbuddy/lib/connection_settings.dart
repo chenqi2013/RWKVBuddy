@@ -5,6 +5,8 @@ import 'local_model_panel.dart';
 import 'usage_summary.dart';
 import 'backend_deployment.dart';
 import 'worker_routing_panel.dart';
+import 'inference_routing.dart';
+import 'inference_routing_panel.dart';
 
 class ConnectionSettings extends StatefulWidget {
   const ConnectionSettings({super.key, required this.agent, this.onClose});
@@ -26,6 +28,9 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
   String? editing;
   String protocol = 'chat';
   String inferenceMode = 'online';
+  String executionLocation = 'edge';
+  bool supportsVision = true;
+  bool cloudRouteEditor = false;
   String sourceFilter = 'online';
   int maxTokens = 4096;
   int requestTimeoutSeconds = 900;
@@ -62,8 +67,11 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
   void edit(Json? profile) {
     final value = profile ?? <String, dynamic>{};
     setState(() {
+      cloudRouteEditor = false;
       editing = value['id'] as String? ?? '';
       inferenceMode = value['inferenceMode'] as String? ?? sourceFilter;
+      executionLocation = connectionExecutionLocation(value);
+      supportsVision = value['supportsVision'] != false;
       if (profile != null && value['inferenceMode'] == null) {
         inferenceMode = 'online';
       }
@@ -142,6 +150,14 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       if (editing?.isNotEmpty ?? false) 'id': editing,
       'name': name.text.trim().isEmpty ? url.host : name.text.trim(),
       'inferenceMode': inferenceMode,
+      'executionLocation': inferenceMode == 'local'
+          ? 'edge'
+          : executionLocation,
+      'supportsVision': supportsVision,
+      if (executionLocation == 'cloud') ...{
+        'htmlTransport': 'openai-chat',
+        'logprobs': false,
+      },
       'baseUrl': address.text.trim(),
       'model': model.text.trim(),
       'protocol': protocol,
@@ -207,7 +223,12 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
     try {
       final value = draft();
       setState(() => saving = true);
-      await widget.agent.saveConnection(value);
+      await widget.agent.saveConnection(value, activate: !cloudRouteEditor);
+      if (executionLocation == 'cloud')
+        widget.agent.setCloudConnection(
+          value['id'] as String? ??
+              widget.agent.connections.last['id'] as String,
+        );
       if (mounted) {
         setState(() {
           editing = null;
@@ -353,6 +374,14 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
   }
 
   List<Widget> _list() => [
+    InferenceRoutingPanel(
+      agent: widget.agent,
+      onEditCloud: (profile) {
+        edit(profile);
+        setState(() => cloudRouteEditor = true);
+      },
+    ),
+    const SizedBox(height: 16),
     WorkerRoutingPanel(agent: widget.agent),
     const SizedBox(height: 16),
     Card(
@@ -394,7 +423,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       segments: const [
         ButtonSegment(
           value: 'online',
-          label: Text('本地 API'),
+          label: Text('API 连接'),
           icon: Icon(Icons.cloud_outlined),
         ),
         ButtonSegment(
@@ -569,6 +598,29 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       label: const Text('连接列表'),
     ),
     const SizedBox(height: 14),
+    if (inferenceMode != 'local') ...[
+      DropdownButtonFormField<String>(
+        key: const Key('connection-execution-location'),
+        initialValue: executionLocation,
+        decoration: const InputDecoration(labelText: '服务位置'),
+        items: const [
+          DropdownMenuItem(value: 'edge', child: Text('端侧（本机 / 局域网）')),
+          DropdownMenuItem(value: 'cloud', child: Text('云端')),
+        ],
+        onChanged: testing || saving
+            ? null
+            : (value) => setState(() => executionLocation = value!),
+      ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('支持图片识别（OCR）'),
+        value: supportsVision,
+        onChanged: testing || saving
+            ? null
+            : (v) => setState(() => supportsVision = v),
+      ),
+      const SizedBox(height: 14),
+    ],
     DropdownButtonFormField<String>(
       dropdownColor: Colors.white,
       borderRadius: BorderRadius.circular(12),

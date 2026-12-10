@@ -59,7 +59,7 @@ void main() {
       }
 
       await save();
-      expect(agent.config['concurrency'], 6);
+      expect(agent.taskConfig['concurrency'], 6);
       await tester.tap(find.byTooltip('编辑连接'));
       await tester.pumpAndSettle();
       await showConcurrency();
@@ -73,7 +73,7 @@ void main() {
         await showConcurrency();
         await tester.enterText(field, invalid);
         await save();
-        expect(agent.config['concurrency'], 6);
+        expect(agent.taskConfig['concurrency'], 6);
         expect(find.textContaining('并发模型请求请输入有效的正整数'), findsOneWidget);
       }
       expect(tester.takeException(), isNull);
@@ -94,7 +94,7 @@ void main() {
     expect(find.textContaining('无需启动 HTTP 服务'), findsOneWidget);
     expect(find.text('新建连接'), findsNothing);
     expect(find.widgetWithText(TextField, '服务地址'), findsNothing);
-    await tester.tap(find.text('本地 API'));
+    await tester.tap(find.text('API 连接'));
     await tester.pumpAndSettle();
     expect(find.text('新建连接'), findsOneWidget);
   });
@@ -110,7 +110,7 @@ void main() {
         'baseUrl': 'https://example.org/v1',
       });
       expect(agent.usesLocalModel, isFalse);
-      expect(agent.connectionLabel, contains('本地 API'));
+      expect(agent.connectionLabel, contains('全端侧'));
       await agent.saveConnection({
         'id': 'local',
         'name': 'RWKV',

@@ -1,0 +1,184 @@
+import 'package:flutter/material.dart';
+import 'agent_controller.dart';
+import 'inference_routing.dart';
+
+class InferenceRoutingPanel extends StatelessWidget {
+  const InferenceRoutingPanel({
+    super.key,
+    required this.agent,
+    required this.onEditCloud,
+  });
+  final AgentController agent;
+  final ValueChanged<Json> onEditCloud;
+
+  @override
+  Widget build(BuildContext context) {
+    final cloudProfiles = agent.connections
+        .where((p) => connectionExecutionLocation(p) == 'cloud')
+        .toList();
+    final edgeProfiles = agent.connections
+        .where(
+          (p) =>
+              connectionExecutionLocation(p) == 'edge' &&
+              p['model'] != null &&
+              p['workerBatch'] != true,
+        )
+        .toList();
+    return Card(
+      child: ExpansionTile(
+        title: const Text('端云路由'),
+        subtitle: Text(inferenceRouteLabel(agent.inferenceRoute)),
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SegmentedButton<String>(
+                  key: const Key('inference-route-mode'),
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(
+                      value: 'edge',
+                      label: Text('全端侧'),
+                      icon: Icon(Icons.computer_outlined),
+                    ),
+                    ButtonSegment(
+                      value: 'cloud',
+                      label: Text('全云端'),
+                      icon: Icon(Icons.cloud_outlined),
+                    ),
+                    ButtonSegment(
+                      value: 'hybrid',
+                      label: Text('智能混合'),
+                      icon: Icon(Icons.alt_route),
+                    ),
+                  ],
+                  selected: {agent.inferenceRoute},
+                  onSelectionChanged: agent.busy
+                      ? null
+                      : (value) => agent.setInferenceRoute(value.single),
+                ),
+                const SizedBox(height: 12),
+                Text(switch (agent.inferenceRoute) {
+                  'cloud' => '分析、群聊角色、图片 OCR 和网页全部使用云端模型。文件解析和计算仍在本机完成。',
+                  'hybrid' =>
+                    '按任务难度自动分配：简单任务优先端侧；多文件核对、复杂分析、长上下文或大图片优先云端。每次选择会展示原因。',
+                  _ => '分析、图片 OCR 和网页仅使用本机或局域网 API，不自动切换云端。',
+                }, style: const TextStyle(fontSize: 12)),
+                if (agent.inferenceRoute != 'cloud') ...[
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    key: ValueKey('edge-route-${agent.activeConnectionId}'),
+                    initialValue:
+                        edgeProfiles.any(
+                          (p) => p['id'] == agent.activeConnectionId,
+                        )
+                        ? agent.activeConnectionId
+                        : null,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: '端侧主模型'),
+                    items: [
+                      for (final p in edgeProfiles)
+                        DropdownMenuItem(
+                          value: p['id'] as String,
+                          child: Text(
+                            '${p['name'] ?? p['model']}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: agent.busy
+                        ? null
+                        : (id) {
+                            if (id != null) agent.activateConnection(id);
+                          },
+                  ),
+                ],
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  key: ValueKey('cloud-route-${agent.cloudConnectionId}'),
+                  initialValue:
+                      cloudProfiles.any(
+                        (p) => p['id'] == agent.cloudConnectionId,
+                      )
+                      ? agent.cloudConnectionId
+                      : null,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: '云端模型连接'),
+                  items: [
+                    for (final p in cloudProfiles)
+                      DropdownMenuItem(
+                        value: p['id'] as String,
+                        child: Text(
+                          '${p['name'] ?? p['model']}',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: agent.busy
+                      ? null
+                      : (id) {
+                          if (id != null) agent.setCloudConnection(id);
+                        },
+                ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    key: const Key('edit-cloud-routing'),
+                    onPressed: agent.busy
+                        ? null
+                        : () => onEditCloud(
+                            agent.cloudConnection ?? {...cloudRoutingPreset},
+                          ),
+                    icon: const Icon(Icons.settings_outlined, size: 16),
+                    label: const Text('配置云端连接'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class InferenceRoutingSummary extends StatelessWidget {
+  const InferenceRoutingSummary({super.key, required this.routing});
+  final Json routing;
+  @override
+  Widget build(BuildContext context) {
+    final rows = (routing['decisions'] as List? ?? []).cast<Map>();
+    if (rows.isEmpty) return const SizedBox.shrink();
+    final last = rows.last;
+    final stage = switch (last['stage']) {
+      'ocr' => '图片识别',
+      'html' => '网页生成',
+      _ => '分析',
+    };
+    final where = last['location'] == 'cloud' ? '云端' : '端侧';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Tooltip(
+        message: rows.reversed
+            .take(12)
+            .map(
+              (r) =>
+                  '${r['stage'] == 'ocr'
+                      ? '图片识别'
+                      : r['stage'] == 'html'
+                      ? '网页生成'
+                      : '分析'} → ${r['location'] == 'cloud' ? '云端' : '端侧'} · ${r['model']}\n${r['reason']}',
+            )
+            .join('\n\n'),
+        child: Text(
+          '${inferenceRouteLabel(routing['mode'] as String? ?? 'edge')} · $stage → $where · ${last['reason']}',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+        ),
+      ),
+    );
+  }
+}

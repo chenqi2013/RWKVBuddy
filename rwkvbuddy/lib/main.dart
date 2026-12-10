@@ -12,6 +12,7 @@ import 'connection_settings.dart';
 import 'trace_view.dart';
 import 'live_html_preview.dart';
 import 'html_preview_pane.dart';
+import 'inference_routing_panel.dart';
 import 'team_chat.dart';
 import 'team_builder.dart';
 import 'usage_summary.dart';
@@ -1553,6 +1554,10 @@ class _WorkspacePageState extends State<WorkspacePage>
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       UsageSummary(agent: agent, turn: agent.run!, records: agent.traces),
+      if (agent.run?['routing'] is Map)
+        InferenceRoutingSummary(
+          routing: Map<String, dynamic>.from(agent.run!['routing'] as Map),
+        ),
       const SizedBox(height: 4),
       Row(
         children: [
@@ -1977,7 +1982,7 @@ class _WorkspacePageState extends State<WorkspacePage>
       'failed' => '分析已完成 · 网页生成失败',
       'cancelled' => '分析已保留 · 网页生成已停止',
       'skipped' => '分析尚未完成 · 未生成网页',
-      _ => 'Inkling 正在分析 · 完成后由 RWKV 生成网页',
+      _ => '主模型正在分析 · 完成后生成网页',
     };
     return Card(
       key: ValueKey('html-card-${turn['id']}-${pageIndex ?? 0}'),
@@ -2069,7 +2074,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                   ),
                 if (failed &&
                     turn['id'] == agent.runId &&
-                    agent.workerConnection != null)
+                    agent.htmlConnection != null)
                   TextButton(
                     onPressed: agent.busy ? null : agent.retryHtml,
                     child: Text(

@@ -1,5 +1,6 @@
 import { defaultConnection } from './defaults.mjs';
 import { loopbackFetch } from './loopback-http.mjs';
+import { randomUUID } from 'node:crypto';
 
 export function connection(config = {}) {
   const local = config.inferenceMode === 'local' || config.managedGufo === true;
@@ -30,6 +31,12 @@ export function connection(config = {}) {
   const accessSecret = local ? '' : config.accessSecret || process.env.FOREMAN_CF_ACCESS_CLIENT_SECRET;
   if (accessId) headers['CF-Access-Client-Id'] = accessId;
   if (accessSecret) headers['CF-Access-Client-Secret'] = accessSecret;
+  const session = config.sessionId || (config.executionLocation === 'cloud' ? `rwkvbuddy-probe-${randomUUID()}` : '');
+  if (session) {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(session)) throw new Error('对话标识格式无效');
+    for (const key of Object.keys(headers)) if (key.toLowerCase() === 'x-litellm-session-id') delete headers[key];
+    headers['x-litellm-session-id'] = session;
+  }
   return { baseUrl, protocol, headers, apiKey, endpoint: `${baseUrl}/${protocol === 'rwkv' ? 'batch/completions' : 'chat/completions'}` };
 }
 export async function listModels(config, signal) {

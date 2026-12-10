@@ -24,6 +24,13 @@ const legacyMacRoot = join(homedir(), '.local', 'share', 'RWKVBuddy', 'runs');
 const dataRoot = process.env.RWKVBUDDY_DATA_DIR || (process.platform === 'darwin' && existsSync(legacyMacRoot) ? legacyMacRoot :
   join(process.env.APPDATA || join(homedir(), ...(process.platform === 'darwin' ? ['Library', 'Application Support'] : ['.local', 'share'])), 'RWKVBuddy', 'runs'));
 mkdirSync(dataRoot, { recursive: true });
+// One-time machine-local credential import; never bundled with the app or logged in runs.
+const cloudBootstrapPath = join(dirname(dataRoot), 'cloud-connection.pending.json');
+let cloudBootstrap;
+try {
+  const profile = JSON.parse(readFileSync(cloudBootstrapPath, 'utf8'));
+  if (profile.id === 'rwkv-cloud-shenzhen' && typeof profile.apiKey === 'string') cloudBootstrap = profile;
+} catch {}
 const pinsPath = join(dataRoot, 'pinned-runs.json');
 let savedPins = [];
 try {
@@ -73,6 +80,9 @@ function processCommand(command) {
   if (shuttingDown) return;
   try {
     switch (command.type) {
+      case 'cloud.bootstrap.complete':
+        if (cloudBootstrap) { rmSync(cloudBootstrapPath, { force: true }); cloudBootstrap = undefined; }
+        break;
       case 'worker.detect':
         void detectRwkv().then(profile => send({ type: 'worker.result', payload: { requestId: command.requestId, ok: true, profile } }))
           .catch(error => send({ type: 'worker.result', payload: { requestId: command.requestId, ok: false, summary: error.message } }));
@@ -239,7 +249,7 @@ function processCommand(command) {
         if (!state.answer?.trim() || state.status === 'running') throw new Error('分析尚未完成');
         if (!command.htmlConfig?.model) throw new Error('请先配置 RWKV 网页模型');
         workerEndpoint(command.htmlConfig);
-        active = AgentRun.resumeHtml(state, join(dataRoot, state.id), send, command.htmlConfig, { config: command.config, htmlPageCount: command.htmlPageCount, nativeModels: localModels });
+        active = AgentRun.resumeHtml(state, join(dataRoot, state.id), send, command.htmlConfig, { config: command.config, routing: command.routing, htmlPageCount: command.htmlPageCount, nativeModels: localModels });
         activePromise = active.retryHtml().catch(error => send({ type: 'service.error', payload: { message: error.message } })).finally(() => {
           active = null; activePromise = null; send({ type: 'history', payload: { runs: history() } });
         });
@@ -350,6 +360,7 @@ send({ type: 'service.ready', payload: {
   baseUrl: process.env.FOREMAN_BASE_URL || defaultConnection.baseUrl,
   model: process.env.FOREMAN_MODEL || defaultConnection.model,
   defaultConnection, hasEnvironmentCredentials: Boolean(process.env.FOREMAN_PASSWORD),
+  ...(cloudBootstrap ? { cloudBootstrap } : {}),
   runs: history(),
   localModels: localModels.snapshot(),
   backend: backend.snapshot(),

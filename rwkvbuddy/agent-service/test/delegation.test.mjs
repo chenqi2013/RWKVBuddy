@@ -4,6 +4,7 @@ import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {AgentRun} from '../src/engine.mjs';
+import {htmlRequest} from '../src/rwkv-html.mjs';
 const html='<!DOCTYPE html><html><head><title>报告</title></head><body><table><tr><td>收入</td><td>120000</td></tr></table></body></html>';
 async function setup(t){const root=await mkdtemp(join(tmpdir(),'buddy-html-pipeline-'));t.after(()=>rm(root,{recursive:true,force:true}));return root;}
 const command={mode:'rwkv',sourceMode:'text',question:'整理数据并生成网页',config:{model:'inkling-2-mini',protocol:'chat'},htmlConfig:{model:'rwkv-g1n-7b-4119',baseUrl:'http://127.0.0.1:7861/v1',apiKey:'secret-do-not-store'}};
@@ -16,6 +17,28 @@ test('Inkling answers first, then the model page is saved without replacing the 
  assert.equal(state.team,null);assert.equal(state.htmlGeneration.status,'completed');assert.equal(state.deliverables[0].format,'html');assert.ok(events.some(e=>e.type==='html.updated'));
  assert.ok(state.htmlGeneration.pages.every(p=>p.timing.firstContentMs===8&&p.timing.firstContentCharacters===4));
  assert.equal(await readFile(state.deliverables[0].path,'utf8'),html);assert.equal(state.htmlGeneration.review.method,'html-structure');assert.equal(state.htmlGeneration.review.contentChecked,false);assert.ok(!(await readFile(join(run.directory,'run.json'),'utf8')).includes('secret-do-not-store'));
+});
+
+test('the final analyst retains chart-ready periods, units, sources and caveats for the webpage model',async t=>{
+ const root=await setup(t);
+ const report='## 收入趋势\n\n|期间|区域|收入（元）|来源|\n|---|---|---:|---|\n|2026-10|北区|93421|[E7]|\n|2026-11|北区|81507|[E8]|\n\n收入下滑，原因待核实；未提供成本。';
+ const run=new AgentRun(command,root,()=>{}, {
+  provider:{generate:async(instruction)=>{
+   assert.match(instruction,/后续网页模型只会收到最终answer/);
+   assert.match(instruction,/时间序列数据表/);
+   assert.match(instruction,/不为画图补造历史数据/);
+   return {answer:report,generateWebpage:true};
+  }},
+  htmlGenerator:{generate:async(question,answer)=>{
+   assert.equal(answer,report);
+   const prompt=htmlRequest(question,answer,'rwkv').contents[0],marker='中文分析报告网页：\n';
+   const source=JSON.parse(prompt.slice(prompt.indexOf(marker)+marker.length,prompt.indexOf('\n\n先输出body')));
+   assert.equal(source['分析正文'],report);return {html};
+  }},
+ });
+ const state=await run.execute();assert.equal(state.answer,report);
+ assert.equal(await readFile(join(run.directory,'analysis.md'),'utf8'),report);
+ assert.equal(state.htmlGeneration.status,'completed');
 });
 test('all team analysis roles use Inkling, HTML runs only after final host summary',async t=>{
  const root=await setup(t);let generated=false;

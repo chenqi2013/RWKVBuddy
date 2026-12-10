@@ -8,9 +8,9 @@ test('page count defaults to one and accepts only integers from one to five',()=
  for(const count of [1,2,3,4,5])assert.equal(resolveHtmlPageCount(count),count);
  for(const invalid of [undefined,null,0,-1,6,999,1.5,'5',NaN,Infinity,{},true])assert.equal(resolveHtmlPageCount(invalid),1);
 });
-test('free HTML prompt receives the complete report without slot or CSS restrictions and keeps sampling stable',()=>{
+test('report prompt preserves the complete analysis, continuation format and sampling',()=>{
  const body=htmlRequest('分析收入','收入120000','rwkv');
- assert.equal(body.contents[0],'User: Write HTML: 根据下面已经完成的分析结果，制作一个完整、精美的中文分析报告网页：\n{"分析正文":"收入120000"}\n\n先输出body中的可见正文，较长的style和script放在正文之后，以便尽早显示网页。\n\nAssistant: <think></think');
+ assert.ok(body.contents[0].startsWith('User: Write HTML: 根据下面已经完成的分析结果，制作一个完整、精美的中文分析报告网页：\n{"分析正文":"收入120000"}\n\n先输出body中的可见正文，较长的style和script放在正文之后，以便尽早显示网页。'));
  assert.equal(body.contents.length,1);assert.ok(body.contents[0].startsWith('User: '+HTML_PREFIX+' '));assert.ok(body.contents[0].endsWith('\n\nAssistant: <think></think'));
  assert.equal(body.messages,undefined);assert.equal(body.enable_thinking,undefined);assert.equal(body.enable_think,false);assert.equal(body.temperature,1);assert.equal(body.top_k,500);assert.equal(body.top_p,.5);
  assert.deepEqual(Object.fromEntries(Object.keys(HTML_SETTINGS).map(k=>[k,body[k]])),HTML_SETTINGS);
@@ -28,6 +28,22 @@ test('free HTML prompt receives the complete report without slot or CSS restrict
  assert.ok(!Object.keys(body).some(key=>key.startsWith('alpha_')));
  const retry=htmlRequest('原问题','正式答案','rwkv','区域与客户口径混淆').contents[0];
  assert.ok(!retry.includes('区域与客户口径混淆'));
+});
+
+test('dashboard guidance keeps comparable reports consistent without importing reference mock data',()=>{
+ const source='## 已核实经营数据\n\n|期间|区域|收入（元）|来源|\n|---|---|---:|---|\n|2026-10|北区|93421|[E7]|\n|2026-11|北区|81507|[E8]|\n\n结论：北区收入下滑；原因待核实。\n局限：未提供成本。';
+ const prompt=htmlRequest('生成网页',source,'rwkv').contents[0];
+ const marker='中文分析报告网页：\n';
+ const data=JSON.parse(prompt.slice(prompt.indexOf(marker)+marker.length,prompt.indexOf('\n\n先输出body')));
+ assert.deepEqual(data,{分析正文:source});
+ assert.match(prompt,/相似资料保持相同的栏目顺序和视觉风格/);
+ assert.match(prompt,/至少两个同口径时间点及对应数值/);
+ assert.match(prompt,/缺少同口径多期数据，无法展示趋势/);
+ assert.match(prompt,/内联SVG/);assert.match(prompt,/不依赖外网CDN/);
+ assert.match(prompt,/正文与图表使用同一组原始数值/);assert.match(prompt,/禁止模拟、演示、随机数据/);
+ assert.match(prompt,/缺失点保留空缺，不补0、不插值/);
+ assert.match(prompt,/单个客户金额标成区域总额/);
+ assert.ok(!/12,580|48,620|52000|49800|X-Pro14/.test(prompt));
 });
 test('extractor rejects incomplete documents and strips surrounding thought or markdown',()=>{
  assert.equal(extractHtml('<html><body>partial'),null);assert.equal(extractHtml('<!DOCTYPE html><html><body>x</body></html>'),null);
