@@ -239,7 +239,7 @@ function processCommand(command) {
         if (!state.answer?.trim() || state.status === 'running') throw new Error('分析尚未完成');
         if (!command.htmlConfig?.model) throw new Error('请先配置 RWKV 网页模型');
         workerEndpoint(command.htmlConfig);
-        active = AgentRun.resumeHtml(state, join(dataRoot, state.id), send, command.htmlConfig, { config: command.config, nativeModels: localModels });
+        active = AgentRun.resumeHtml(state, join(dataRoot, state.id), send, command.htmlConfig, { config: command.config, htmlPageCount: command.htmlPageCount, nativeModels: localModels });
         activePromise = active.retryHtml().catch(error => send({ type: 'service.error', payload: { message: error.message } })).finally(() => {
           active = null; activePromise = null; send({ type: 'history', payload: { runs: history() } });
         });

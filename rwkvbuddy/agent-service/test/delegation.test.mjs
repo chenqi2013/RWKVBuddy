@@ -12,7 +12,7 @@ test('Inkling answers first, then the model page is saved without replacing the 
  const run=new AgentRun(command,root,e=>events.push(e),{
   provider:{generate:async(_i,p)=>{if(p.webpageText){calls.push('verify');return {valid:true,issues:[]};}calls.push('inkling');return {answer:'收入120000，待核实成本。'};}},
   htmlGenerator:{generate:async(q,a,_signal,onDelta)=>{calls.push('html');assert.equal(a,'收入120000，待核实成本。');assert.equal(await readFile(join(run.directory,'analysis.md'),'utf8'),a);onDelta(4,'',{phase:'streaming',previewHtml:html,timing:{firstOutputMs:5,firstContentMs:8,firstContentCharacters:4}});return {html};}},
- });const state=await run.execute();assert.equal(state.status,'completed',state.error);assert.equal(state.answer,'收入120000，待核实成本。');assert.deepEqual(calls,['inkling','html','html','html']);assert.equal(state.deliverables.length,3);
+ });const state=await run.execute();assert.equal(state.status,'completed',state.error);assert.equal(state.answer,'收入120000，待核实成本。');assert.deepEqual(calls,['inkling','html']);assert.equal(state.deliverables.length,1);
  assert.equal(state.team,null);assert.equal(state.htmlGeneration.status,'completed');assert.equal(state.deliverables[0].format,'html');assert.ok(events.some(e=>e.type==='html.updated'));
  assert.ok(state.htmlGeneration.pages.every(p=>p.timing.firstContentMs===8&&p.timing.firstContentCharacters===4));
  assert.equal(await readFile(state.deliverables[0].path,'utf8'),html);assert.equal(state.htmlGeneration.review.method,'html-structure');assert.equal(state.htmlGeneration.review.contentChecked,false);assert.ok(!(await readFile(join(run.directory,'run.json'),'utf8')).includes('secret-do-not-store'));
@@ -28,8 +28,8 @@ test('webpage failure preserves answer, completed analysis and existing file del
  const root=await setup(t);let mainCalls=0;
  const run=new AgentRun(command,root,()=>{},{provider:{generate:async(_i,p)=>{if(p.webpageText)return {valid:true,issues:[]};mainCalls++;return {answer:'完整分析答案',files:[{name:'报告.md',content:'正式分析文档'}]};}},htmlGenerator:{generate:async()=>{throw Error('RWKV offline');}}});
  let state=await run.execute();assert.equal(state.status,'completed',state.error);assert.equal(state.htmlGeneration.status,'failed');assert.equal(state.answer,'完整分析答案');assert.equal(state.deliverables[0].format,'md');
- const resumed=AgentRun.resumeHtml(state,run.directory,()=>{},command.htmlConfig,{htmlGenerator:{generate:async()=>({html})},provider:{generate:async()=>({valid:true,issues:[]})}});
- state=await resumed.retryHtml();assert.equal(mainCalls,1);assert.equal(state.status,'completed');assert.equal(state.htmlGeneration.status,'completed');assert.equal(state.deliverables.length,4);assert.equal(await readFile(state.deliverables[0].path,'utf8'),'正式分析文档');
+ const resumed=AgentRun.resumeHtml(state,run.directory,()=>{},command.htmlConfig,{htmlPageCount:5,htmlGenerator:{generate:async()=>({html})},provider:{generate:async()=>({valid:true,issues:[]})}});
+ state=await resumed.retryHtml();assert.equal(mainCalls,1);assert.equal(state.status,'completed');assert.equal(state.htmlGeneration.status,'completed');assert.equal(state.htmlGeneration.pages.length,5);assert.equal(state.deliverables.length,6);assert.equal(await readFile(state.deliverables[0].path,'utf8'),'正式分析文档');
 });
 test('analysis failure never invokes webpage generation',async t=>{
  const root=await setup(t);const run=new AgentRun(command,root,()=>{},{provider:{generate:async()=>{throw Error('main failure');}},htmlGenerator:{generate:async()=>assert.fail('must not render failed analysis')}});
@@ -59,7 +59,7 @@ test('free generation still rejects incomplete HTML instead of publishing a part
 
 test('three requests start together and a failed variant preserves the other two',async t=>{
  const root=await setup(t),events=[];let entered=0,release;const barrier=new Promise(resolve=>release=resolve);
- const run=new AgentRun(command,root,e=>events.push(e),{provider:{generate:async()=>({answer:'原始分析'})},htmlGenerator:{generate:async(_q,_a,_s,onDelta)=>{
+ const run=new AgentRun({...command,htmlPageCount:3},root,e=>events.push(e),{provider:{generate:async()=>({answer:'原始分析'})},htmlGenerator:{generate:async(_q,_a,_s,onDelta)=>{
   const index=entered++;const page=html.replace('120000',`page-${index}`);
   onDelta(page.length,'',{previewHtml:page});if(entered===3)release();await barrier;
   if(index===1)throw Error('variant-specific failure');return {html:page};
@@ -75,9 +75,31 @@ test('ordinary follow-up does not inherit a prior webpage request or spend any R
  const state=await run.execute();assert.equal(state.htmlGeneration.status,'not_needed');assert.equal(state.answer,'数字的解释');assert.equal(state.deliverables.length,0);
 });
 test('primary model can recommend pages for a suitable report, but user opt-out takes priority',async t=>{
- for(const [question,expected] of [['根据这些资料整理经营趋势和风险建议',3],['根据这些资料整理经营趋势，不要生成网页',0]]){
+ for(const [question,expected] of [['根据这些资料整理经营趋势和风险建议',1],['根据这些资料整理经营趋势，不要生成网页',0]]){
   const root=await setup(t);let calls=0;
   const run=new AgentRun({...command,question},root,()=>{},{provider:{generate:async()=>({answer:'综合分析',generateWebpage:true,webpageReason:'适合综合展示'})},htmlGenerator:{generate:async()=>{calls++;return {html};}}});
   const state=await run.execute();assert.equal(calls,expected);assert.equal(state.answer,'综合分析');
+ }
+});
+
+test('configured one to five pages start together and save independent deliverables',{timeout:10000},async t=>{
+ for(const count of [1,2,3,4,5]) {
+  const root=await setup(t);let entered=0,release;const barrier=new Promise(resolve=>release=resolve);
+  const run=new AgentRun({...command,htmlPageCount:count},root,()=>{}, {
+   provider:{generate:async()=>({answer:'同一份正式分析'})},
+   htmlGenerator:{generate:async(_q,answer)=>{
+    assert.equal(answer,'同一份正式分析');const index=entered++;
+    if(entered===count)release();await barrier;
+    return {html:html.replace('120000',`variant-${index}`)};
+   }},
+  });
+  const state=await run.execute();
+  assert.equal(entered,count);assert.equal(state.htmlGeneration.pageCount,count);
+  assert.equal(state.htmlGeneration.status,'completed');assert.equal(state.htmlGeneration.completedCount,count);
+  assert.equal(state.deliverables.length,count);assert.equal(new Set(state.deliverables.map(f=>f.name)).size,count);
+  for(const page of state.htmlGeneration.pages) {
+   const file=state.deliverables.find(f=>f.id===page.fileId);
+   assert.ok((await readFile(file.path,'utf8')).includes(`variant-${page.pageIndex}`));
+  }
  }
 });

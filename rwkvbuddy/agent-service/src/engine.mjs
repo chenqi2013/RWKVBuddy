@@ -6,7 +6,7 @@ import { documentReaderInfo } from './document-limits.mjs';
 import { normalizeTeam, teamSpeakers } from './team.mjs';
 import { Provider, MAX_OUTPUT_TOKENS } from './provider.mjs';
 import { webpageIntent } from './webpage-intent.mjs';
-import { RwkvHtml, HTML_SETTINGS, HTML_TEMPLATE_REVISION, HTML_PAGE_COUNT, saveHtmlPage, extractHtml } from './rwkv-html.mjs';
+import { RwkvHtml, HTML_SETTINGS, HTML_TEMPLATE_REVISION, resolveHtmlPageCount, saveHtmlPage, extractHtml } from './rwkv-html.mjs';
 import { scanWorkspace, financeSnapshot, workspaceFacts, money, hash } from './workspace.mjs';
 import { readAttachments } from './attachments.mjs';
 import { analysisTool } from './analysis-tools.mjs';
@@ -126,7 +126,7 @@ export class AgentRun {
       context: command.context || null, answer: '', traces: [], connection: command.mode === 'rwkv' ? { name: command.config?.name || '模型服务', model: command.config?.model || '', protocol: command.config?.protocol || 'rwkv', inferenceMode: command.config?.inferenceMode || 'online' } : null,
       mode: command.mode === 'rwkv' ? 'rwkv' : 'local', status: 'running',
       createdAt: new Date().toISOString(), team, messages: [], roles: team?.members || [], tasks: {}, artifacts: [], events: [],
-      ...(this.htmlConfig ? { htmlGeneration: { status: 'deciding', model: this.htmlConfig.model, analysisModel: command.config?.model, templateRevision: HTML_TEMPLATE_REVISION } } : {}),
+      ...(this.htmlConfig ? { htmlGeneration: { status: 'deciding', model: this.htmlConfig.model, pageCount: resolveHtmlPageCount(command.htmlPageCount), analysisModel: command.config?.model, templateRevision: HTML_TEMPLATE_REVISION } } : {}),
       report: '', reportPath: '', snapshotHash: '', evidence: [], template: '', review: null,
       outputMode: command.outputMode === 'files' ? 'files' : 'auto', deliverables: [],
     };
@@ -365,6 +365,7 @@ export class AgentRun {
     this.event('input.coverage', { coverage: this.state.coverage });
   }
   async generateHtml() {
+    const pageCount = resolveHtmlPageCount(this.command?.htmlPageCount);
     const answer = this.state.answer;
     const feedback = this.state.htmlGeneration?.error || '';
     const startedAt = new Date().toISOString();
@@ -375,9 +376,9 @@ export class AgentRun {
     writeFileSync(this.state.reportPath, answer, 'utf8');
     this.event('analysis.completed', { answer, report: answer, reportPath: this.state.reportPath });
     this.state.htmlGeneration = { analysisModel: this.state.htmlGeneration?.analysisModel || this.state.connection?.model,
-      status: 'running', startedAt, decision: this.state.htmlGeneration?.decision,
+      status: 'running', startedAt, pageCount, decision: this.state.htmlGeneration?.decision,
       model: this.htmlConfig.model, characters: 0, documentComplete: false, contentMode: 'free-html', error: '', settings: HTML_SETTINGS, templateRevision: HTML_TEMPLATE_REVISION,
-      pages: Array.from({ length: HTML_PAGE_COUNT }, (_, pageIndex) => ({ pageIndex, status: 'running', characters: 0, contentMode: 'free-html', startedAt })) };
+      pages: Array.from({ length: pageCount }, (_, pageIndex) => ({ pageIndex, status: 'running', characters: 0, contentMode: 'free-html', startedAt })) };
     this.event('html.updated', this.state.htmlGeneration);
     const stage = this.state.htmlGeneration;
     const update = () => {
@@ -416,7 +417,7 @@ export class AgentRun {
       // A presentation failure must not change the completed answer or its analysis status.
       } finally { update(); }
     }));
-    stage.status = stage.completedCount === HTML_PAGE_COUNT ? 'completed' : this.signal.aborted ? 'cancelled' : stage.completedCount ? 'partial' : 'failed';
+    stage.status = stage.completedCount === pageCount ? 'completed' : this.signal.aborted ? 'cancelled' : stage.completedCount ? 'partial' : 'failed';
     stage.documentComplete = stage.pages.some(p => p.documentComplete);
     stage.review = { valid: stage.completedCount > 0, method: 'html-structure', contentChecked: false };
     stage.error = stage.pages.filter(p => p.error).map(p => `网页 ${p.pageIndex + 1}：${p.error}`).join('；');
@@ -428,7 +429,7 @@ export class AgentRun {
     Object.assign(run, { id: state.id, directory, state, send, seq: Math.max(0, ...(state.events || []).map(e => e.seq || 0)),
       controller: new AbortController(), htmlConfig: config, htmlGenerator: options.htmlGenerator || new RwkvHtml(config) });
     run.modelPool = new Pool(1);
-    run.command = { config: options.config || {} };
+    run.command = { config: options.config || {}, htmlPageCount: options.htmlPageCount };
     run.provider = options.provider || new Provider(options.config || {}, run.modelPool, options.nativeModels);
     run.signal = run.controller.signal;
     return run;

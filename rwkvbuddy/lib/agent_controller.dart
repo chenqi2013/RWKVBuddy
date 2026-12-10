@@ -205,6 +205,24 @@ class AgentController extends ChangeNotifier {
   bool busy = false;
   bool groupChat = false;
   bool delegateToRwkv = false;
+  int htmlPageCount = 1;
+
+  static int _resolveHtmlPageCount(dynamic value) =>
+      value is num &&
+          value.isFinite &&
+          value >= 1 &&
+          value <= 5 &&
+          value == value.truncateToDouble()
+      ? value.toInt()
+      : 1;
+
+  void setHtmlPageCount(int value) {
+    if (busy) return;
+    htmlPageCount = _resolveHtmlPageCount(value);
+    update();
+    unawaited(savePreferences());
+  }
+
   String workerConnectionId = '';
   Json? get workerConnection {
     for (final profile in connections) {
@@ -948,6 +966,7 @@ class AgentController extends ChangeNotifier {
       if (groupChat) 'team': team,
       'config': config,
       if (delegateToRwkv) 'htmlConfig': workerConnection,
+      if (delegateToRwkv) 'htmlPageCount': htmlPageCount,
     });
     if (error.isEmpty) {
       inputsChanged = false;
@@ -964,6 +983,7 @@ class AgentController extends ChangeNotifier {
       'type': 'html.retry',
       'runId': runId,
       'htmlConfig': workerConnection,
+      'htmlPageCount': htmlPageCount,
       'config': config,
     });
     update();
@@ -1362,6 +1382,7 @@ class AgentController extends ChangeNotifier {
         );
         groupChat = saved['groupChat'] == true;
         delegateToRwkv = saved['delegateToRwkv'] == true;
+        htmlPageCount = _resolveHtmlPageCount(saved['htmlPageCount']);
         workerConnectionId = saved['workerConnectionId'] as String? ?? '';
         if (saved['usageComparison'] is Map) {
           usageComparison = resolveUsageComparison(
@@ -1455,6 +1476,7 @@ class AgentController extends ChangeNotifier {
       'workspace': workspace,
       'groupChat': groupChat,
       'delegateToRwkv': delegateToRwkv,
+      'htmlPageCount': htmlPageCount,
       'workerConnectionId': workerConnectionId,
       'usageComparison': usageComparison,
       'team': team,

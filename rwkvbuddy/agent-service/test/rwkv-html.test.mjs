@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { RwkvHtml, htmlRequest, HTML_SETTINGS, HTML_PREFIX, extractHtml, htmlDraft } from '../src/rwkv-html.mjs';
+import { RwkvHtml, htmlRequest, HTML_SETTINGS, HTML_PREFIX, extractHtml, htmlDraft, resolveHtmlPageCount } from '../src/rwkv-html.mjs';
 const html='<!DOCTYPE html><html><head><title>测试</title></head><body><p>收入120000</p></body></html>';
+
+test('page count defaults to one and accepts only integers from one to five',()=>{
+ for(const count of [1,2,3,4,5])assert.equal(resolveHtmlPageCount(count),count);
+ for(const invalid of [undefined,null,0,-1,6,999,1.5,'5',NaN,Infinity,{},true])assert.equal(resolveHtmlPageCount(invalid),1);
+});
 test('free HTML prompt receives the complete report without slot or CSS restrictions and keeps sampling stable',()=>{
  const body=htmlRequest('分析收入','收入120000','rwkv');
  assert.equal(body.contents[0],'User: Write HTML: 根据下面已经完成的分析结果，制作一个完整、精美的中文分析报告网页：\n{"分析正文":"收入120000"}\n\n先输出body中的可见正文，较长的style和script放在正文之后，以便尽早显示网页。\n\nAssistant: <think></think');

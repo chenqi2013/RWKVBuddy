@@ -8,7 +8,10 @@ import { join } from 'node:path';
 
 // Keep sampling independent from the report-layout prompt version.
 export const HTML_TEMPLATE_REVISION = 'albatross-live-v9';
-export const HTML_PAGE_COUNT = 3;
+export const DEFAULT_HTML_PAGE_COUNT = 1;
+export function resolveHtmlPageCount(value) {
+  return Number.isInteger(value) && value >= 1 && value <= 5 ? value : DEFAULT_HTML_PAGE_COUNT;
+}
 export const HTML_PREFIX = 'Write HTML:';
 export const HTML_REPORT_INTRO = `根据下面已经完成的分析结果，制作一个完整、精美的中文分析报告网页：
 `;

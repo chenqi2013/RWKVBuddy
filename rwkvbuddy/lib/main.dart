@@ -1835,7 +1835,7 @@ class _WorkspacePageState extends State<WorkspacePage>
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 10),
           child: Text(
-            '${pages.length} 个网页并发生成 · 已完成 ${group['completedCount'] ?? 0}/${pages.length}',
+            '${pages.length == 1 ? '网页生成' : '${pages.length} 个网页并发生成'} · 已完成 ${group['completedCount'] ?? 0}/${pages.length}',
             style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
           ),
         ),
@@ -2072,7 +2072,11 @@ class _WorkspacePageState extends State<WorkspacePage>
                     agent.workerConnection != null)
                   TextButton(
                     onPressed: agent.busy ? null : agent.retryHtml,
-                    child: Text(pageIndex == null ? '重试网页' : '重新生成3个网页'),
+                    child: Text(
+                      pageIndex == null
+                          ? '重试网页'
+                          : '重新生成${agent.htmlPageCount}个网页',
+                    ),
                   ),
               ],
             ),

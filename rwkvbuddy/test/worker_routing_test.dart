@@ -21,6 +21,9 @@ class WorkerAgent extends AgentController {
     ];
     activeConnectionId = 'main';
   }
+  final commands = <Json>[];
+  @override
+  void send(Json command) => commands.add(command);
   @override
   Future<void> detectWorker() async {
     await saveConnection({
@@ -105,6 +108,23 @@ readline.createInterface({input:process.stdin}).on('line',line=>{const c=JSON.pa
         await Future<void>.delayed(const Duration(milliseconds: 25));
       }
       expect(agent.connected, true);
+      expect(agent.htmlPageCount, 1);
+      agent.setHtmlPageCount(5);
+      await agent.savePreferences();
+      expect(
+        jsonDecode(
+          await File('${root.path}/settings.json').readAsString(),
+        )['htmlPageCount'],
+        5,
+      );
+      await agent.shutdown();
+      agent.htmlPageCount = 1;
+      await agent.connect();
+      for (var n = 0; n < 120 && !agent.connected; n++) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      expect(agent.connected, true);
+      expect(agent.htmlPageCount, 5);
       expect(agent.workerConnection!['workerConcurrency'], 6);
       expect(agent.workerConnection!['workerTransport'], 'chat');
       agent.start('分别整理资料');
@@ -114,6 +134,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{const c=JSON.pa
       }
       final command = jsonDecode(await received.readAsString());
       expect(command['htmlConfig']['workerConcurrency'], 6);
+      expect(command['htmlPageCount'], 5);
       expect(command['config']['model'], 'vision-main');
     },
   );
@@ -132,6 +153,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{const c=JSON.pa
       );
       await tester.tap(find.text('Inkling 分析与 RWKV 网页'));
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('detect-rwkv-worker')));
       await tester.tap(find.byKey(const Key('detect-rwkv-worker')));
       await tester.pumpAndSettle();
       expect(agent.delegateToRwkv, true);
@@ -141,15 +163,66 @@ readline.createInterface({input:process.stdin}).on('line',line=>{const c=JSON.pa
       expect(find.text('根据问题按需生成网页'), findsOneWidget);
       expect(find.textContaining('16000 tokens'), findsOneWidget);
       expect(find.textContaining('Top K 500'), findsOneWidget);
+      final countSelector = find.byKey(const Key('html-page-count'));
+      await tester.ensureVisible(countSelector);
+      expect(tester.widget<DropdownButton<int>>(countSelector).value, 1);
+      await tester.tap(countSelector);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('5 个网页').last);
+      await tester.pumpAndSettle();
+      expect(agent.htmlPageCount, 5);
+      expect(find.textContaining('生成 5 个网页'), findsOneWidget);
+      agent.busy = true;
+      agent.update();
+      await tester.pump();
+      expect(
+        tester.widget<DropdownButton<int>>(countSelector).onChanged,
+        isNull,
+      );
+      agent.busy = false;
+      agent.update();
+      await tester.pump();
+      await tester.ensureVisible(
+        find.byKey(const Key('rwkv-delegation-switch')),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('rwkv-delegation-switch')));
       await tester.pumpAndSettle();
       expect(agent.delegateToRwkv, false);
       expect(agent.config['model'], 'vision-main');
       agent.configureWorker(true, 'missing');
       await tester.pump();
+      await tester.ensureVisible(find.byKey(const Key('rwkv-delegation-switch')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('rwkv-delegation-switch')));
       await tester.pumpAndSettle();
       expect(agent.delegateToRwkv, false);
+    },
+  );
+  test(
+    'new requests and retries use the selected page count without changing model connections',
+    () {
+      final agent = WorkerAgent();
+      addTearDown(agent.dispose);
+      agent.connections.add({
+        'id': 'html',
+        'model': 'rwkv',
+        'baseUrl': 'http://localhost:7861/v1',
+      });
+      agent.configureWorker(true, 'html');
+      agent.start('生成网页');
+      expect(agent.commands.last['htmlPageCount'], 1);
+      agent.busy = false;
+      agent.setHtmlPageCount(4);
+      agent.start('再做一份');
+      expect(agent.commands.last['htmlPageCount'], 4);
+      agent.busy = false;
+      agent.setHtmlPageCount(2);
+      agent.run = {'id': 'retry', 'answer': '已完成分析'};
+      agent.retryHtml();
+      expect(agent.commands.last['type'], 'html.retry');
+      expect(agent.commands.last['htmlPageCount'], 2);
+      expect(agent.config['model'], 'vision-main');
     },
   );
 }

@@ -141,8 +141,8 @@ class _WorkerRoutingPanelState extends State<WorkerRoutingPanel> {
                   key: const Key('rwkv-delegation-switch'),
                   contentPadding: EdgeInsets.zero,
                   title: const Text('根据问题按需生成网页'),
-                  subtitle: const Text(
-                    '主模型判断本轮是否需要网页；需要时由 RWKV 根据完整回答并发生成 3 个网页，普通问答直接回复。',
+                  subtitle: Text(
+                    '主模型判断本轮是否需要网页；需要时由 RWKV 根据完整回答生成 ${agent.htmlPageCount} 个网页，普通问答直接回复。',
                   ),
                   value: agent.delegateToRwkv,
                   onChanged:
@@ -153,6 +153,35 @@ class _WorkerRoutingPanelState extends State<WorkerRoutingPanel> {
                           agent.workerConnectionId,
                         ),
                 ),
+                const SizedBox(height: 12),
+                InputDecorator(
+                  decoration: const InputDecoration(
+                    labelText: '网页生成数量',
+                    helperText: '默认 1 个，可选择 1–5 个；自动保存，下次生成或重试时生效。',
+                    helperMaxLines: 2,
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<int>(
+                      key: const Key('html-page-count'),
+                      value: agent.htmlPageCount,
+                      isExpanded: true,
+                      isDense: true,
+                      items: [
+                        for (var count = 1; count <= 5; count++)
+                          DropdownMenuItem(
+                            value: count,
+                            child: Text('$count 个网页'),
+                          ),
+                      ],
+                      onChanged: agent.busy
+                          ? null
+                          : (value) {
+                              if (value != null) agent.setHtmlPageCount(value);
+                            },
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
                 Text('主模型：${agent.config['model'] ?? '尚未选择'}'),
                 if (profile != null)
                   Text('网页模型：${profile['model']} · ${profile['baseUrl']}'),
