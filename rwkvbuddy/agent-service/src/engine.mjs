@@ -183,6 +183,7 @@ export class AgentRun {
         trace.preview = output?.slice(0, 24000) || '';
         if (status.phase) trace.phase = status.phase;
         if (status.generation) trace.generation = status.generation;
+        if (status.diagnostics) trace.diagnostics = structuredClone(status.diagnostics);
         trace.updatedAt = new Date().toISOString();
         if (kind === 'model') Object.assign(trace, modelProgress(output));
         this.send({ type: 'trace.delta', runId: this.id, roleId, payload: { id: trace.id, characters: length,
@@ -201,6 +202,8 @@ export class AgentRun {
     } catch (error) {
       trace.status = this.signal.aborted ? 'cancelled' : 'failed';
       trace.error = error.message;
+      if (error.code) trace.errorCode = error.code;
+      if (error.diagnostics) trace.diagnostics = structuredClone(error.diagnostics);
       if (trace.preview) trace.output = trace.preview;
       throw error;
     } finally {
@@ -423,16 +426,36 @@ export class AgentRun {
     await Promise.all(stage.pages.map(async page => {
       const pageIndex = page.pageIndex;
       try {
-      const result = await this.trace(null, 'html', this.htmlConfig.model,
-        { pageIndex, question: this.state.question, answer, settings: htmlSettings, templateRevision: HTML_TEMPLATE_REVISION, ...(feedback ? { feedback } : {}) },
-        onDelta => this.htmlGenerator.generate(this.state.question, answer, this.signal, (length, output, status) => {
-          onDelta(length, output, status);
-          Object.assign(page, { characters: length, generation: status.generation,
-            ...(status.timing ? { timing: status.timing } : {}) });
-          if (status.previewHtml) this.send({ type: 'html.preview', runId: this.id,
-            payload: { pageIndex, html: status.previewHtml, verified: false } });
-          update();
-        }, feedback));
+      let result;
+      const maxAttempts = this.htmlConfig.htmlTransport === 'openai-chat' ? 2 : 1;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        Object.assign(page, { attempt, maxAttempts });
+        update();
+        const attemptFeedback = attempt > 1 ? page.retryReason : feedback;
+        try {
+          result = await this.trace(null, 'html', this.htmlConfig.model,
+            { pageIndex, attempt, question: this.state.question, answer, settings: htmlSettings, templateRevision: HTML_TEMPLATE_REVISION,
+              ...(attemptFeedback ? { feedback: attemptFeedback } : {}) },
+            async onDelta => {
+              const generated = await this.htmlGenerator.generate(this.state.question, answer, this.signal, (length, output, status) => {
+                onDelta(length, output, status);
+                Object.assign(page, { characters: length, generation: status.generation,
+                  ...(status.timing ? { timing: status.timing } : {}) });
+                if (status.previewHtml) this.send({ type: 'html.preview', runId: this.id,
+                  payload: { pageIndex, html: status.previewHtml, verified: false } });
+                update();
+              }, attemptFeedback);
+              if (!extractHtml(generated.html)) throw Object.assign(new Error('网页模型未提交完整 HTML；分析答案已保留'), { code: 'HTML_INCOMPLETE' });
+              return generated;
+            });
+          break;
+        } catch (error) {
+          if (this.signal.aborted || attempt === maxAttempts ||
+              !['HTML_INCOMPLETE', 'HTML_REPETITION', 'HTML_OUTPUT_TRUNCATED', 'HTML_OUTPUT_TOO_LARGE'].includes(error.code)) throw error;
+          Object.assign(page, { retryReason: error.message, characters: 0, generation: null, timing: null });
+          this.send({ type: 'html.preview', runId: this.id, payload: { pageIndex, html: '', verified: false } });
+        }
+      }
       const finalHtml = extractHtml(result.html);
       if (!finalHtml) throw new Error('RWKV 未提交完整 HTML；分析答案已保留');
       this.send({ type: 'html.preview', runId: this.id, payload: { pageIndex, html: finalHtml, verified: false } });

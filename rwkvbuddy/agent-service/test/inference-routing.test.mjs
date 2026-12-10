@@ -80,7 +80,7 @@ test('all-edge never calls cloud; all-cloud covers analysis, OCR and HTML with o
    assert.equal(calls.at(-1).path,'/v1/chat/completions');
    assert.equal(calls.at(-1).body.prompt,undefined);
    assert.equal(calls.at(-1).body.count_penalty,undefined);
-   assert.equal(calls.at(-1).body.frequency_penalty,.1);
+   assert.equal(calls.at(-1).body.frequency_penalty,0);
   }else assert.equal(calls.at(-1).path,'/v1/completions');
   assert.ok(!(await readFile(join(run.directory,'run.json'),'utf8')).includes('test-private-cloud-key'));
  }

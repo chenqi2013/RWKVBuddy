@@ -2029,6 +2029,11 @@ class _WorkspacePageState extends State<WorkspacePage>
                 '已生成 ${stage['characters'] ?? 0} 字符 · ${stage['model'] ?? 'RWKV'}',
                 style: const TextStyle(fontSize: 11, color: muted),
               ),
+            if (status == 'running' && (stage['attempt'] as num? ?? 1) > 1)
+              const Text(
+                '网页输出异常，正在自动重试（1/1）',
+                style: TextStyle(fontSize: 11, color: Colors.deepOrange),
+              ),
             Wrap(
               spacing: 4,
               runSpacing: 4,

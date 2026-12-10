@@ -29,8 +29,12 @@ export const HTML_REPORT_GUIDELINES = `展示要求：
 export const HTML_SETTINGS = Object.freeze({ temperature: 1, top_k: 500, top_p: .5, max_tokens: 16000,
   presence_penalty: 1, count_penalty: .1, penalty_decay: .99, chunk_size: 1,
   stream: true, enable_think: false, pad_zero: true });
-export const CLOUD_HTML_SETTINGS = Object.freeze({ temperature: 1, top_p: .5, max_tokens: 16000,
-  presence_penalty: 1, frequency_penalty: .1, stream: true, stream_options: { include_usage: true } });
+// Chat models need a separate coding profile: penalties on repeated HTML/CSS
+// syntax caused placeholder loops, and default reasoning consumed most tokens.
+export const CLOUD_HTML_SETTINGS = Object.freeze({ temperature: .2, top_p: .9, max_tokens: 16000,
+  presence_penalty: 0, frequency_penalty: 0, enable_thinking: false,
+  chat_template_kwargs: { enable_thinking: false }, reasoning_effort: 'none',
+  stream: true, stream_options: { include_usage: true } });
 
 export function htmlRequest(_question, answer, model, feedback = '') {
   if (typeof answer !== 'string' || !answer.trim()) throw new Error('分析尚未完成，不能生成网页');
@@ -47,6 +51,31 @@ export function webpageText(html) {
 
 function visibleHtml(content) {
   return content.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/gi, '');
+}
+
+// Catch generated filler, while leaving repeated table rows, CSS and SVG alone.
+export function htmlOutputRepeats(content) {
+  const tail = visibleHtml(content).slice(-5000);
+  const placeholders = tail.match(/<!--\s*(?:CONTINUE(?: BELOW)?|(?:END OF )?PLACEHOLDER(?: SECTION)?|REAL CONTENT RESUMES HERE)\s*-->/gi) || [];
+  if (placeholders.length >= 8) return true;
+  const filler = tail.match(/<div\b[^>]*style\s*=\s*["'][^"']*display\s*:\s*none[^"']*["'][^>]*>\s*占位清理结束[。.]?\s*<\/div>/gi) || [];
+  if (filler.length >= 5) return true;
+  const text = tail.replace(/(?:<\/[^>]+>\s*)+$/g, '').split('>').at(-1).replace(/[，。！!？?\s]+$/g, '');
+  for (let width = 2; width <= 20; width++) {
+    const word = text.slice(-width), copies = Math.max(20, Math.ceil(160 / width));
+    if (/^[\u4e00-\u9fff]+$/.test(word) && word.length === width && text.endsWith(word.repeat(copies))) return true;
+  }
+  return false;
+}
+
+// A missing doctype is harmless only when the rest is an explicitly closed
+// document. Never append closing tags or turn a partial body into a deliverable.
+function cloudDocument(content) {
+  const source = visibleHtml(content);
+  if (/<!doctype\s+html\s*>/i.test(source)) return source;
+  if (!/^\s*(?:```(?:html)?\s*)?<html\b/i.test(source)) return source;
+  const start = source.search(/<html\b/i);
+  return start < 0 ? source : `<!DOCTYPE html>\n${source.slice(start)}`;
 }
 
 export function extractHtml(content) {
@@ -82,34 +111,46 @@ export class RwkvHtml {
     const { contents, ...settings } = template;
     const body = this.config.htmlTransport === 'openai-chat'
       ? { ...CLOUD_HTML_SETTINGS, model: this.config.model, messages: [
-          { role: 'system', content: '你是中文报告网页设计师。直接输出完整HTML文档，不使用Markdown代码围栏；以DOCTYPE开始，以闭合html标签结束。保留分析中的数据、结论和局限。' },
-          { role: 'user', content: contents[0].replace(/^User: /, '').replace(/\n\nAssistant: <think><\/think$/, '') },
+          { role: 'system', content: '你是中文报告网页设计师。只输出一份完整HTML文档，首行为<!DOCTYPE html>，必须包含head、body并以</body></html>结束。不要Markdown代码围栏、前后说明、占位块、省略号示意、CONTINUE或“后续代码省略”。使用紧凑CSS和实际图表，一次写完所有正文与样式；保留分析中的数据、结论和局限。' },
+          { role: 'user', content: contents[0].replace(/^User: /, '').replace(/\n\nAssistant: <think><\/think$/, '') +
+            (feedback ? '\n\n上次网页未完整交付。重新生成更紧凑的完整页面：完整保留已给出的数据、结论和局限，减少装饰性代码和说明，不能续写上次的占位或重复片段。必须闭合body和html标签。' : '') },
         ] }
       : this.config.htmlTransport === 'chat' ? template : { ...settings, prompt: contents[0] };
     const controller = new AbortController();
     const requestSignal = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(30 * 60 * 1000)]);
-    let content = '', completed, done = false, finish = '', generation = {}, lastPublished = 0, lastPreview = 0;
+    let content = '', completed, done = false, finish = '', generation = {}, lastPublished = 0, lastPreview = 0, reasoningCharacters = 0, sawEvent = false;
     const started = Date.now();
     const timing = {};
     const metrics = new GenerationMetrics();
+    const chat = this.config.htmlTransport === 'openai-chat';
+    const diagnostics = () => ({ finishReason: finish || null, publicCharacters: content.length, reasoningCharacters,
+      hasDoctype: /<!doctype\s+html\s*>/i.test(content), hasHtml: /<html\b/i.test(content),
+      hasHead: /<head\b/i.test(content), hasBody: /<body\b/i.test(content),
+      bodyClosed: /<\/body\s*>/i.test(content), htmlClosed: /<\/html\s*>/i.test(content) });
+    const publishFailure = () => onDelta(content.length, visibleHtml(content).slice(-16000),
+      { phase: 'failed', generation, timing: { ...timing }, diagnostics: diagnostics() });
+    const fail = (message, code) => {
+      publishFailure();
+      throw Object.assign(new Error(message), { code, diagnostics: diagnostics() });
+    };
     onDelta(0, '', { phase: 'requesting' });
-    const consume = line => {
-      if (!line.startsWith('data:')) return;
-      const raw = line.slice(5).trim();
-      if (raw === '[DONE]') { done = true; return; }
-      const event = JSON.parse(raw);
+    const consumeEvent = event => {
+      sawEvent = true;
       if (event.error) throw new Error(event.error.message || 'RWKV 网页生成失败');
       for (const choice of event.choices || []) {
         if ((choice.index ?? 0) !== 0) throw new Error('网页生成只接受一个候选页面');
         content += choice.text ?? choice.delta?.content ?? choice.message?.content ?? '';
+        reasoningCharacters += (choice.delta?.reasoning_content || choice.delta?.reasoning || choice.message?.reasoning_content || '').length;
         if (choice.finish_reason) finish = choice.finish_reason;
       }
       if (content && timing.firstOutputMs == null) timing.firstOutputMs = Date.now() - started;
-      if (Buffer.byteLength(content) > 2 * 1024 * 1024) throw new Error('网页输出超过 2 MB 上限');
+      if (Buffer.byteLength(content) > 2 * 1024 * 1024) fail('网页输出超过 2 MB 上限', 'HTML_OUTPUT_TOO_LARGE');
       const count = event.rwkv?.generated_tokens;
       generation = metrics.update({ ...event, ...(Number.isSafeInteger(count) ? { usage: { ...event.usage, completion_tokens: count } } : {}) });
-      completed = extractHtml(content);
-      const draft = htmlDraft(content);
+      if (chat && htmlOutputRepeats(content)) fail('网页模型出现连续重复或占位输出，未完成有效网页；分析答案已保留', 'HTML_REPETITION');
+      const candidate = chat ? cloudDocument(content) : content;
+      completed = extractHtml(candidate);
+      const draft = htmlDraft(candidate);
       const bodyAt = /<body\b[^>]*>/i.exec(draft);
       const firstContent = timing.firstContentMs == null && bodyAt && webpageText(draft.slice(bodyAt.index + bodyAt[0].length));
       if (firstContent) Object.assign(timing, { firstContentMs: Date.now() - started,
@@ -117,21 +158,42 @@ export class RwkvHtml {
       if (completed || firstContent || !lastPreview && draft || Date.now() - lastPublished > 250) {
         const preview = completed || firstContent || !lastPreview || Date.now() - lastPreview > 300 ? draft : '';
         if (preview) lastPreview = Date.now();
-        onDelta(content.length, draft.slice(-8000), { phase: 'streaming', generation, htmlCharacters: content.length, timing: { ...timing },
+        onDelta(content.length, visibleHtml(content).slice(-16000), { phase: 'streaming', generation, htmlCharacters: content.length, timing: { ...timing },
           ...(preview ? { previewHtml: preview } : {}) }); lastPublished = Date.now();
       }
       // Once a complete document is received, cancel only this HTTP request.
       if (completed) controller.abort();
     };
+    const consume = line => {
+      line = line.trimStart();
+      if (!line.startsWith('data:')) return;
+      const raw = line.slice(5).trim();
+      if (raw === '[DONE]') { done = true; return; }
+      consumeEvent(JSON.parse(raw));
+    };
     let response;
-    try { response = await this.request(this.target.endpoint, { body, headers: this.target.headers, signal: requestSignal, onLine: consume }); }
-    catch (error) { checkAbort(signal); if (!completed || !controller.signal.aborted) throw error; }
+    try { response = await this.request(this.target.endpoint, { body, headers: this.target.headers, signal: requestSignal,
+      limit: chat ? 16 * 1024 * 1024 : 2 * 1024 * 1024, onLine: consume }); }
+    catch (error) { checkAbort(signal); if (!completed || !controller.signal.aborted) {
+      if (content) publishFailure();
+      if (!error.diagnostics) error.diagnostics = diagnostics();
+      throw error;
+    } }
     checkAbort(signal);
     if (response && response.status !== 200) throw new Error(this.config.htmlTransport === 'openai-chat'
       ? `网页模型 HTTP ${response.status}；请检查 Chat Completions 地址、模型名称与 API Key`
       : `RWKV 网页 HTTP ${response.status}；请确认服务支持 /v1/completions、top_k 及 presence_penalty/count_penalty/penalty_decay 参数`);
-    if (!completed && !done && response?.text) for (const line of response.text.split(/\r?\n/)) consume(line);
-    if (!completed) throw new Error(finish === 'length' ? `网页生成达到 ${HTML_SETTINGS.max_tokens} token 上限，未收到完整 HTML；分析答案已保留` : 'RWKV 未提交完整 HTML；分析答案已保留');
+    if (!completed && !done && response?.text && !sawEvent) {
+      // Some gateways buffer a requested stream and return a regular JSON reply.
+      const responseText = response.text.trimStart();
+      if (responseText.startsWith('{')) consumeEvent(JSON.parse(responseText));
+      else for (const line of responseText.split(/\r?\n/)) consume(line);
+    }
+    if (!completed) fail(finish === 'length'
+      ? `网页生成达到 ${HTML_SETTINGS.max_tokens} token 上限，未收到完整 HTML；分析答案已保留`
+      : finish === 'content_filter' ? '网页响应被服务端过滤，未交付完整内容；分析答案已保留'
+      : '网页模型未提交完整 HTML（缺少文档结构或结束标签）；分析答案已保留',
+      finish === 'length' ? 'HTML_OUTPUT_TRUNCATED' : finish === 'content_filter' ? 'HTML_CONTENT_FILTER' : 'HTML_INCOMPLETE');
     const html = completed;
     onDelta(content.length, '', { phase: 'completed', previewHtml: html, generation, timing: { ...timing }, metricsFinal: true });
     return { html, generation, timing: { ...timing } };

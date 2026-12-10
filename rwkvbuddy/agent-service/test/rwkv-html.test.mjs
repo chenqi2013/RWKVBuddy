@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { RwkvHtml, htmlRequest, HTML_SETTINGS, HTML_PREFIX, extractHtml, htmlDraft, resolveHtmlPageCount } from '../src/rwkv-html.mjs';
+import { RwkvHtml, htmlRequest, HTML_SETTINGS, HTML_PREFIX, extractHtml, htmlDraft, resolveHtmlPageCount, htmlOutputRepeats } from '../src/rwkv-html.mjs';
 const html='<!DOCTYPE html><html><head><title>测试</title></head><body><p>收入120000</p></body></html>';
 
 test('page count defaults to one and accepts only integers from one to five',()=>{
@@ -135,4 +135,75 @@ test('incomplete output, backend rejection and cancellation are not published as
  await assert.rejects(new RwkvHtml(config,{request:async()=>({status:400})}).generate('问题','答案',AbortSignal.timeout(1000)),/HTTP 400/);
  const controller=new AbortController();controller.abort();
  await assert.rejects(new RwkvHtml(config,{request:async()=>{throw controller.signal.reason;}}).generate('问题','答案',controller.signal),/abort/i);
+});
+
+const cloudConfig={baseUrl:'http://127.0.0.1:9999/v1',model:'cloud',htmlTransport:'openai-chat'};
+
+test('cloud coding disables reasoning and syntax penalties and accepts a buffered JSON completion',async()=>{
+ let body;
+ const gen=new RwkvHtml(cloudConfig,{request:async(_url,options)=>{
+  body=options.body;
+  return {status:200,text:JSON.stringify({choices:[{message:{content:html},finish_reason:'stop'}],usage:{prompt_tokens:100,completion_tokens:200}})};
+ }});
+ const result=await gen.generate('网页','已核实收入120000',AbortSignal.timeout(1000));
+ assert.equal(result.html,html);assert.equal(result.generation.completionTokens,200);
+ assert.equal(body.temperature,.2);assert.equal(body.top_p,.9);
+ assert.equal(body.presence_penalty,0);assert.equal(body.frequency_penalty,0);
+ assert.equal(body.enable_thinking,false);assert.equal(body.chat_template_kwargs.enable_thinking,false);
+ assert.equal(body.reasoning_effort,'none');assert.equal(body.top_k,undefined);
+ assert.ok(!body.messages[1].content.includes('上次网页未完整交付'));
+});
+
+test('cloud retry instructions preserve the original analysis and do not request a continuation',async()=>{
+ let prompt;
+ const gen=new RwkvHtml(cloudConfig,{request:async(_u,{body,onLine})=>{
+  prompt=body.messages[1].content;
+  onLine('data: '+JSON.stringify({choices:[{delta:{content:html}}]}));return {status:200};
+ }});
+ await gen.generate('网页','原始数据120000，成本未知',AbortSignal.timeout(1000),()=>{},'未提交完整 HTML');
+ assert.ok(prompt.includes(JSON.stringify({分析正文:'原始数据120000，成本未知'})));
+ assert.match(prompt,/上次网页未完整交付/);assert.match(prompt,/不能续写上次/);
+});
+
+test('cloud missing doctype is normalized only for an explicitly complete document',async()=>{
+ const run=content=>new RwkvHtml(cloudConfig,{request:async(_u,{onLine})=>{
+  onLine('data: '+JSON.stringify({choices:[{delta:{content},finish_reason:'stop'}]}));
+  onLine('data: [DONE]');return {status:200};
+ }}).generate('网页','原分析',AbortSignal.timeout(1000));
+ const body=html.replace('<!DOCTYPE html>','');
+ assert.equal((await run('```html\n'+body+'\n```')).html,'<!DOCTYPE html>\n'+body);
+ await assert.rejects(run(body.replace('</body></html>','')),error=>error.code==='HTML_INCOMPLETE');
+ await assert.rejects(run('<script>const fake="'+body+'";</script>'),error=>error.code==='HTML_INCOMPLETE');
+});
+
+test('failed cloud replies retain bounded public diagnostics without logging private reasoning',async()=>{
+ const updates=[];const partial='<html><head></head><body><h1>未完成';
+ const gen=new RwkvHtml(cloudConfig,{request:async(_u,{onLine})=>{
+  onLine('data: '+JSON.stringify({choices:[{delta:{reasoning_content:'PRIVATE_REASONING_ONLY'}}]}));
+  onLine('data: '+JSON.stringify({choices:[{delta:{content:partial},finish_reason:'stop'}],usage:{prompt_tokens:100,completion_tokens:50}}));
+  onLine('data: [DONE]');return {status:200};
+ }});
+ await assert.rejects(gen.generate('网页','原分析',AbortSignal.timeout(1000),(length,output,status)=>updates.push({length,output,...status})),error=>{
+  assert.equal(error.code,'HTML_INCOMPLETE');assert.equal(error.diagnostics.finishReason,'stop');
+  assert.equal(error.diagnostics.htmlClosed,false);assert.equal(error.diagnostics.reasoningCharacters,22);return true;
+ });
+ assert.equal(updates.at(-1).phase,'failed');assert.ok(updates.at(-1).output.includes(partial));
+ assert.ok(!JSON.stringify(updates).includes('PRIVATE_REASONING_ONLY'));
+});
+
+test('cloud stops placeholder and natural-language loops without rejecting repeated table rows, CSS or SVG',async()=>{
+ const filler='<div style="display:none">占位清理结束。</div>\n'.repeat(8);
+ assert.equal(htmlOutputRepeats(filler),true);
+ assert.equal(htmlOutputRepeats('<!-- CONTINUE BELOW -->\n<!-- REAL CONTENT RESUMES HERE -->\n'.repeat(6)),true);
+ assert.equal(htmlOutputRepeats('一本万利'.repeat(60)),true);
+ const valid=html.replace('</body>','<table>'+ '<tr><td>未提供</td><td>0</td></tr>'.repeat(100)+'</table><svg>'+ '<circle cx="10" cy="10" r="2"/>'.repeat(100)+'</svg><style>'+'.card{padding:16px}'.repeat(100)+'</style></body>');
+ assert.equal(htmlOutputRepeats(valid),false);
+ const bad=new RwkvHtml(cloudConfig,{request:async(_u,{onLine})=>{
+  onLine('data: '+JSON.stringify({choices:[{delta:{content:'<!DOCTYPE html><html><head></head><body>'+filler}}]}));return {status:200};
+ }});
+ await assert.rejects(bad.generate('网页','原分析',AbortSignal.timeout(1000)),error=>error.code==='HTML_REPETITION');
+ const good=new RwkvHtml(cloudConfig,{request:async(_u,{onLine})=>{
+  onLine('data: '+JSON.stringify({choices:[{delta:{content:valid}}]}));return {status:200};
+ }});
+ assert.equal((await good.generate('网页','原分析',AbortSignal.timeout(1000))).html,valid);
 });

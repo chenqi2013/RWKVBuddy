@@ -189,7 +189,7 @@ class _WorkerRoutingPanelState extends State<WorkerRoutingPanel> {
                   Text('网页模型：${profile['model']} · ${profile['baseUrl']}'),
                 const SizedBox(height: 8),
                 const Text(
-                  '网页模板：Albatross 蓝白分析看板 · 多期数据优先展示趋势图\n参考 app4b：Temperature 1 · Top K 500 · Top P 0.5 · 最多 16000 tokens\n云端使用 Chat Completions 标准采样参数，智能混合按任务难度选择位置。',
+                  '网页模板：Albatross 蓝白分析看板 · 多期数据优先展示趋势图\n端侧：Temperature 1 · Top K 500 · Top P 0.5\n云端：Temperature 0.2 · Top P 0.9 · 关闭思考与重复惩罚\n最多 16000 tokens，智能混合按任务难度选择位置。',
                   style: TextStyle(fontSize: 12),
                 ),
                 const SizedBox(height: 8),

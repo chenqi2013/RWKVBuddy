@@ -126,3 +126,38 @@ test('configured one to five pages start together and save independent deliverab
   }
  }
 });
+
+test('cloud retries a malformed webpage once with separate billed traces and never reanalyzes or changes the source answer',async t=>{
+ const root=await setup(t),events=[];let analysisCalls=0,htmlCalls=0;
+ const cloudCommand={...command,htmlConfig:{...command.htmlConfig,htmlTransport:'openai-chat'}};
+ const run=new AgentRun(cloudCommand,root,e=>events.push(e),{
+  provider:{generate:async()=>{analysisCalls++;return {answer:'正式原分析，收入120000，成本待核实'};}},
+  htmlGenerator:{generate:async(_q,answer,_s,onDelta,feedback)=>{
+   assert.equal(answer,'正式原分析，收入120000，成本待核实');htmlCalls++;
+   onDelta(30,'本次公开输出',{generation:{promptTokens:50,completionTokens:htmlCalls*100,source:'usage'}});
+   if(htmlCalls===1)throw Object.assign(new Error('未闭合 HTML'),{code:'HTML_INCOMPLETE',diagnostics:{htmlClosed:false}});
+   assert.equal(feedback,'未闭合 HTML');return {html};
+  }},
+ });
+ const state=await run.execute();assert.equal(analysisCalls,1);assert.equal(htmlCalls,2);
+ assert.equal(state.htmlGeneration.status,'completed');assert.equal(state.htmlGeneration.pages[0].attempt,2);
+ assert.equal(state.deliverables.length,1);assert.equal(state.answer,'正式原分析，收入120000，成本待核实');
+ const traces=state.traces.filter(t=>t.kind==='html');
+ assert.deepEqual(traces.map(t=>t.status),['failed','completed']);
+ assert.equal(traces.reduce((sum,t)=>sum+t.generation.completionTokens,0),300);
+ assert.equal(traces[0].diagnostics.htmlClosed,false);assert.equal(traces[0].output,'本次公开输出');
+ assert.ok(events.some(e=>e.type==='html.preview'&&e.payload.html===''));
+});
+
+test('cloud automatic recovery is bounded and never retries authentication errors or cancellation',async t=>{
+ for(const code of ['HTML_INCOMPLETE','HTTP_401','CANCELLED']){
+  const root=await setup(t);let calls=0;
+  const run=new AgentRun({...command,htmlConfig:{...command.htmlConfig,htmlTransport:'openai-chat'}},root,()=>{}, {
+   provider:{generate:async()=>({answer:'已完成的原分析'})},
+   htmlGenerator:{generate:async()=>{calls++;if(code==='CANCELLED')run.cancel();throw Object.assign(new Error('测试失败'),{code});}},
+  });
+  const state=await run.execute();assert.equal(calls,code==='HTML_INCOMPLETE'?2:1);
+  assert.equal(state.answer,'已完成的原分析');assert.equal(state.deliverables.length,0);
+  assert.equal(state.htmlGeneration.status,code==='CANCELLED'?'cancelled':'failed');
+ }
+});
