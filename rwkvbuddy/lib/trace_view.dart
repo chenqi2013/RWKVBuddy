@@ -163,27 +163,31 @@ class _TraceViewState extends State<TraceView> {
     return const JsonEncoder.withIndent('  ').convert(value);
   }
 
-  String title(Json trace) => switch (trace['name']) {
-    'input.read' =>
-      trace['input']?['reuse'] == true
-          ? '读取上一轮资料和成果'
-          : parsed(trace['output'])['project'] == true
-          ? '准备目录资料'
-          : trace['input']?['sourceMode'] == 'text'
-          ? '整理提问上下文'
-          : '读取资料',
-    'read_file' => '读取文件内容',
-    'workspace.resolve' => '定位项目目录',
-    'list_directory' => '浏览目录',
-    'find_files' => '查找文件',
-    'search_text' => '检索文件内容',
-    'calculator' => '计算数据',
-    'files.create' => '生成成果文件',
-    'lua.ledger' => '核算经营数据',
-    'lua.cash' => '核算资金流水',
-    'local.analyze' => '整理资料与本地分析',
-    _ => trace['kind'] == 'model' ? '分析与整理' : '调用工具：${trace['name']}',
-  };
+  String title(Json trace) => trace['kind'] == 'routing'
+      ? '评估任务与执行位置'
+      : trace['kind'] == 'ocr'
+      ? '图片识别'
+      : switch (trace['name']) {
+          'input.read' =>
+            trace['input']?['reuse'] == true
+                ? '读取上一轮资料和成果'
+                : parsed(trace['output'])['project'] == true
+                ? '准备目录资料'
+                : trace['input']?['sourceMode'] == 'text'
+                ? '整理提问上下文'
+                : '读取资料',
+          'read_file' => '读取文件内容',
+          'workspace.resolve' => '定位项目目录',
+          'list_directory' => '浏览目录',
+          'find_files' => '查找文件',
+          'search_text' => '检索文件内容',
+          'calculator' => '计算数据',
+          'files.create' => '生成成果文件',
+          'lua.ledger' => '核算经营数据',
+          'lua.cash' => '核算资金流水',
+          'local.analyze' => '整理资料与本地分析',
+          _ => trace['kind'] == 'model' ? '分析与整理' : '调用工具：${trace['name']}',
+        };
 
   @override
   Widget build(BuildContext context) {

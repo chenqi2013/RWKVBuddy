@@ -10,10 +10,10 @@ class TokenUsage {
   TokenUsage(Iterable<Json> records, {Map? ocr}) {
     final metrics = [
       for (final record in records)
-        if ((record['kind'] == 'model' || record['kind'] == 'html') &&
+        if (['model', 'html', 'routing', 'ocr'].contains(record['kind']) &&
             record['generation'] is Map)
           record['generation'] as Map,
-      if (ocr != null) ocr,
+      if (ocr != null && !records.any((record) => record['kind'] == 'ocr')) ocr,
     ];
     for (final metric in metrics) {
       final output = metric['completionTokens'] as num? ?? 0;

@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync, appendFileSync, renameSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Pool, runLua, checkAbort, serviceRoot } from './runtime.mjs';
 import { documentReaderInfo } from './document-limits.mjs';
@@ -135,6 +135,8 @@ export class AgentRun {
     if (command.routing) {
       this.state.routing = { mode: command.routing.mode, decisions: [] };
       this.router = new InferenceRouter(command.routing, { conversationId: this.state.conversationId,
+        memoryPath: join(dirname(this.directory),'routing-memory.json'),
+        trace: (kind,input,operation)=>this.trace(null,kind,input.model||command.routing.edge?.model||'端侧语义评估',input,operation),
         question: command.question, fileCount: command.selectedFiles?.length || 0, nativeModels: options.nativeModels,
         onDecision: decision => {
           this.state.routing.decisions.push(decision);
@@ -213,7 +215,7 @@ export class AgentRun {
       this.event('trace.finished', { trace }, roleId);
     }
   }
-  async generate(roleId, instruction, payload, attempt = 0, jsonRecovery = false) {
+  async generate(roleId, instruction, payload, attempt = 0, jsonRecovery = false, routeOverride = null) {
     const recovery = attempt ? '\n上一响应超过输出上限而被截断，尚未提交成功。请重新提交完整且更精简的 JSON，避免重复已知内容。' +
       (attempt === 1 ? '回答控制在 500 字内（不超过 800 字），progress 仅一句。' : '回答控制在 200 字以内，progress 仅一句。') +
       '覆盖关键结论，省略执行过程、完整原始数据和重复说明。' +
@@ -224,7 +226,9 @@ export class AgentRun {
     const recoveryMaxTokens = recoveryAttempt => Math.min(MAX_OUTPUT_TOKENS,
       Math.max(4096, (Number(this.command.config?.maxTokens) || 4096) * 2 ** recoveryAttempt));
     const maxTokens = attempt ? recoveryMaxTokens(attempt) : undefined;
-    const provider = this.router?.forTask('analysis', payload) || this.provider;
+    const selection = this.router ? await this.router.select('analysis', payload,
+      {signal:this.signal,forceCloud:routeOverride==='cloud'||Boolean(payload.deliveryFeedback),upgradeReason:'输出未通过校验',requiredOutputTokens:maxTokens}) : null;
+    const provider = selection?.provider || this.provider;
     const selectedConfig = provider.config || this.command.config;
     const message = this.state.messages.findLast(item => item.roleId === roleId && item.status === 'running');
     if (this.router && message && selectedConfig?.model && message.model !== selectedConfig.model) {
@@ -232,13 +236,13 @@ export class AgentRun {
       this.event('message.updated', { message }, roleId);
     }
     try {
-      return await this.trace(roleId, 'model', selectedConfig?.model || '远端模型',
+      const operation=()=>this.trace(roleId, 'model', selectedConfig?.model || '远端模型',
         { instruction: instruction + recovery + formatInstruction, ...payload, ...(attempt ? { recoveryAttempt: attempt, maxTokens } : {}),
           ...(jsonRecovery ? { jsonRecovery: true } : {}) }, async (onDelta) => {
           let last = 0;
           let phase = '';
           let receivedTokens = false;
-          return provider.generate(instruction + recovery + formatInstruction, payload, this.signal, (length, text, status = {}) => {
+          const generated = await provider.generate(instruction + recovery + formatInstruction, payload, this.signal, (length, text, status = {}) => {
             const firstTokens = !receivedTokens && status.generation?.completionTokens > 0;
             if (!firstTokens && !status.metricsFinal && status.phase === phase && Date.now() - last < 250) return;
             if (firstTokens) receivedTokens = true;
@@ -247,20 +251,29 @@ export class AgentRun {
             onDelta(length, text, status);
           }, { maxTokens, jsonOutput: this.forceJsonOutput,
             ...(attempt || jsonRecovery ? { reasoningEffort: 'none', temperature: 0 } : {}) });
+          if(this.router&&(!generated||typeof generated!=='object'||Array.isArray(generated)||
+            generated.answer!==undefined&&(typeof generated.answer!=='string'||!generated.answer.trim())))
+            throw Object.assign(new Error('模型返回的回答结构无效'),{code:'ROUTE_INVALID_RESULT'});
+          return generated;
         });
+      return await (this.router ? this.router.execute(selection,operation) : operation());
     } catch (error) {
+      if (this.router?.canUpgrade(selection,error,this.signal)) {
+        this.event('model.recovering',{reason:'route_upgrade',message:'端侧输出未通过校验，升级云端完成本步骤'});
+        return this.generate(roleId,instruction,payload,attempt,jsonRecovery,'cloud');
+      }
       if (!this.signal.aborted && error.code === 'MODEL_INVALID_JSON' && !jsonRecovery
           && this.command.config?.protocol === 'chat') {
         this.forceJsonOutput = true;
         this.event('model.recovering', { reason: 'invalid_json', message: '模型响应格式异常，正在按严格 JSON 格式重新生成；尚未完成交付。' });
-        return this.generate(roleId, instruction, payload, attempt, true);
+        return this.generate(roleId, instruction, payload, attempt, true, selection?.location || routeOverride);
       }
       if (this.signal.aborted || attempt >= 2 || !['MODEL_OUTPUT_TRUNCATED', 'MODEL_OUTPUT_TOO_LARGE'].includes(error.code)) throw error;
       this.event('model.recovering', { attempt: attempt + 1, maxTokens: recoveryMaxTokens(attempt + 1),
         message: '模型输出超限，正在提高输出额度并精简内容后重试；尚未完成交付。' });
       const recoverFormat = jsonRecovery || (error.code === 'MODEL_OUTPUT_TOO_LARGE' && this.command.config?.protocol === 'chat');
       if (recoverFormat) this.forceJsonOutput = true;
-      return this.generate(roleId, instruction, payload, attempt + 1, recoverFormat);
+      return this.generate(roleId, instruction, payload, attempt + 1, recoverFormat, selection?.location || routeOverride);
     }
   }
   async execute() {
@@ -397,7 +410,8 @@ export class AgentRun {
   }
   async generateHtml() {
     if (this.router) {
-      this.htmlConfig = this.router.htmlConfig(this.state.answer);
+      this.htmlSelection = await this.router.select('html',{answer:this.state.answer},{signal:this.signal});
+      this.htmlConfig = this.htmlSelection.config;
       this.htmlGenerator = this.customHtmlGenerator || new RwkvHtml(this.htmlConfig);
     }
     const htmlSettings = this.htmlConfig.htmlTransport === 'openai-chat' ? CLOUD_HTML_SETTINGS : HTML_SETTINGS;
@@ -427,17 +441,20 @@ export class AgentRun {
       const pageIndex = page.pageIndex;
       try {
       let result;
-      const maxAttempts = this.htmlConfig.htmlTransport === 'openai-chat' ? 2 : 1;
+      let selection=this.htmlSelection;
+      let config=this.htmlConfig;
+      let generator=this.htmlGenerator;
+      const maxAttempts = config.htmlTransport === 'openai-chat'||this.router?.mode==='hybrid' ? 2 : 1;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         Object.assign(page, { attempt, maxAttempts });
         update();
         const attemptFeedback = attempt > 1 ? page.retryReason : feedback;
         try {
-          result = await this.trace(null, 'html', this.htmlConfig.model,
-            { pageIndex, attempt, question: this.state.question, answer, settings: htmlSettings, templateRevision: HTML_TEMPLATE_REVISION,
+          const operation=()=>this.trace(null, 'html', config.model,
+            { pageIndex, attempt, question: this.state.question, answer, settings: config.htmlTransport==='openai-chat'?CLOUD_HTML_SETTINGS:HTML_SETTINGS, templateRevision: HTML_TEMPLATE_REVISION,
               ...(attemptFeedback ? { feedback: attemptFeedback } : {}) },
             async onDelta => {
-              const generated = await this.htmlGenerator.generate(this.state.question, answer, this.signal, (length, output, status) => {
+              const generated = await generator.generate(this.state.question, answer, this.signal, (length, output, status) => {
                 onDelta(length, output, status);
                 Object.assign(page, { characters: length, generation: status.generation,
                   ...(status.timing ? { timing: status.timing } : {}) });
@@ -448,10 +465,18 @@ export class AgentRun {
               if (!extractHtml(generated.html)) throw Object.assign(new Error('网页模型未提交完整 HTML；分析答案已保留'), { code: 'HTML_INCOMPLETE' });
               return generated;
             });
+          result=await(this.router?this.router.execute(selection,operation):operation());
           break;
         } catch (error) {
+          const upgrade=this.router?.canUpgrade(selection,error,this.signal);
           if (this.signal.aborted || attempt === maxAttempts ||
-              !['HTML_INCOMPLETE', 'HTML_REPETITION', 'HTML_OUTPUT_TRUNCATED', 'HTML_OUTPUT_TOO_LARGE'].includes(error.code)) throw error;
+              !upgrade&&!['HTML_INCOMPLETE', 'HTML_REPETITION', 'HTML_OUTPUT_TRUNCATED', 'HTML_OUTPUT_TOO_LARGE'].includes(error.code)) throw error;
+          if(upgrade) {
+            selection=await this.router.select('html',{answer},{signal:this.signal,forceCloud:true,upgradeReason:error.message});
+            config=selection.config;generator=this.customHtmlGenerator||new RwkvHtml(config);
+            page.model=config.model;page.location=selection.location;
+            if(pageCount===1){stage.model=config.model;stage.settings=CLOUD_HTML_SETTINGS;}
+          }
           Object.assign(page, { retryReason: error.message, characters: 0, generation: null, timing: null });
           this.send({ type: 'html.preview', runId: this.id, payload: { pageIndex, html: '', verified: false } });
         }
@@ -493,6 +518,8 @@ export class AgentRun {
     if (options.routing) {
       run.state.routing = { mode: options.routing.mode, decisions: [...(state.routing?.decisions || [])] };
       run.router = new InferenceRouter(options.routing, { conversationId: state.conversationId || state.id,
+        memoryPath: join(dirname(directory),'routing-memory.json'),
+        trace: (kind,input,operation)=>run.trace(null,kind,input.model||options.routing.edge?.model||'端侧语义评估',input,operation),
         question: state.question, nativeModels: options.nativeModels,
         onDecision: decision => {
           run.state.routing.decisions.push(decision);

@@ -98,7 +98,7 @@ void main() {
       await tester.tap(find.text('智能混合'));
       await tester.pumpAndSettle();
       expect(agent.inferenceRoute, 'hybrid');
-      expect(find.textContaining('按任务难度自动分配'), findsOneWidget);
+      expect(find.textContaining('先由端侧模型理解'), findsOneWidget);
       await tester.tap(find.byKey(const Key('edit-cloud-routing')));
       await tester.pump();
       expect(edited?['id'], cloudRoutingPreset['id']);

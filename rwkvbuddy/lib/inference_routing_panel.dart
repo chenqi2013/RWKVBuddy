@@ -63,7 +63,7 @@ class InferenceRoutingPanel extends StatelessWidget {
                 Text(switch (agent.inferenceRoute) {
                   'cloud' => '分析、群聊角色、图片 OCR 和网页全部使用云端模型。文件解析和计算仍在本机完成。',
                   'hybrid' =>
-                    '按任务难度自动分配：简单任务优先端侧；多文件核对、复杂分析、长上下文或大图片优先云端。每次选择会展示原因。',
+                    '先由端侧模型理解本步骤的实际工作，再结合模型能力、相似任务记录和排队情况选择。端侧输出校验失败时最多升级一次云端；评估和升级用量一并计入。',
                   _ => '分析、图片 OCR 和网页仅使用本机或局域网 API，不自动切换云端。',
                 }, style: const TextStyle(fontSize: 12)),
                 if (agent.inferenceRoute != 'cloud') ...[

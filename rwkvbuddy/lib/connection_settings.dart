@@ -25,6 +25,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
   final stateId = TextEditingController();
   final adapterId = TextEditingController();
   final concurrency = TextEditingController(text: '2');
+  final contextWindow = TextEditingController();
   String? editing;
   String protocol = 'chat';
   String inferenceMode = 'online';
@@ -58,6 +59,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       stateId,
       adapterId,
       concurrency,
+      contextWindow,
     ]) {
       controller.dispose();
     }
@@ -72,6 +74,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       inferenceMode = value['inferenceMode'] as String? ?? sourceFilter;
       executionLocation = connectionExecutionLocation(value);
       supportsVision = value['supportsVision'] != false;
+      contextWindow.text = value['contextWindowTokens']?.toString() ?? '';
       if (profile != null && value['inferenceMode'] == null) {
         inferenceMode = 'online';
       }
@@ -136,6 +139,13 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       throw const FormatException('本地模型地址必须是 localhost、127.0.0.1 或 ::1');
     }
     final custom = <String, String>{};
+    final window = contextWindow.text.trim().isEmpty
+        ? null
+        : int.tryParse(contextWindow.text.trim());
+    if (contextWindow.text.trim().isNotEmpty &&
+        (window == null || window < 512 || window > 9007199254740991)) {
+      throw const FormatException('上下文窗口请输入不小于 512 的整数，未知可留空');
+    }
     for (final line
         in headers.text.split('\n').where((line) => line.trim().isNotEmpty)) {
       final colon = line.indexOf(':');
@@ -154,6 +164,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
           ? 'edge'
           : executionLocation,
       'supportsVision': supportsVision,
+      if (window != null) 'contextWindowTokens': window,
       if (executionLocation == 'cloud') ...{
         'htmlTransport': 'openai-chat',
         'logprobs': false,
@@ -797,6 +808,20 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
               helperText: inferenceMode == 'local'
                   ? '本地模型当前固定为 1'
                   : '填写正整数，例如 4、6、8；实际并发受模型服务能力影响',
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        WindowsTextEditing(
+          controller: contextWindow,
+          child: TextField(
+            key: const Key('model-context-window'),
+            controller: contextWindow,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              labelText: '上下文窗口 Token（可选）',
+              helperText: '按服务实际配置填写；路由估算输入与输出预算，超出时排除该模型。未知可留空。',
+              helperMaxLines: 2,
             ),
           ),
         ),

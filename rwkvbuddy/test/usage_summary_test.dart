@@ -6,6 +6,43 @@ import 'package:rwkvbuddy/usage_summary.dart';
 
 void main() {
   test(
+    'routing and OCR attempts are counted once without duplicating OCR progress usage',
+    () {
+      final usage = TokenUsage(
+        [
+          {
+            'kind': 'routing',
+            'generation': {
+              'promptTokens': 10,
+              'completionTokens': 5,
+              'source': 'usage',
+            },
+          },
+          {
+            'kind': 'ocr',
+            'status': 'failed',
+            'generation': {
+              'promptTokens': 100,
+              'completionTokens': 20,
+              'source': 'usage',
+            },
+          },
+          {
+            'kind': 'ocr',
+            'status': 'completed',
+            'generation': {
+              'promptTokens': 100,
+              'completionTokens': 30,
+              'source': 'usage',
+            },
+          },
+        ],
+        ocr: {'promptTokens': 100, 'completionTokens': 30, 'source': 'usage'},
+      );
+      expect(usage.total, 265);
+    },
+  );
+  test(
     'new and empty saved settings use reference rates while custom prices survive',
     () {
       final agent = AgentController(autoConnect: false);
