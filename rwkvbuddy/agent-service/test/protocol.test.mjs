@@ -34,13 +34,14 @@ function launch(directory) {
 }
 
 test('cloud conversation sessions survive follow-ups, retries and service restarts and differ for new chats', {timeout:20000}, async t => {
-  const sessions=[];
+  const sessions=[],htmlBudgets=[];
   const html='<!DOCTYPE html><html><head></head><body><h1>已完成</h1></body></html>';
   const server=createServer(async(req,res)=>{
     let raw='';for await(const chunk of req)raw+=chunk;
     const body=JSON.parse(raw),content=body.messages[1].content;
     sessions.push(req.headers['x-litellm-session-id']);
     if(content.startsWith('Write HTML:')) {
+      htmlBudgets.push(body.max_tokens);
       res.writeHead(200,{'Content-Type':'text/event-stream'});
       res.end(`data: ${JSON.stringify({choices:[{delta:{content:html}}]})}\n\ndata: [DONE]\n\n`);
     }else{
@@ -62,19 +63,22 @@ test('cloud conversation sessions survive follow-ups, retries and service restar
   const config={model:'cloud-model',executionLocation:'cloud',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,
     protocol:'chat',apiKey:'session-private-test-key',concurrency:99};
   const routing={mode:'cloud',cloud:config};
-  const request={type:'run',mode:'rwkv',sourceMode:'text',config,routing,htmlConfig:{...config,htmlTransport:'openai-chat'}};
+  const request={type:'run',mode:'rwkv',sourceMode:'text',config,routing,htmlMaxCharacters:8000,htmlConfig:{...config,htmlTransport:'openai-chat'}};
   await service.wait('service.ready');
   service.send({...request,question:'第一轮生成网页'});
   const first=await service.wait('run.finished');
   assert.equal(first.payload.htmlGeneration.status,'completed');
+  assert.equal(first.payload.htmlGeneration.maxCharacters,8000);
   await service.wait('history');
   service.send({type:'shutdown'});await new Promise(done=>service.child.once('exit',done));
   service=launch(root);await service.wait('service.ready');
   service.send({...request,parentRunId:first.runId,question:'继续解释'});
   await service.wait('run.finished');await service.wait('history');
   let marker=service.events.length;
-  service.send({type:'html.retry',runId:first.runId,config,routing,htmlConfig:request.htmlConfig});
-  await service.wait('run.finished',marker);await service.wait('history',marker);
+  service.send({type:'html.retry',runId:first.runId,config,routing,htmlMaxCharacters:24000,htmlConfig:request.htmlConfig});
+  const retried=await service.wait('run.finished',marker);await service.wait('history',marker);
+  assert.equal(retried.payload.htmlGeneration.maxCharacters,24000);
+  assert.deepEqual(htmlBudgets,[3200,9600]);
   assert.equal(sessions.length,4);assert.ok(sessions.every(session=>session===`rwkvbuddy-${first.runId}`));
   marker=service.events.length;service.send({...request,question:'一个新问题'});
   const fresh=await service.wait('run.finished',marker);

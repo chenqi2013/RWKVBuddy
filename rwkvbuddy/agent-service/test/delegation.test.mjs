@@ -150,7 +150,7 @@ test('cloud retries a malformed webpage once with separate billed traces and nev
 });
 
 test('cloud automatic recovery is bounded and never retries authentication errors or cancellation',async t=>{
- for(const code of ['HTML_INCOMPLETE','HTTP_401','CANCELLED']){
+ for(const code of ['HTML_INCOMPLETE','HTML_OUTPUT_TOO_LARGE','HTML_OUTPUT_TRUNCATED','HTTP_401','CANCELLED']){
   const root=await setup(t);let calls=0;
   const run=new AgentRun({...command,htmlConfig:{...command.htmlConfig,htmlTransport:'openai-chat'}},root,()=>{}, {
    provider:{generate:async()=>({answer:'已完成的原分析'})},
@@ -160,4 +160,39 @@ test('cloud automatic recovery is bounded and never retries authentication error
   assert.equal(state.answer,'已完成的原分析');assert.equal(state.deliverables.length,0);
   assert.equal(state.htmlGeneration.status,code==='CANCELLED'?'cancelled':'failed');
  }
+});
+
+test('per-page limits reach every parallel generation and a short preface retry without changing the analysis',async t=>{
+ const root=await setup(t),calls=new Map(),answer='已完成分析，收入120000，成本未提供。';let analysisCalls=0;
+ const run=new AgentRun({...command,htmlPageCount:3,htmlMaxCharacters:8000},root,()=>{}, {
+  provider:{generate:async()=>{analysisCalls++;return {answer};}},
+  htmlGenerator:{generate:async(_q,received,_signal,_onDelta,feedback,options)=>{
+   assert.equal(received,answer);assert.equal(options.maxCharacters,8000);
+   const index=feedback?0:calls.size;calls.set(index,(calls.get(index)||0)+1);
+   if(index===0&&!feedback)throw Object.assign(new Error('正文前代码过长'),{code:'HTML_PREFACE_TOO_LONG'});
+   return {html};
+  }},
+ });
+ const state=await run.execute();assert.equal(analysisCalls,1);assert.equal(state.answer,answer);
+ assert.equal(state.htmlGeneration.status,'completed',state.htmlGeneration.error);
+ assert.equal(state.deliverables.length,3);assert.equal(state.htmlGeneration.maxCharacters,8000);
+ assert.deepEqual(state.htmlGeneration.pages.map(page=>page.attempt),[2,1,1]);
+ assert.equal(state.traces.filter(trace=>trace.kind==='html'&&trace.status==='failed').length,1);
+});
+
+test('native size failures stop immediately and a manual retry can choose a larger ceiling',async t=>{
+ const root=await setup(t);let calls=0;
+ const large=html.replace('</body>','x'.repeat(8100)+'</body>');
+ const run=new AgentRun({...command,htmlMaxCharacters:8000},root,()=>{}, {
+  provider:{generate:async()=>({answer:'原分析保留'})},
+  htmlGenerator:{generate:async()=>{calls++;return {html:large};}},
+ });
+ const state=await run.execute();assert.equal(calls,1);assert.equal(state.htmlGeneration.status,'failed');
+ assert.equal(state.htmlGeneration.pages[0].limitReached,true);
+ assert.equal(state.htmlGeneration.pages[0].maxAttempts,1);
+ assert.equal(state.answer,'原分析保留');assert.equal(state.deliverables.length,0);
+ const retried=AgentRun.resumeHtml(state,run.directory,()=>{},command.htmlConfig,{htmlMaxCharacters:16000,
+  htmlGenerator:{generate:async(_q,_a,_s,_d,_f,options)=>{assert.equal(options.maxCharacters,16000);return {html:large};}}});
+ const result=await retried.retryHtml();assert.equal(result.htmlGeneration.status,'completed');assert.equal(result.htmlGeneration.maxCharacters,16000);
+ assert.equal(result.deliverables.length,1);assert.equal(result.answer,'原分析保留');
 });

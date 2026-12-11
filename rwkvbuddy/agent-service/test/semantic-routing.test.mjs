@@ -99,6 +99,7 @@ test('connection failures can upgrade once, while auth, cancellation and strict 
   assert.equal(recoverableRouteError(error),true);
  assert.equal(recoverableRouteError({message:'模型服务 HTTP 401'}),false);
  assert.equal(recoverableRouteError({name:'AbortError',message:'cancelled'}),false);
+ for(const code of ['HTML_OUTPUT_TOO_LARGE','HTML_OUTPUT_TRUNCATED'])assert.equal(recoverableRouteError({code}),false);
  const hybrid=new InferenceRouter(routing),strict=new InferenceRouter({...routing,mode:'edge'});
  const error={code:'ECONNREFUSED'};
  assert.equal(hybrid.canUpgrade({location:'edge'},error),true);

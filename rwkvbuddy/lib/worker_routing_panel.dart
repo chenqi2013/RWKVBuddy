@@ -184,12 +184,43 @@ class _WorkerRoutingPanelState extends State<WorkerRoutingPanel> {
                   ),
                 ),
                 const SizedBox(height: 16),
+                InputDecorator(
+                  decoration: const InputDecoration(
+                    labelText: '单页长度上限',
+                    helperText:
+                        '默认 8000 字符，常规报告目标 5000–7000 字符；超限停止，保留原分析，可手动重试。复杂报告可调大。',
+                    helperMaxLines: 3,
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<int>(
+                      key: const Key('html-max-characters'),
+                      value: agent.htmlMaxCharacters,
+                      isExpanded: true,
+                      isDense: true,
+                      items: [
+                        for (final limit in htmlCharacterLimits)
+                          DropdownMenuItem(
+                            value: limit,
+                            child: Text('$limit 字符'),
+                          ),
+                      ],
+                      onChanged: agent.busy
+                          ? null
+                          : (value) {
+                              if (value != null) {
+                                agent.setHtmlMaxCharacters(value);
+                              }
+                            },
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
                 Text('主模型：${agent.taskConfig['model'] ?? '尚未选择'}'),
                 if (profile != null)
                   Text('网页模型：${profile['model']} · ${profile['baseUrl']}'),
                 const SizedBox(height: 8),
-                const Text(
-                  '网页模板：Albatross 蓝白分析看板 · 多期数据优先展示趋势图\n端侧：Temperature 1 · Top K 500 · Top P 0.5\n云端：Temperature 0.2 · Top P 0.9 · 关闭思考与重复惩罚\n最多 16000 tokens，智能混合按任务难度选择位置。',
+                Text(
+                  '网页模板：蓝白分析看板 · 正文优先 · 精简 CSS · 保留趋势图\n端侧：Temperature 1 · Top K 500 · Top P 0.5\n云端：Temperature 0.2 · Top P 0.9 · 关闭思考与重复惩罚\n本次上限 ${agent.htmlMaxCharacters} 字符；Token 预算随长度调整，智能混合按任务难度选择位置。',
                   style: TextStyle(fontSize: 12),
                 ),
                 const SizedBox(height: 8),

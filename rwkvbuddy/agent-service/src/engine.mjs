@@ -7,7 +7,7 @@ import {sourceTokenBudget,sourceContext,compactReadHistory} from './source-conte
 import { normalizeTeam, teamSpeakers } from './team.mjs';
 import { Provider, MAX_OUTPUT_TOKENS } from './provider.mjs';
 import { webpageIntent } from './webpage-intent.mjs';
-import { RwkvHtml, HTML_SETTINGS, CLOUD_HTML_SETTINGS, HTML_TEMPLATE_REVISION, resolveHtmlPageCount, saveHtmlPage, extractHtml } from './rwkv-html.mjs';
+import { RwkvHtml, htmlSettings, htmlLimits, HTML_TEMPLATE_REVISION, resolveHtmlPageCount, resolveHtmlMaxCharacters, saveHtmlPage, extractHtml } from './rwkv-html.mjs';
 import { InferenceRouter, withConversation } from './inference-routing.mjs';
 import { scanWorkspace, financeSnapshot, workspaceFacts, money, hash } from './workspace.mjs';
 import { readAttachments } from './attachments.mjs';
@@ -128,7 +128,7 @@ export class AgentRun {
       context: command.context || null, answer: '', traces: [], connection: command.mode === 'rwkv' ? { name: command.config?.name || '模型服务', model: command.config?.model || '', protocol: command.config?.protocol || 'rwkv', inferenceMode: command.config?.inferenceMode || 'online' } : null,
       mode: command.mode === 'rwkv' ? 'rwkv' : 'local', status: 'running',
       createdAt: new Date().toISOString(), team, messages: [], roles: team?.members || [], tasks: {}, artifacts: [], events: [],
-      ...(this.htmlConfig ? { htmlGeneration: { status: 'deciding', model: this.htmlConfig.model, pageCount: resolveHtmlPageCount(command.htmlPageCount), analysisModel: command.config?.model, templateRevision: HTML_TEMPLATE_REVISION } } : {}),
+      ...(this.htmlConfig ? { htmlGeneration: { status: 'deciding', model: this.htmlConfig.model, pageCount: resolveHtmlPageCount(command.htmlPageCount),maxCharacters:resolveHtmlMaxCharacters(command.htmlMaxCharacters), analysisModel: command.config?.model, templateRevision: HTML_TEMPLATE_REVISION } } : {}),
       report: '', reportPath: '', snapshotHash: '', evidence: [], template: '', review: null,
       outputMode: command.outputMode === 'files' ? 'files' : 'auto', deliverables: [],
     };
@@ -421,12 +421,13 @@ export class AgentRun {
     return override==='cloud'||this.router.mode==='cloud'?[this.router.cloud]:this.router.mode==='hybrid'?[this.router.edge,this.router.cloud]:[this.router.edge];
   }
   async generateHtml() {
+    const maxCharacters=resolveHtmlMaxCharacters(this.command?.htmlMaxCharacters??this.state.htmlGeneration?.maxCharacters);
     if (this.router) {
-      this.htmlSelection = await this.router.select('html',{answer:this.state.answer},{signal:this.signal});
+      this.htmlSelection = await this.router.select('html',{answer:this.state.answer},{signal:this.signal,requiredOutputTokens:htmlLimits(maxCharacters).maxTokens});
       this.htmlConfig = this.htmlSelection.config;
       this.htmlGenerator = this.customHtmlGenerator || new RwkvHtml(this.htmlConfig);
     }
-    const htmlSettings = this.htmlConfig.htmlTransport === 'openai-chat' ? CLOUD_HTML_SETTINGS : HTML_SETTINGS;
+    const settings=htmlSettings(this.htmlConfig,maxCharacters);
     const pageCount = resolveHtmlPageCount(this.command?.htmlPageCount);
     const answer = this.state.answer;
     const feedback = this.state.htmlGeneration?.error || '';
@@ -439,8 +440,8 @@ export class AgentRun {
     this.event('analysis.completed', { answer, report: answer, reportPath: this.state.reportPath });
     this.state.htmlGeneration = { analysisModel: this.state.routing?.decisions.findLast(d => d.stage === 'analysis')?.model || this.state.htmlGeneration?.analysisModel || this.state.connection?.model,
       status: 'running', startedAt, pageCount, decision: this.state.htmlGeneration?.decision,
-      model: this.htmlConfig.model, characters: 0, documentComplete: false, contentMode: 'free-html', error: '', settings: htmlSettings, templateRevision: HTML_TEMPLATE_REVISION,
-      pages: Array.from({ length: pageCount }, (_, pageIndex) => ({ pageIndex, model: this.htmlConfig.model, status: 'running', characters: 0, contentMode: 'free-html', startedAt })) };
+      model: this.htmlConfig.model,maxCharacters, characters: 0, documentComplete: false, contentMode: 'free-html', error: '', settings, templateRevision: HTML_TEMPLATE_REVISION,
+      pages: Array.from({ length: pageCount }, (_, pageIndex) => ({ pageIndex, model: this.htmlConfig.model,maxCharacters, status: 'running', characters: 0, contentMode: 'free-html', startedAt })) };
     this.event('html.updated', this.state.htmlGeneration);
     const stage = this.state.htmlGeneration;
     const update = () => {
@@ -456,14 +457,14 @@ export class AgentRun {
       let selection=this.htmlSelection;
       let config=this.htmlConfig;
       let generator=this.htmlGenerator;
-      const maxAttempts = config.htmlTransport === 'openai-chat'||this.router?.mode==='hybrid' ? 2 : 1;
+      const maxAttempts = 2;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         Object.assign(page, { attempt, maxAttempts });
         update();
         const attemptFeedback = attempt > 1 ? page.retryReason : feedback;
         try {
           const operation=()=>this.trace(null, 'html', config.model,
-            { pageIndex, attempt, question: this.state.question, answer, settings: config.htmlTransport==='openai-chat'?CLOUD_HTML_SETTINGS:HTML_SETTINGS, templateRevision: HTML_TEMPLATE_REVISION,
+            { pageIndex, attempt, question: this.state.question, answer,maxCharacters, settings: htmlSettings(config,maxCharacters), templateRevision: HTML_TEMPLATE_REVISION,
               ...(attemptFeedback ? { feedback: attemptFeedback } : {}) },
             async onDelta => {
               const generated = await generator.generate(this.state.question, answer, this.signal, (length, output, status) => {
@@ -473,21 +474,27 @@ export class AgentRun {
                 if (status.previewHtml) this.send({ type: 'html.preview', runId: this.id,
                   payload: { pageIndex, html: status.previewHtml, verified: false } });
                 update();
-              }, attemptFeedback);
+              }, attemptFeedback,{maxCharacters});
               if (!extractHtml(generated.html)) throw Object.assign(new Error('网页模型未提交完整 HTML；分析答案已保留'), { code: 'HTML_INCOMPLETE' });
+              if(generated.html.length>maxCharacters)throw Object.assign(new Error(`网页超过 ${maxCharacters} 字符上限；请在设置中调整“单页长度上限”后重试，分析答案已保留`),{code:'HTML_OUTPUT_TOO_LARGE'});
               return generated;
             });
           result=await(this.router?this.router.execute(selection,operation):operation());
           break;
         } catch (error) {
+          // A user-selected size/token ceiling is a budget stop, not a reason
+          // to spend the same page budget again on either model.
+          if(['HTML_OUTPUT_TOO_LARGE','HTML_OUTPUT_TRUNCATED'].includes(error.code)){
+            page.maxAttempts=attempt;page.limitReached=true;throw error;
+          }
           const upgrade=this.router?.canUpgrade(selection,error,this.signal);
           if (this.signal.aborted || attempt === maxAttempts ||
-              !upgrade&&!['HTML_INCOMPLETE', 'HTML_REPETITION', 'HTML_OUTPUT_TRUNCATED', 'HTML_OUTPUT_TOO_LARGE'].includes(error.code)) throw error;
+              !upgrade&&!['HTML_INCOMPLETE', 'HTML_REPETITION','HTML_PREFACE_TOO_LONG'].includes(error.code)) throw error;
           if(upgrade) {
-            selection=await this.router.select('html',{answer},{signal:this.signal,forceCloud:true,upgradeReason:error.message});
+            selection=await this.router.select('html',{answer},{signal:this.signal,forceCloud:true,upgradeReason:error.message,requiredOutputTokens:htmlLimits(maxCharacters).maxTokens});
             config=selection.config;generator=this.customHtmlGenerator||new RwkvHtml(config);
             page.model=config.model;page.location=selection.location;
-            if(pageCount===1){stage.model=config.model;stage.settings=CLOUD_HTML_SETTINGS;}
+            if(pageCount===1){stage.model=config.model;stage.settings=htmlSettings(config,maxCharacters);}
           }
           Object.assign(page, { retryReason: error.message, characters: 0, generation: null, timing: null });
           this.send({ type: 'html.preview', runId: this.id, payload: { pageIndex, html: '', verified: false } });
@@ -522,7 +529,7 @@ export class AgentRun {
     Object.assign(run, { id: state.id, directory, state, send, seq: Math.max(0, ...(state.events || []).map(e => e.seq || 0)),
       controller: new AbortController(), htmlConfig: config, htmlGenerator: options.htmlGenerator || new RwkvHtml(config) });
     run.modelPool = new Pool(1);
-    run.command = { config: options.config || {}, htmlPageCount: options.htmlPageCount };
+    run.command = { config: options.config || {}, htmlPageCount: options.htmlPageCount,htmlMaxCharacters:options.htmlMaxCharacters??state.htmlGeneration?.maxCharacters };
     run.provider = options.provider || new Provider(withConversation(options.config || {}, state.conversationId || state.id), run.modelPool, options.nativeModels);
     run.htmlConfig = withConversation(config, state.conversationId || state.id);
     run.htmlGenerator = options.htmlGenerator || new RwkvHtml(run.htmlConfig);

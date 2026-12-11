@@ -115,6 +115,22 @@ test('vision capability routing stays on the selected side in strict modes',asyn
  await assert.rejects(strict.forTask('ocr',{images:['tiny-image']}),/不支持图片 OCR/);
 });
 
+test('HTML character and token ceilings stop without automatic retries or cloud upgrades in every mode',async t=>{
+ const edge=await backend(t,'edge',{simple:true}),cloud=await backend(t,'cloud');
+ for(const mode of ['edge','cloud','hybrid'])for(const code of ['HTML_OUTPUT_TOO_LARGE','HTML_OUTPUT_TRUNCATED']){
+  const root=await mkdtemp(join(tmpdir(),'buddy-html-budget-stop-'));t.after(()=>rm(root,{recursive:true,force:true}));let calls=0;
+  const config=mode==='cloud'?cloud.config:edge.config;
+  const run=new AgentRun({mode:'rwkv',sourceMode:'text',question:'生成网页',config,htmlConfig:config,
+   routing:{mode,edge:edge.config,cloud:cloud.config,edgeHtml:edge.config}},root,()=>{}, {
+   htmlGenerator:{generate:async()=>{calls++;throw Object.assign(new Error('网页达到预算上限'),{code});}},
+  });
+  const state=await run.execute();assert.equal(calls,1);assert.equal(state.htmlGeneration.status,'failed');
+  assert.equal(state.htmlGeneration.pages[0].limitReached,true);assert.equal(state.deliverables.length,0);
+  assert.match(state.answer,/完整的分析结论/);
+  assert.equal(state.routing.decisions.filter(d=>d.stage==='html').length,1,'a budget stop must not start a second model');
+ }
+});
+
 test('hybrid completes the webpage through cloud after the edge HTML port refuses connections',async t=>{
  const edge=await backend(t,'edge',{simple:true}),cloud=await backend(t,'cloud');
  const unavailable=createServer();await new Promise(done=>unavailable.listen(0,'127.0.0.1',done));

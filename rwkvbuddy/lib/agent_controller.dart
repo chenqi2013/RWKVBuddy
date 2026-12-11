@@ -7,6 +7,9 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'inference_routing.dart';
 
 typedef Json = Map<String, dynamic>;
+const htmlCharacterLimits = [8000, 12000, 16000, 24000];
+const defaultHtmlMaxCharacters = 8000;
+const htmlLengthPolicyVersion = 2;
 
 // Public reference rates checked on 2026-12-02. Use the off-peak, cache-miss
 // rates explicitly; this is a comparison baseline, not the connected API bill.
@@ -266,6 +269,19 @@ class AgentController extends ChangeNotifier {
   }
 
   int htmlPageCount = 1;
+  int htmlMaxCharacters = defaultHtmlMaxCharacters;
+
+  static int _resolveHtmlMaxCharacters(dynamic value) =>
+      value is num && htmlCharacterLimits.contains(value)
+      ? value.toInt()
+      : defaultHtmlMaxCharacters;
+
+  void setHtmlMaxCharacters(int value) {
+    if (busy) return;
+    htmlMaxCharacters = _resolveHtmlMaxCharacters(value);
+    update();
+    unawaited(savePreferences());
+  }
 
   static int _resolveHtmlPageCount(dynamic value) =>
       value is num &&
@@ -1068,6 +1084,7 @@ class AgentController extends ChangeNotifier {
       if (mode == 'rwkv') 'routing': routingCommand,
       if (delegateToRwkv) 'htmlConfig': htmlConnection,
       if (delegateToRwkv) 'htmlPageCount': htmlPageCount,
+      if (delegateToRwkv) 'htmlMaxCharacters': htmlMaxCharacters,
     });
     if (error.isEmpty) {
       inputsChanged = false;
@@ -1086,6 +1103,7 @@ class AgentController extends ChangeNotifier {
       'htmlConfig': htmlConnection,
       'routing': routingCommand,
       'htmlPageCount': htmlPageCount,
+      'htmlMaxCharacters': htmlMaxCharacters,
       'config': taskConfig,
     });
     update();
@@ -1503,6 +1521,13 @@ class AgentController extends ChangeNotifier {
         cloudConnectionId =
             saved['cloudConnectionId'] as String? ?? 'rwkv-cloud-shenzhen';
         htmlPageCount = _resolveHtmlPageCount(saved['htmlPageCount']);
+        htmlMaxCharacters = _resolveHtmlMaxCharacters(
+          saved['htmlMaxCharacters'],
+        );
+        if (saved['htmlLengthPolicyVersion'] != htmlLengthPolicyVersion &&
+            htmlMaxCharacters == 12000) {
+          htmlMaxCharacters = defaultHtmlMaxCharacters;
+        }
         workerConnectionId = saved['workerConnectionId'] as String? ?? '';
         if (saved['usageComparison'] is Map) {
           usageComparison = resolveUsageComparison(
@@ -1599,6 +1624,8 @@ class AgentController extends ChangeNotifier {
       'inferenceRoute': inferenceRoute,
       'cloudConnectionId': cloudConnectionId,
       'htmlPageCount': htmlPageCount,
+      'htmlMaxCharacters': htmlMaxCharacters,
+      'htmlLengthPolicyVersion': htmlLengthPolicyVersion,
       'workerConnectionId': workerConnectionId,
       'usageComparison': usageComparison,
       'team': team,

@@ -43,7 +43,7 @@ export function recoverableRouteError(error) {
   const networkCodes=['ECONNREFUSED','ECONNRESET','ETIMEDOUT','EHOSTUNREACH','ENETUNREACH','EPIPE','UND_ERR_CONNECT_TIMEOUT','UND_ERR_SOCKET'];
   if([error.code,error.cause?.code,error.cause?.cause?.code].some(code=>networkCodes.includes(code)))return true;
   return ['MODEL_INVALID_JSON','MODEL_OUTPUT_TRUNCATED','MODEL_OUTPUT_TOO_LARGE','ROUTE_INVALID_RESULT',
-    'HTML_INCOMPLETE','HTML_REPETITION','HTML_OUTPUT_TRUNCATED','HTML_OUTPUT_TOO_LARGE','OCR_INVALID_RESULT'].includes(error.code) ||
+    'HTML_INCOMPLETE','HTML_REPETITION','HTML_PREFACE_TOO_LONG','OCR_INVALID_RESULT'].includes(error.code) ||
     /连接失败|连接中断|HTTP (?:429|5\d\d)|上下文|context.*(?:length|limit)/i.test(error.message||'');
 }
 
@@ -126,7 +126,7 @@ export class InferenceRouter {
       if(stage==='html'&&(config.localModelId||config.protocol==='native'))return false;
       // Context is an estimate, and only enforced against an explicitly configured window.
       const input={...payload};delete input.images;
-      const estimated=Math.ceil(Buffer.byteLength(JSON.stringify(input))/3)+(stage==='ocr'?16384:stage==='html'?16000:requiredOutputTokens||config.maxTokens||4096);
+      const estimated=Math.ceil(Buffer.byteLength(JSON.stringify(input))/3)+(stage==='ocr'?16384:stage==='html'?requiredOutputTokens||3200:requiredOutputTokens||config.maxTokens||4096);
       return !(Number.isFinite(config.contextWindowTokens)&&config.contextWindowTokens>0&&estimated>config.contextWindowTokens);
     };
     let assessment={task:stage==='html'?'render':stage==='ocr'?'ocr':'unclassified',source:'fixed'};
