@@ -820,7 +820,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
             keyboardType: TextInputType.number,
             decoration: const InputDecoration(
               labelText: '上下文窗口 Token（可选）',
-              helperText: '按服务实际配置填写；路由估算输入与输出预算，超出时排除该模型。未知可留空。',
+              helperText: '按服务实际配置填写；文档按 Token 预算提供全文或分段。留空时文档预算按 32K 估算。',
               helperMaxLines: 2,
             ),
           ),

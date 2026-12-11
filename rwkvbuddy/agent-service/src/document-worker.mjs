@@ -46,6 +46,7 @@ function xlsx(bytes) {
   const strings = array(read('xl/sharedStrings.xml')?.sst?.si).map(text);
   const relationships = array(read('xl/_rels/workbook.xml.rels')?.Relationships?.Relationship);
   const lines = [];
+  const sheets = [];
   let cells = 0;
   let size = 0;
   for (const sheet of array(workbook.workbook.sheets?.sheet)) {
@@ -54,6 +55,8 @@ function xlsx(bytes) {
     const path = target?.startsWith('xl/') ? target : `xl/${target}`;
     const data = read(path);
     if (!data?.worksheet) throw new Error(`无法读取工作表 ${sheet['@_name'] || ''}`);
+    const startLine=lines.length+1,startCells=cells;
+    let rows=0;
     const heading = `[工作表：${sheet['@_name'] || path}]`;
     lines.push(heading);
     size += Buffer.byteLength(heading, 'utf8') + 1;
@@ -69,10 +72,11 @@ function xlsx(bytes) {
         if (size > limit) throw new Error('工作簿提取文本超过 8 MB，请拆分后重试');
         return result;
       });
-      if (values.length) lines.push(values.join('\t'));
+      if (values.length) {lines.push(values.join('\t'));rows++;}
     }
+    sheets.push({name:sheet['@_name']||path,state:sheet['@_state']||'visible',rows,cells:cells-startCells,startLine,endLine:lines.length});
   }
-  return { content: lines.join('\n'), warnings: ['XLSX 已提取工作表单元格；公式仅显示公式及文件内缓存值，未重算，日期可能显示为原始序列值。图表、图片未纳入。'] };
+  return { content: lines.join('\n'), workbook:{sheetCount:sheets.length,sheets},warnings: ['XLSX 已提取工作表单元格；公式仅显示公式及文件内缓存值，未重算，日期可能显示为原始序列值。图表、图片未纳入。'] };
 }
 async function pdf(bytes) {
   // PDF.js warnings must never pollute the service's JSONL stdout.

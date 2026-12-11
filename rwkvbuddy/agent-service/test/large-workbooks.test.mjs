@@ -7,6 +7,7 @@ import { zipSync, strToU8 } from 'fflate';
 import { parseDocument, readAttachments } from '../src/attachments.mjs';
 import { indexProject, projectTool } from '../src/project-workspace.mjs';
 import { workspaceFacts } from '../src/workspace.mjs';
+import {estimateTokens,sourceTokenBudget} from '../src/source-context.mjs';
 
 function workbook(rows = 1100, value = '中文数据'.repeat(120), styledRows = 0) {
   const cells = Array.from({ length: rows }, (_, i) => `<row r="${i + 1}"><c r="A${i + 1}" t="s"><v>0</v></c></row>`).join('');
@@ -35,7 +36,9 @@ test('selected Chinese workbooks over 1 MB keep complete text, exceed the old 4 
   assert.ok(files.every(f => f.content.length < 1024 * 1024 && Buffer.byteLength(f.content) > 1024 * 1024));
   assert.ok(files.reduce((sum, f) => sum + Buffer.byteLength(f.content), 0) > 4 * 1024 * 1024);
   assert.ok(files.every(f => f.content.includes('A1100=') && f.content.endsWith('C60000=0\tD60000==1-1 [缓存值：0]')));
-  assert.ok(workspaceFacts(snapshot).files.every(f => f.excerpt.length <= 12000));
+  const sources=workspaceFacts(snapshot).files;
+  assert.ok(sources.every(f=>!f.textComplete&&f.totalCharacters>f.providedCharacters));
+  assert.ok(estimateTokens(sources)<=sourceTokenBudget());
 });
 
 test('directory reads accept a large workbook and can read its final rows without sending the whole file', async t => {

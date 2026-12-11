@@ -311,7 +311,7 @@ export class GufoBackend {
   profile() {
     const config = this.config;
     return { id: 'managed-gufo', name: '本机 Gufo', managedGufo: true, inferenceMode: 'online', protocol: 'chat',
-      baseUrl: `http://127.0.0.1:${config.port}/v1`, model: config.model, concurrency: config.sessions,
+      baseUrl: `http://127.0.0.1:${config.port}/v1`, model: config.model, concurrency: config.sessions,contextWindowTokens:config.context,
       apiKey: '', jsonOutput: true, enableThinking: false, maxTokens: Math.min(65536, Math.floor(config.context / 2)), requestTimeoutSeconds: 900 };
   }
   assertReady(config) {

@@ -104,11 +104,13 @@ export async function readAttachments(paths, directory, signal, send = () => {},
       const snapshotName = `${String(index + 1).padStart(2, '0')}-${name}.txt`;
       const id = `${String(index + 1).padStart(2, '0')}/${name}`;
       const metadata = { content, hash: digest, textHash: hash(content), originalPath: canonical,
+        ...(parsed.workbook?{workbook:parsed.workbook}:{}),
         lines: content.split('\n').length, extracted: ['.pdf', '.doc', '.docx', '.xlsx'].includes(extension) || imageExtensions.has(extension),
         ...(parsed.ocr ? { ocr: parsed.ocr, partial: parsed.partial || false } : {}) };
       await writeFile(join(inputDirectory, snapshotName), content, 'utf8');
       files[id] = metadata;
       Object.assign(attachment, { status: 'parsed', bytes: bytes.length, hash: metadata.hash, textHash: metadata.textHash,
+        ...(parsed.workbook?{workbook:parsed.workbook}:{}),
         snapshot: `inputs/${snapshotName}`, lines: metadata.lines, warnings: parsed.warnings,
         ...(parsed.ocr ? { ocr: parsed.ocr, partial: parsed.partial || false } : {}) });
       warnings.push(...parsed.warnings.map((warning) => `${name}：${warning}`));

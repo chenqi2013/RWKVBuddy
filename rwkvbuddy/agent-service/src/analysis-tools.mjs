@@ -1,3 +1,5 @@
+import {readTextPage,addTextRange} from './source-context.mjs';
+
 export function calculate(expression) {
   if (typeof expression === 'string' && expression.length > 500) throw new Error('表达式过长');
   const expressions = Array.isArray(expression) ? expression
@@ -45,18 +47,16 @@ function calculateOne(expression) {
   if (position !== tokens.length || !Number.isFinite(result)) throw new Error('表达式无效或计算结果溢出');
   return { expression, result, note: '普通浮点计算，不替代财务整数核算。' };
 }
-export function analysisTool(name, args, snapshot, evidence) {
+export function analysisTool(name, args, snapshot, evidence,options={}) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('工具参数须为对象');
   if (name === 'calculator') return calculate(args.expressions ?? args.expression);
   if (name === 'read_file') {
     const source = evidence.find((item) => item.id === args.evidenceId);
     if (!source || !snapshot.files[source.path]) throw new Error('证据 ID 不存在');
-    const start = Math.max(1, Math.floor(Number(args.startLine) || 1));
-    const count = Math.max(1, Math.min(100, Math.floor(Number(args.lineCount) || 60)));
-    const lines = snapshot.files[source.path].content.split(/\r?\n/);
-    return { evidenceId: source.id, path: source.path, startLine: start,
-      endLine: Math.min(lines.length, start + count - 1), totalLines: lines.length,
-      text: lines.slice(start - 1, start - 1 + count).join('\n').slice(0, 12000) };
+    const file=snapshot.files[source.path],page=readTextPage(file.content,args,options.maxTokens);
+    source.start=Math.min(source.start||page.startLine,page.startLine);source.end=Math.max(source.end||0,page.endLine);
+    source.ranges??=[];source.ranges.push({start:page.startLine,end:page.endLine});addTextRange(source,page);
+    return { evidenceId:source.id,path:source.path,...page,...(file.workbook?{workbook:file.workbook}:{}) };
   }
   if (name === 'search_text') {
     if (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 200) throw new Error('搜索词须为 1–200 个字符');

@@ -3,6 +3,7 @@ import { resolve, join, relative, extname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { checkAbort } from './runtime.mjs';
+import { sourceContext } from './source-context.mjs';
 
 export const skip = new Set(['node_modules', 'build', 'dist', 'runs', 'vendor', 'target', 'runtime']);
 export const extensions = new Set(['.md', '.txt', '.csv', '.tsv', '.json', '.jsonl', '.yaml', '.yml', '.dart', '.ts', '.js', '.mjs', '.py', '.toml', '.tsx', '.jsx', '.html', '.css', '.swift', '.kt', '.java', '.cpp', '.cc', '.c', '.h', '.rs', '.go', '.sh']);
@@ -190,16 +191,18 @@ export function financeSnapshot(snapshot) {
   return { companies, cash, warnings, evidence, isFinance: companies.length > 0 || cash.length > 0 };
 }
 
-export function workspaceFacts(snapshot) {
+export function workspaceFacts(snapshot,options={}) {
   const evidence = Object.entries(snapshot.files).sort(([a], [b]) => sourcePriority(a) - sourcePriority(b) || a.split('/').length - b.split('/').length || a.localeCompare(b)).map(([path, file], index) => ({
     id: `E${index + 1}`, path, start: 1, end: file.lines, hash: file.hash, label: path,
       ...(file.originalPath ? { originalPath: file.originalPath, extracted: file.extracted } : {}),
       ...(file.ocr ? { ocr: file.ocr } : {}),
   }));
-  const excerptLimit = snapshot.attachments ? Math.min(12000, Math.floor(60000 / evidence.length)) : 1600;
-  const facts = evidence.map((source) => ({ ...source, excerpt: snapshot.files[source.path].content.slice(0, excerptLimit) }));
+  const facts = snapshot.attachments?sourceContext(evidence.map(source=>[source,snapshot.files[source.path]]),options):
+    evidence.map(source=>({...source,excerpt:snapshot.files[source.path].content.slice(0,1600)}));
+  if(snapshot.attachments)evidence.splice(0,evidence.length,...facts.map(({excerpt,...source})=>source));
   const warnings = [...snapshot.warnings];
-  if (Object.values(snapshot.files).some((file) => file.content.length > excerptLimit)) warnings.push(`初始分析提供每个文件的前 ${excerptLimit} 个字符。${snapshot.attachments ? '完整提取文本已保存在任务 inputs 目录。' : '未通读超出片段的内容。'}`);
+  if(snapshot.attachments&&facts.some(file=>!file.textComplete))warnings.push('正文超过当前模型上下文预算，已明确标记未提供部分；工作表清单来自完整解析结果，需用 read_file 继续读取，不代表已通读。');
+  if(!snapshot.attachments&&Object.values(snapshot.files).some(file=>file.content.length>1600))warnings.push('初始分析提供每个文件的前 1600 个字符。未通读超出片段的内容。');
   if (!snapshot.attachments && facts.length > 45) warnings.push('模型仅接收前 45 个文件片段，优先 README、工程配置及入口代码；其余文件可通过资料工具按需读取。');
   return { evidence, files: facts, warnings, sourceMode: snapshot.textOnly ? 'text' : snapshot.attachments ? 'files' : 'directory' };
 }

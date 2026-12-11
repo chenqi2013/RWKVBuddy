@@ -7,6 +7,7 @@ import { Pool, checkAbort } from './runtime.mjs';
 import { parseDocument, imageExtensions } from './attachments.mjs';
 import { MAX_SNAPSHOT_TEXT_BYTES, MAX_DOCUMENT_TEXT_BYTES } from './document-limits.mjs';
 import { contentCoverage } from './content-coverage.mjs';
+import { sourceContext,readTextPage,addTextRange } from './source-context.mjs';
 
 const documents = new Set(['.pdf', '.doc', '.docx', '.xlsx', ...imageExtensions]);
 const prose = new Set(['.txt', '.md', '.csv', '.tsv', ...documents]);
@@ -148,6 +149,7 @@ async function loadContent(snapshot, path, signal, provider, onDelta) {
     for (const warning of parsed.warnings) if (!snapshot.warnings.includes(warning)) snapshot.warnings.push(warning);
   } else snapshot.warnings.push(...parsed.warnings.map(w => `${path}：${w}`));
   snapshot.files[path] = { content: text, hash: digest, textHash: hash(text), lines: text.split(/\r?\n/).length,
+    ...(parsed.workbook?{workbook:parsed.workbook}:{}),
     extracted: documents.has(extname(path).toLowerCase()), ...(parsed.ocr ? { ocr: parsed.ocr, partial: parsed.partial || false } : {}) };
   snapshot.inputHashes[path] = digest;
   snapshot.snapshotHash = hash(JSON.stringify(snapshot.inputHashes));
@@ -182,6 +184,11 @@ export function projectCoverage(snapshot) {
   const excluded = files.filter(([, item]) => !item.readable).map(([path, item]) => ({ path, reason: item.reason || '不支持此格式' }));
   const incomplete = evidence.filter(e => {
     if (snapshot.files[e.path]?.partial) return true;
+    if(e.textRanges){
+      let end=0;
+      for(const [start,stop] of e.textRanges.toSorted((a,b)=>a[0]-b[0])){if(start>end)return true;end=Math.max(end,stop);}
+      return end<(snapshot.files[e.path]?.content.length||Infinity);
+    }
     const ranges = (e.ranges || [{ start: e.start, end: e.end }]).toSorted((a, b) => a.start - b.start);
     let end = 0;
     for (const range of ranges) { if (range.start > end + 1) return true; end = Math.max(end, range.end); }
@@ -254,51 +261,28 @@ export async function prepareDocuments(snapshot, signal, send = () => {}, provid
   snapshot.snapshotHash = hash(JSON.stringify(snapshot.inputHashes));
 }
 
-export function documentFacts(snapshot) {
-  const evidence = [];
-  const files = [];
-  let remaining = Object.values(snapshot.files).some(file => file.ocr) ? 12000 : 60000;
-  for (const [path, file] of Object.entries(snapshot.files)) {
-    if (!remaining || files.length >= 45) break;
-    const lines = file.content.split('\n');
-    const selected = [];
-    let length = 0;
-    for (const line of lines) {
-      if (length + line.length + 1 > Math.min(12000, remaining)) break;
-      selected.push(line); length += line.length + 1;
-    }
-    if (!selected.length) continue;
-    remaining -= length;
-    cite(evidence, path, file, 1, selected.length);
-    files.push({ ...evidence.at(-1), excerpt: selected.join('\n') });
-  }
+export function documentFacts(snapshot,options={}) {
+  const files=sourceContext(Object.entries(snapshot.files).slice(0,45).map(([path,file],index)=>[
+    {id:`E${index+1}`,path,hash:file.hash,label:path,extracted:file.extracted,...(file.ocr?{ocr:file.ocr}:{})},file]),options);
+  const evidence=files.filter(file=>file.providedCharacters>0).map(({excerpt,...source})=>source);
   snapshot.evidence = evidence;
   const warnings = [...snapshot.warnings];
-  if (Object.values(snapshot.files).some(file => file.ocr)) warnings.push('含图片 OCR 的初始正文合计最多 12000 字符；其他已解析文字需通过 read_file 按需读取，不代表已经通读。');
+  if(files.some(file=>!file.textComplete))warnings.push('正文超过当前模型上下文预算，已明确标记未提供部分；工作表清单来自完整解析结果，需用 read_file 继续读取，不代表已通读。');
   return { evidence, files, warnings, sourceMode: 'directory' };
 }
-export async function projectTool(name, args, snapshot, evidence, signal, provider) {
+export async function projectTool(name, args, snapshot, evidence, signal, provider,options={}) {
   checkAbort(signal);
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('工具参数须为对象');
   if (name === 'calculator') return calculate(args.expressions ?? args.expression);
   if (name === 'read_file') {
     const path = localPath(args.path ?? evidence.find((e) => e.id === args.evidenceId)?.path);
     const file = await content(snapshot, path, signal, provider);
-    const lines = file.content.split(/\r?\n/);
-    const start = bounded(args.startLine, 1, Math.max(1, lines.length + 1));
-    if (start > lines.length) throw new Error(`起始行超出文件范围，共 ${lines.length} 行`);
-    const count = bounded(args.lineCount, 100, 200);
-    const selected = [];
-    let chars = 0;
-    for (const line of lines.slice(start - 1, start - 1 + count)) {
-      if (chars + line.length > 16000 && selected.length) break;
-      if (line.length > 16000) throw new Error('单行超过 16000 字符，请用 search_text 定位内容');
-      selected.push(line); chars += line.length + 1;
-    }
-    const end = start + selected.length - 1;
-    return { path, evidenceId: cite(evidence, path, file, start, end), startLine: start, endLine: end, totalLines: lines.length,
+    const page=readTextPage(file.content,args,options.maxTokens);
+    const evidenceId=cite(evidence,path,file,page.startLine,page.endLine);
+    addTextRange(evidence.find(source=>source.id===evidenceId),page);
+    return { path,evidenceId,...page,...(file.workbook?{workbook:file.workbook}:{}),
       ...(file.ocr ? { ocr: file.ocr, note: '图片 OCR 识别文字，金额、日期和表格列需对照原图核验' } : {}),
-      text: selected.join('\n'), hasMore: end < lines.length, nextStartLine: end < lines.length ? end + 1 : null };
+    };
   }
   const dir = localPath(args.path ?? '.');
   if (dir !== '.' && snapshot.index[dir]?.type !== 'directory') throw new Error(`目录未索引：${dir}。请用 list_directory 确认路径。`);
