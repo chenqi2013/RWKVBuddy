@@ -111,14 +111,17 @@ readline.createInterface({input:process.stdin}).on('line',line=>{const c=JSON.pa
       expect(agent.connected, true);
       expect(agent.htmlPageCount, 1);
       expect(agent.htmlMaxCharacters, 8000);
+      expect(agent.htmlBindData, true);
       agent.setHtmlPageCount(5);
       agent.setHtmlMaxCharacters(12000);
+      agent.setHtmlBindData(false);
       await agent.savePreferences();
       final savedLengthSettings = jsonDecode(
         await File('${root.path}/settings.json').readAsString(),
       );
       expect(savedLengthSettings['htmlMaxCharacters'], 12000);
       expect(savedLengthSettings['htmlLengthPolicyVersion'], 2);
+      expect(savedLengthSettings['htmlBindData'], false);
       expect(
         jsonDecode(
           await File('${root.path}/settings.json').readAsString(),
@@ -135,6 +138,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{const c=JSON.pa
       expect(agent.connected, true);
       expect(agent.htmlPageCount, 5);
       expect(agent.htmlMaxCharacters, 12000);
+      expect(agent.htmlBindData, false);
       expect(agent.workerConnection!['workerConcurrency'], 6);
       expect(agent.workerConnection!['workerTransport'], 'chat');
       agent.start('分别整理资料');
@@ -146,6 +150,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{const c=JSON.pa
       expect(command['htmlConfig']['workerConcurrency'], 6);
       expect(command['htmlPageCount'], 5);
       expect(command['htmlMaxCharacters'], 12000);
+      expect(command['htmlBindData'], false);
       expect(command['config']['model'], 'vision-main');
     },
   );
@@ -174,6 +179,13 @@ readline.createInterface({input:process.stdin}).on('line',line=>{const c=JSON.pa
       expect(find.text('根据问题按需生成网页'), findsOneWidget);
       expect(find.textContaining('本次上限 8000 字符'), findsOneWidget);
       expect(find.textContaining('Top K 500'), findsOneWidget);
+      final bindingSwitch = find.byKey(const Key('html-bind-data'));
+      await tester.ensureVisible(bindingSwitch);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(bindingSwitch).value, true);
+      await tester.tap(bindingSwitch);
+      await tester.pumpAndSettle();
+      expect(agent.htmlBindData, false);
       final countSelector = find.byKey(const Key('html-page-count'));
       await tester.ensureVisible(countSelector);
       await tester.pumpAndSettle();
@@ -204,6 +216,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{const c=JSON.pa
         tester.widget<DropdownButton<int>>(limitSelector).onChanged,
         isNull,
       );
+      expect(tester.widget<SwitchListTile>(bindingSwitch).onChanged, isNull);
       agent.busy = false;
       agent.update();
       await tester.pump();
@@ -240,12 +253,15 @@ readline.createInterface({input:process.stdin}).on('line',line=>{const c=JSON.pa
       agent.start('生成网页');
       expect(agent.commands.last['htmlPageCount'], 1);
       expect(agent.commands.last['htmlMaxCharacters'], 8000);
+      expect(agent.commands.last['htmlBindData'], true);
       agent.busy = false;
       agent.setHtmlPageCount(4);
       agent.setHtmlMaxCharacters(24000);
+      agent.setHtmlBindData(false);
       agent.start('再做一份');
       expect(agent.commands.last['htmlPageCount'], 4);
       expect(agent.commands.last['htmlMaxCharacters'], 24000);
+      expect(agent.commands.last['htmlBindData'], false);
       agent.busy = false;
       agent.setHtmlPageCount(2);
       agent.setHtmlMaxCharacters(8000);
@@ -254,6 +270,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{const c=JSON.pa
       expect(agent.commands.last['type'], 'html.retry');
       expect(agent.commands.last['htmlPageCount'], 2);
       expect(agent.commands.last['htmlMaxCharacters'], 8000);
+      expect(agent.commands.last['htmlBindData'], false);
       expect(agent.config['model'], 'vision-main');
     },
   );

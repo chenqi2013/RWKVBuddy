@@ -7,10 +7,11 @@ import {sourceTokenBudget,sourceContext,compactReadHistory} from './source-conte
 import { normalizeTeam, teamSpeakers } from './team.mjs';
 import { Provider, MAX_OUTPUT_TOKENS } from './provider.mjs';
 import { webpageIntent } from './webpage-intent.mjs';
-import { RwkvHtml, htmlSettings, htmlLimits, HTML_TEMPLATE_REVISION, resolveHtmlPageCount, resolveHtmlMaxCharacters, saveHtmlPage, extractHtml } from './rwkv-html.mjs';
+import { RwkvHtml, htmlSettings, reportLayoutSettings, htmlLimits, HTML_TEMPLATE_REVISION, resolveHtmlPageCount, resolveHtmlMaxCharacters, saveHtmlPage, extractHtml } from './rwkv-html.mjs';
 import { InferenceRouter, withConversation } from './inference-routing.mjs';
 import { scanWorkspace, financeSnapshot, workspaceFacts, money, hash } from './workspace.mjs';
 import { readAttachments } from './attachments.mjs';
+import {prepareDataReport,dataReportDesign,renderDataReport,validDataReportDesign,verifyDataReport} from './data-report.mjs';
 import { analysisTool } from './analysis-tools.mjs';
 import { createDeliverables, deliveryInstruction } from './deliverables.mjs';
 import { modelProgress } from './model-progress.mjs';
@@ -420,14 +421,57 @@ export class AgentRun {
     if(!this.router)return [this.command.config||{}];
     return override==='cloud'||this.router.mode==='cloud'?[this.router.cloud]:this.router.mode==='hybrid'?[this.router.edge,this.router.cloud]:[this.router.edge];
   }
+  async generateDataReportPage(report,page,update) {
+    checkAbort(this.signal);
+    const baseline=renderDataReport(report),manifest=dataReportDesign(report);
+    page.attempt=1;page.maxAttempts=1;page.documentComplete=true;page.documentCharacters=baseline.length;
+    page.timing={firstContentMs:Date.now()-Date.parse(page.startedAt),firstContentSource:'local-data-report'};
+    this.send({type:'html.preview',runId:this.id,payload:{pageIndex:page.pageIndex,html:baseline,verified:false}});
+    update();
+    let design='',result,lastPreview=baseline;
+    try {
+      const operation=()=>this.trace(null,'html',this.htmlConfig.model,
+        {pageIndex:page.pageIndex,attempt:1,purpose:'data-report-layout',answer:this.state.answer,manifest,
+          settings:reportLayoutSettings(this.htmlConfig,page.maxCharacters),maxCharacters:Math.min(2400,page.maxCharacters)},
+        async onDelta=>{
+          const generated=await this.htmlGenerator.generate(this.state.question,this.state.answer,this.signal,(length,output,status)=>{
+            onDelta(length,output,status);page.characters=length;page.generation=status.generation;
+            if(status.timing)page.timing={...status.timing,...page.timing};
+            if(status.previewHtml&&validDataReportDesign(report,status.previewHtml)){
+              const preview=renderDataReport(report,status.previewHtml);
+              if(preview!==lastPreview){lastPreview=preview;this.send({type:'html.preview',runId:this.id,payload:{pageIndex:page.pageIndex,html:preview,verified:false}});}
+            }
+            update();
+          },'',{maxCharacters:page.maxCharacters,reportDesign:manifest});
+          if(generated.html.length>Math.min(2400,page.maxCharacters)||!extractHtml(generated.html)||!validDataReportDesign(report,generated.html))throw Object.assign(new Error('模型未提供完整有效的报告排版方案'),{code:'HTML_LAYOUT_INVALID'});
+          return generated;
+        });
+      result=await(this.router?this.router.execute(this.htmlSelection,operation):operation());
+      design=result.html;page.layoutSource='model';
+    }catch(error){
+      if(this.signal.aborted)throw error;
+      page.layoutSource='default';page.designFallback=true;page.designError=error.message;
+      this.event('html.design_fallback',{pageIndex:page.pageIndex,message:'模型排版未完成，已使用保留完整原文与图表的默认布局'});
+    }
+    const html=design?renderDataReport(report,design):baseline;
+    page.review=verifyDataReport(html,report,design);page.documentCharacters=html.length;
+    const file=await saveHtmlPage(html,this.directory,this.signal,page.pageIndex+1);
+    this.state.deliverables.push(file);
+    Object.assign(page,{status:'completed',finishedAt:new Date().toISOString(),fileId:file.id});
+    this.send({type:'html.preview',runId:this.id,payload:{pageIndex:page.pageIndex,html,verified:true}});
+    this.event('files.created',{files:this.state.deliverables,summary:'原文与图表报告已生成'});update();
+  }
   async generateHtml() {
     const maxCharacters=resolveHtmlMaxCharacters(this.command?.htmlMaxCharacters??this.state.htmlGeneration?.maxCharacters);
+    const dataReport=this.command?.htmlBindData!==false?prepareDataReport(this.state.answer):null;
+    const bound=Boolean(dataReport?.dataBearing);
     if (this.router) {
-      this.htmlSelection = await this.router.select('html',{answer:this.state.answer},{signal:this.signal,requiredOutputTokens:htmlLimits(maxCharacters).maxTokens});
+      this.htmlSelection = await this.router.select('html',{answer:this.state.answer},{signal:this.signal,requiredOutputTokens:bound?768:htmlLimits(maxCharacters).maxTokens});
       this.htmlConfig = this.htmlSelection.config;
       this.htmlGenerator = this.customHtmlGenerator || new RwkvHtml(this.htmlConfig);
     }
-    const settings=htmlSettings(this.htmlConfig,maxCharacters);
+    const settings=bound?reportLayoutSettings(this.htmlConfig,maxCharacters):htmlSettings(this.htmlConfig,maxCharacters);
+    const contentMode=bound?'source-bound':'free-html';
     const pageCount = resolveHtmlPageCount(this.command?.htmlPageCount);
     const answer = this.state.answer;
     const feedback = this.state.htmlGeneration?.error || '';
@@ -440,19 +484,21 @@ export class AgentRun {
     this.event('analysis.completed', { answer, report: answer, reportPath: this.state.reportPath });
     this.state.htmlGeneration = { analysisModel: this.state.routing?.decisions.findLast(d => d.stage === 'analysis')?.model || this.state.htmlGeneration?.analysisModel || this.state.connection?.model,
       status: 'running', startedAt, pageCount, decision: this.state.htmlGeneration?.decision,
-      model: this.htmlConfig.model,maxCharacters, characters: 0, documentComplete: false, contentMode: 'free-html', error: '', settings, templateRevision: HTML_TEMPLATE_REVISION,
-      pages: Array.from({ length: pageCount }, (_, pageIndex) => ({ pageIndex, model: this.htmlConfig.model,maxCharacters, status: 'running', characters: 0, contentMode: 'free-html', startedAt })) };
+      model: this.htmlConfig.model,maxCharacters,dataBindingEnabled:this.command?.htmlBindData!==false, characters: 0, documentComplete: false, contentMode, error: '', settings, templateRevision: HTML_TEMPLATE_REVISION,
+      pages: Array.from({ length: pageCount }, (_, pageIndex) => ({ pageIndex, model: this.htmlConfig.model,maxCharacters, status: 'running', characters: 0, contentMode, startedAt })) };
     this.event('html.updated', this.state.htmlGeneration);
     const stage = this.state.htmlGeneration;
     const update = () => {
       stage.characters = stage.pages.reduce((sum, p) => sum + p.characters, 0);
       stage.completedCount = stage.pages.filter(p => p.status === 'completed').length;
       stage.fileId = stage.pages.find(p => p.fileId)?.fileId;
+      if(bound){stage.documentCharacters=stage.pages.reduce((sum,p)=>sum+(p.documentCharacters||0),0);stage.designFallback=stage.pages.some(p=>p.designFallback);}
       this.event('html.updated', stage);
     };
     await Promise.all(stage.pages.map(async page => {
       const pageIndex = page.pageIndex;
       try {
+      if(bound){await this.generateDataReportPage(dataReport,page,update);return;}
       let result;
       let selection=this.htmlSelection;
       let config=this.htmlConfig;
@@ -476,7 +522,7 @@ export class AgentRun {
                 update();
               }, attemptFeedback,{maxCharacters});
               if (!extractHtml(generated.html)) throw Object.assign(new Error('网页模型未提交完整 HTML；分析答案已保留'), { code: 'HTML_INCOMPLETE' });
-              if(generated.html.length>maxCharacters)throw Object.assign(new Error(`网页超过 ${maxCharacters} 字符上限；请在设置中调整“单页长度上限”后重试，分析答案已保留`),{code:'HTML_OUTPUT_TOO_LARGE'});
+              if(generated.html.length>maxCharacters)throw Object.assign(new Error(`网页超过 ${maxCharacters} 字符上限；请在设置中调整“模型输出长度上限”后重试，分析答案已保留`),{code:'HTML_OUTPUT_TOO_LARGE'});
               return generated;
             });
           result=await(this.router?this.router.execute(selection,operation):operation());
@@ -519,7 +565,7 @@ export class AgentRun {
     }));
     stage.status = stage.completedCount === pageCount ? 'completed' : this.signal.aborted ? 'cancelled' : stage.completedCount ? 'partial' : 'failed';
     stage.documentComplete = stage.pages.some(p => p.documentComplete);
-    stage.review = { valid: stage.completedCount > 0, method: 'html-structure', contentChecked: false };
+    stage.review = bound?{valid:stage.completedCount>0,method:'analysis-source-binding',sourceHash:dataReport.sourceHash,contentChecked:true,rawDataChecked:false}:{ valid: stage.completedCount > 0, method: 'html-structure', contentChecked: false };
     stage.error = stage.pages.filter(p => p.error).map(p => `网页 ${p.pageIndex + 1}：${p.error}`).join('；');
     stage.finishedAt = new Date().toISOString();
     update();
@@ -529,7 +575,7 @@ export class AgentRun {
     Object.assign(run, { id: state.id, directory, state, send, seq: Math.max(0, ...(state.events || []).map(e => e.seq || 0)),
       controller: new AbortController(), htmlConfig: config, htmlGenerator: options.htmlGenerator || new RwkvHtml(config) });
     run.modelPool = new Pool(1);
-    run.command = { config: options.config || {}, htmlPageCount: options.htmlPageCount,htmlMaxCharacters:options.htmlMaxCharacters??state.htmlGeneration?.maxCharacters };
+    run.command = { config: options.config || {}, htmlPageCount: options.htmlPageCount,htmlMaxCharacters:options.htmlMaxCharacters??state.htmlGeneration?.maxCharacters,htmlBindData:options.htmlBindData??state.htmlGeneration?.dataBindingEnabled??true };
     run.provider = options.provider || new Provider(withConversation(options.config || {}, state.conversationId || state.id), run.modelPool, options.nativeModels);
     run.htmlConfig = withConversation(config, state.conversationId || state.id);
     run.htmlGenerator = options.htmlGenerator || new RwkvHtml(run.htmlConfig);

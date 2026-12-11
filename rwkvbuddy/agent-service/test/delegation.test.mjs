@@ -67,7 +67,7 @@ test('free generation retains model CSS, scripts and markup while preserving the
  const root=await setup(t),events=[];let calls=0;
  const source='## 整体月度数据\n\n| 月份 | 销售额 |\n|---|---|\n| 2026-11 | 2,780,000 |\n\n华东销售额约0.78M。\n\n说明：估算值不应作为最终财务结论。';
  const raw='<!DOCTYPE html><html><head><style>.dashboard{display:grid;gap:30px}</style></head><body><main class="dashboard"><h1>整体月度数据</h1><p>销售额2,780,000</p><button id="chart">切换图表</button></main><script>document.getElementById("chart").onclick=()=>{};</script></body></html>';
- const run=new AgentRun(command,root,e=>events.push(e),{provider:{generate:async()=>{calls++;return {answer:source};}},htmlGenerator:{generate:async(_q,_a,_s,onDelta)=>{onDelta(raw.length,'',{previewHtml:raw});return {html:raw};}}});
+ const run=new AgentRun({...command,htmlBindData:false},root,e=>events.push(e),{provider:{generate:async()=>{calls++;return {answer:source};}},htmlGenerator:{generate:async(_q,_a,_s,onDelta)=>{onDelta(raw.length,'',{previewHtml:raw});return {html:raw};}}});
  const state=await run.execute();assert.equal(state.htmlGeneration.status,'completed',state.htmlGeneration.error);assert.equal(calls,1);
  const pages=events.filter(e=>e.type==='html.preview').map(e=>e.payload.html);pages.push(await readFile(state.deliverables[0].path,'utf8'));
  for(const page of pages)assert.equal(page,raw);

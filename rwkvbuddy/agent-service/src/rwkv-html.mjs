@@ -7,7 +7,7 @@ import { mkdir, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 
 // Keep sampling independent from the report-layout prompt version.
-export const HTML_TEMPLATE_REVISION = 'albatross-dashboard-v13-compact';
+export const HTML_TEMPLATE_REVISION = 'albatross-dashboard-v14-data-report';
 export const HTML_CHARACTER_LIMITS = Object.freeze([8000,12000,16000,24000]);
 export const DEFAULT_HTML_MAX_CHARACTERS = 8000;
 export const HTML_EARLY_CONTENT_LIMIT = 1500;
@@ -15,6 +15,7 @@ export const HTML_EARLY_CONTENT_LIMIT = 1500;
 // of output tokens spent before the report. The model owns all report content.
 export const HTML_BASE_CSS = 'body{margin:0;background:#f6f9fc;color:#172033;font:15px/1.6 system-ui}main{max-width:1120px;margin:auto;padding:24px}header,section,.card{background:#fff;border:1px solid #dbe5f0;border-radius:14px;padding:20px;margin:0 0 16px}h1,h2{color:#1d4ed8;margin:0 0 12px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}.value{font-size:28px;font-weight:700;color:#2563eb}.label,.muted{color:#64748b}table{width:100%;border-collapse:collapse}th,td{padding:8px;text-align:left;border-bottom:1px solid #e2e8f0}svg{display:block;width:100%;height:auto}';
 export const HTML_NATIVE_PREFIX = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>分析报告</title><style>'+HTML_BASE_CSS+'</style></head><body><main><header><h1>';
+export const HTML_LAYOUT_PREFIX = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>报告排版</title></head><body><main data-report-columns="2">';
 export function resolveHtmlMaxCharacters(value) {
   return HTML_CHARACTER_LIMITS.includes(value)?value:DEFAULT_HTML_MAX_CHARACTERS;
 }
@@ -51,9 +52,15 @@ export const CLOUD_HTML_SETTINGS = Object.freeze({ temperature: .2, top_p: .9, m
   presence_penalty: 0, frequency_penalty: 0, enable_thinking: false,
   chat_template_kwargs: { enable_thinking: false }, reasoning_effort: 'none',
   stream: true, stream_options: { include_usage: true } });
+// Layout references repeat HTML attributes by design. Creative full-page
+// penalties punish those repetitions and can make small models invent prose.
+export const REPORT_LAYOUT_SETTINGS = Object.freeze({temperature:.2,top_p:.9,presence_penalty:0,count_penalty:0,penalty_decay:1,max_tokens:768});
 
 export function htmlSettings(config,maxCharacters) {
   return {...(config.htmlTransport==='openai-chat'?CLOUD_HTML_SETTINGS:HTML_SETTINGS),max_tokens:htmlLimits(maxCharacters).maxTokens};
+}
+export function reportLayoutSettings(config,maxCharacters) {
+  return {...htmlSettings(config,maxCharacters),...(config.htmlTransport==='openai-chat'?{max_tokens:768}:REPORT_LAYOUT_SETTINGS)};
 }
 export function htmlRequest(_question, answer, model, feedback = '',options={}) {
   if (typeof answer !== 'string' || !answer.trim()) throw new Error('分析尚未完成，不能生成网页');
@@ -61,6 +68,11 @@ export function htmlRequest(_question, answer, model, feedback = '',options={}) 
   const data = JSON.stringify({ 分析正文: answer });
   const limits=htmlLimits(options.maxCharacters);
   const nativePrefill=options.nativePrefill!==false;
+  if(options.reportDesign){
+    const manifest=JSON.stringify(options.reportDesign);
+    const slots=options.reportDesign.blocks.map(b=>`<section data-report-slot="${b.id}"></section>`).join('');
+    return {contents:[`User: ${HTML_PREFIX} ${HTML_REPORT_INTRO}${data}\n\n正文、金额、表格、指标卡和真实图表已由程序按原分析制作。只排版，不输出正文或图表代码。组件清单：${manifest}\n必须按原顺序保留以下全部引用，重复属性是正确的，不要替换为其他内容：\n${slots}\n使用main的data-report-columns选择1或2列。可在head用<meta name="report-palette" content="blue">选择blue、emerald、indigo或slate。不写CSS、脚本、说明或新事实。${nativePrefill?'接着下面开头输出全部引用，然后用</main></body></html>结束。':'输出完整HTML文档，main中放上述全部引用，然后用</main></body></html>结束。'}总计不超过1500字符。\n\nAssistant: <think></think${nativePrefill?'>\n'+HTML_LAYOUT_PREFIX:''}`],...HTML_SETTINGS,...REPORT_LAYOUT_SETTINGS,model};
+  }
   const compact=`生成顺序与长度要求（优先执行）：
 1. ${nativePrefill?'已提供完整基础样式以及head/body/main/header/h1开头，你正在h1内续写。直接输出真实报告标题文字，闭合h1后立刻写核心结论p，再闭合header。不要重新输出DOCTYPE、html、head、body或Markdown代码围栏。沿用已有main/header/section/.grid/.card/.value/.label/.muted/table/svg样式，布局仍可自由组合。':'前500字符内必须出现body、真实报告标题h1和第一条真实结论。head仅放字符集、viewport和title，禁止在head写style、script、图标或长注释。body/main可用少量短行内样式设置蓝白背景、字体、宽度和留白，让第一屏已经像报告网页。'}
 2. ${nativePrefill?`已提供${HTML_BASE_CSS.length}字符基础CSS，样式已经齐备。不要新增任何style、link、script标签或行内style属性，不要在正文后追加CSS；指标数值用.value，标签用.label，SVG用fill/stroke等图形属性。正文与图表写完后立刻闭合main、body、html，结束输出。`:`先完成可见正文、指标卡、真实图表和数据表，body末尾只写一个精简style，所有CSS合计不超过${feedback?650:800}字符，合并选择器、复用少量class。`}不要CSS重置库、通用组件库、动画、装饰图形、图标库、字体文件、base64资源或依赖JavaScript生成正文。
@@ -134,18 +146,19 @@ export class RwkvHtml {
   }
   async generate(question, answer, signal, onDelta = () => {}, feedback = '',options={}) {
     const limits=htmlLimits(options.maxCharacters??this.config.htmlMaxCharacters);
+    if(options.reportDesign){limits.maxCharacters=Math.min(limits.maxCharacters,2400);limits.maxTokens=768;}
     const nativePrefill=this.config.htmlTransport!=='openai-chat';
-    const template = htmlRequest(question, answer, this.config.model, feedback,{...limits,nativePrefill});
+    const template = htmlRequest(question, answer, this.config.model, feedback,{...limits,nativePrefill,reportDesign:options.reportDesign});
     const { contents, ...settings } = template;
     const body = this.config.htmlTransport === 'openai-chat'
       ? { ...CLOUD_HTML_SETTINGS,max_tokens:limits.maxTokens, model: this.config.model, messages: [
-          { role: 'system', content: '你是中文报告网页设计师。只输出一份完整HTML文档，首行为<!DOCTYPE html>，必须包含head、body并以</body></html>结束。不要Markdown代码围栏、前后说明、占位块、省略号示意、CONTINUE或“后续代码省略”。使用紧凑CSS和实际图表，一次写完所有正文与样式；保留分析中的数据、结论和局限。' },
+          { role: 'system', content: options.reportDesign?'你是报告布局设计师。只输出完整HTML布局，使用清单组件引用，不生成正文、数字、图表、样式或脚本。所有组件按顺序各引用一次，并闭合body和html。':'你是中文报告网页设计师。只输出一份完整HTML文档，首行为<!DOCTYPE html>，必须包含head、body并以</body></html>结束。不要Markdown代码围栏、前后说明、占位块、省略号示意、CONTINUE或“后续代码省略”。使用紧凑CSS和实际图表，一次写完所有正文与样式；保留分析中的数据、结论和局限。' },
           { role: 'user', content: contents[0].replace(/^User: /, '').replace(/\n\nAssistant: <think><\/think$/, '') +
             (feedback ? '\n\n上次网页未完整交付。重新生成更紧凑的完整页面：完整保留已给出的数据、结论和局限，减少装饰性代码和说明，不能续写上次的占位或重复片段。必须闭合body和html标签。' : '') },
         ] }
       : this.config.htmlTransport === 'chat' ? template : { ...settings, prompt: contents[0] };
     const controller = new AbortController();
-    const requestSignal = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(30 * 60 * 1000)]);
+    const requestSignal = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(options.reportDesign?45000:30 * 60 * 1000)]);
     let content = '',modelContent='', completed, done = false, finish = '', generation = {}, lastPublished = 0, lastPreview = 0, reasoningCharacters = 0, sawEvent = false,localFailure;
     const started = Date.now();
     const timing = {};
@@ -176,7 +189,7 @@ export class RwkvHtml {
       // Accept a model that restarts with a full document; do not nest it inside
       // the continuation scaffold. Split protocol prefixes may arrive separately.
       const restarted=/^\s*(?:```(?:html)?\s*)?<(?:!doctype\s+html\b|html\b)/i.test(visibleHtml(modelContent));
-      content=(nativePrefill&&modelContent&&!restarted?HTML_NATIVE_PREFIX:'')+modelContent;
+      content=(nativePrefill&&modelContent&&!restarted?(options.reportDesign?HTML_LAYOUT_PREFIX:HTML_NATIVE_PREFIX):'')+modelContent;
       if (content && timing.firstOutputMs == null) timing.firstOutputMs = Date.now() - started;
       const count = event.rwkv?.generated_tokens;
       generation = metrics.update({ ...event, ...(Number.isSafeInteger(count) ? { usage: { ...event.usage, completion_tokens: count } } : {}) });
@@ -188,8 +201,8 @@ export class RwkvHtml {
       const bodyAt = /<body\b[^>]*>/i.exec(draft);
       const firstContent = timing.firstContentMs == null && bodyAt && webpageText(draft.slice(bodyAt.index + bodyAt[0].length));
       if((completed?.length||content.length)>limits.maxCharacters)
-        fail(`网页超过 ${limits.maxCharacters} 字符上限；请在设置中调整“单页长度上限”后重试，分析答案已保留`,'HTML_OUTPUT_TOO_LARGE');
-      if(timing.firstContentMs==null&&!firstContent&&content.length>HTML_EARLY_CONTENT_LIMIT)
+        fail(`网页超过 ${limits.maxCharacters} 字符上限；请在设置中调整“模型输出长度上限”后重试，分析答案已保留`,'HTML_OUTPUT_TOO_LARGE');
+      if(!options.reportDesign&&timing.firstContentMs==null&&!firstContent&&content.length>HTML_EARLY_CONTENT_LIMIT)
         fail('网页开头样式或空结构过长，未按正文优先格式生成；分析答案已保留','HTML_PREFACE_TOO_LONG');
       if (firstContent) Object.assign(timing, { firstContentMs: Date.now() - started,
         firstContentCharacters: content.length });

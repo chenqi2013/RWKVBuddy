@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { RwkvHtml, htmlRequest, HTML_SETTINGS, HTML_PREFIX, HTML_NATIVE_PREFIX,HTML_BASE_CSS,extractHtml, htmlDraft, resolveHtmlPageCount, htmlOutputRepeats,resolveHtmlMaxCharacters,htmlLimits,HTML_EARLY_CONTENT_LIMIT } from '../src/rwkv-html.mjs';
+import { RwkvHtml, htmlRequest, HTML_SETTINGS, HTML_PREFIX, HTML_NATIVE_PREFIX,HTML_LAYOUT_PREFIX,HTML_BASE_CSS,extractHtml, htmlDraft, resolveHtmlPageCount, htmlOutputRepeats,resolveHtmlMaxCharacters,htmlLimits,HTML_EARLY_CONTENT_LIMIT } from '../src/rwkv-html.mjs';
 const html='<!DOCTYPE html><html><head><title>测试</title></head><body><p>收入120000</p></body></html>';
 
 test('page count defaults to one and accepts only integers from one to five',()=>{
@@ -174,6 +174,28 @@ test('native continuation starts at the actual report title using the provided c
  assert.equal(result.html,HTML_NATIVE_PREFIX+continuation);
  assert.ok(result.html.includes(HTML_BASE_CSS));assert.ok(HTML_BASE_CSS.length<800);
  assert.equal(result.timing.firstContentCharacters,HTML_NATIVE_PREFIX.length+4);
+});
+
+test('data-report layout uses a short separate budget and can contain empty source slots without fake visible text',async()=>{
+ const manifest={blocks:Array.from({length:20},(_,i)=>({id:`s${i}`,title:`报告章节${i}`,kind:'section'}))};
+ const slots=manifest.blocks.map(b=>`<section data-report-slot="${b.id}" data-surface="card" data-report-columns="1"></section>`).join('');
+ for(const htmlTransport of ['completions','openai-chat']){
+  const gen=new RwkvHtml({...cloudConfig,htmlTransport},{request:async(_url,{body,onLine})=>{
+   assert.equal(body.max_tokens,768);
+   const user=htmlTransport==='openai-chat'?body.messages[1].content:body.prompt;
+   assert.match(user,/正文、金额、表格、指标卡和真实图表已由程序按原分析制作/);
+   assert.match(user,/data-report-slot/);
+   if(htmlTransport==='completions'){
+    assert.ok(body.prompt.endsWith(HTML_LAYOUT_PREFIX));
+    assert.equal(body.presence_penalty,0);assert.equal(body.count_penalty,0);assert.equal(body.temperature,.2);
+   }
+   const content=htmlTransport==='completions'?slots+'</main></body></html>':'<!DOCTYPE html><html><head></head><body><main>'+slots+'</main></body></html>';
+   assert.ok(content.length>1500);
+   onLine('data: '+JSON.stringify({choices:[htmlTransport==='openai-chat'?{delta:{content}}:{text:content}]}));return {status:200};
+  }});
+  const result=await gen.generate('网页','已完成分析',AbortSignal.timeout(1000),()=>{},'',{reportDesign:manifest});
+  assert.equal((result.html.match(/data-report-slot=/g)||[]).length,20);
+ }
 });
 
 test('a visible report header streams before the late stylesheet and full styling remains in the saved document',async()=>{

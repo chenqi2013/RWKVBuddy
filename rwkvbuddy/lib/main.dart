@@ -2026,8 +2026,15 @@ class _WorkspacePageState extends State<WorkspacePage>
             Text(label, style: const TextStyle(fontSize: 12, color: muted)),
             if (status == 'running')
               Text(
-                '已生成 ${stage['characters'] ?? 0} 字符 · ${stage['model'] ?? 'RWKV'}',
+                stage['contentMode'] == 'source-bound'
+                    ? '原文与图表已就绪 · 排版代码 ${stage['characters'] ?? 0} 字符 · ${stage['model'] ?? 'RWKV'}'
+                    : '已生成 ${stage['characters'] ?? 0} 字符 · ${stage['model'] ?? 'RWKV'}',
                 style: const TextStyle(fontSize: 11, color: muted),
+              ),
+            if (stage['designFallback'] == true)
+              const Text(
+                '模型排版未完成，已使用保留完整原文与图表的默认布局。',
+                style: TextStyle(fontSize: 11, color: muted),
               ),
             if (status == 'running' && (stage['attempt'] as num? ?? 1) > 1)
               const Text(

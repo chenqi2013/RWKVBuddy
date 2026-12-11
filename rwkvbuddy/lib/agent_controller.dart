@@ -270,6 +270,14 @@ class AgentController extends ChangeNotifier {
 
   int htmlPageCount = 1;
   int htmlMaxCharacters = defaultHtmlMaxCharacters;
+  bool htmlBindData = true;
+
+  void setHtmlBindData(bool value) {
+    if (busy) return;
+    htmlBindData = value;
+    update();
+    unawaited(savePreferences());
+  }
 
   static int _resolveHtmlMaxCharacters(dynamic value) =>
       value is num && htmlCharacterLimits.contains(value)
@@ -1085,6 +1093,7 @@ class AgentController extends ChangeNotifier {
       if (delegateToRwkv) 'htmlConfig': htmlConnection,
       if (delegateToRwkv) 'htmlPageCount': htmlPageCount,
       if (delegateToRwkv) 'htmlMaxCharacters': htmlMaxCharacters,
+      if (delegateToRwkv) 'htmlBindData': htmlBindData,
     });
     if (error.isEmpty) {
       inputsChanged = false;
@@ -1104,6 +1113,7 @@ class AgentController extends ChangeNotifier {
       'routing': routingCommand,
       'htmlPageCount': htmlPageCount,
       'htmlMaxCharacters': htmlMaxCharacters,
+      'htmlBindData': htmlBindData,
       'config': taskConfig,
     });
     update();
@@ -1524,6 +1534,7 @@ class AgentController extends ChangeNotifier {
         htmlMaxCharacters = _resolveHtmlMaxCharacters(
           saved['htmlMaxCharacters'],
         );
+        htmlBindData = saved['htmlBindData'] != false;
         if (saved['htmlLengthPolicyVersion'] != htmlLengthPolicyVersion &&
             htmlMaxCharacters == 12000) {
           htmlMaxCharacters = defaultHtmlMaxCharacters;
@@ -1626,6 +1637,7 @@ class AgentController extends ChangeNotifier {
       'htmlPageCount': htmlPageCount,
       'htmlMaxCharacters': htmlMaxCharacters,
       'htmlLengthPolicyVersion': htmlLengthPolicyVersion,
+      'htmlBindData': htmlBindData,
       'workerConnectionId': workerConnectionId,
       'usageComparison': usageComparison,
       'team': team,

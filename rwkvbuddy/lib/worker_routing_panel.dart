@@ -156,6 +156,17 @@ class _WorkerRoutingPanelState extends State<WorkerRoutingPanel> {
                         ),
                 ),
                 const SizedBox(height: 12),
+                SwitchListTile(
+                  key: const Key('html-bind-data'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('保留原文数据与真实图表'),
+                  subtitle: const Text(
+                    '含数据表的报告由本机保留金额、单位和完整表格，并按数值绘图；RWKV 只负责排版。其他网页仍自由生成。',
+                  ),
+                  value: agent.htmlBindData,
+                  onChanged: agent.busy ? null : agent.setHtmlBindData,
+                ),
+                const SizedBox(height: 12),
                 InputDecorator(
                   decoration: const InputDecoration(
                     labelText: '网页生成数量',
@@ -186,9 +197,9 @@ class _WorkerRoutingPanelState extends State<WorkerRoutingPanel> {
                 const SizedBox(height: 16),
                 InputDecorator(
                   decoration: const InputDecoration(
-                    labelText: '单页长度上限',
+                    labelText: '模型输出长度上限',
                     helperText:
-                        '默认 8000 字符，常规报告目标 5000–7000 字符；超限停止，保留原分析，可手动重试。复杂报告可调大。',
+                        '默认 8000 字符。数据报告只生成简短布局，原文和图表本机填入、不计模型输出；自由网页按整页限制。',
                     helperMaxLines: 3,
                   ),
                   child: DropdownButtonHideUnderline(
