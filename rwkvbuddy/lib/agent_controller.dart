@@ -839,6 +839,15 @@ class AgentController extends ChangeNotifier {
           turns.removeWhere((item) => item['id'] == deletedId);
         }
       case 'run.started':
+        // Commit the transition only after the service accepts the follow-up.
+        // A rejected command must leave its parent available for the next try.
+        if (run != null && payload['run']?['parentRunId'] == runId) {
+          turns.add({
+            ...run!,
+            'traces': List<Json>.from(traces),
+            'events': List<Json>.from(events),
+          });
+        }
         if (_webPreview?['followLive'] == true) {
           _webPreviewRevision++;
           _webPreview = null;
@@ -1061,22 +1070,12 @@ class AgentController extends ChangeNotifier {
     notice = '';
     busy = true;
     final parentRunId = runId;
-    if (run != null) {
-      turns.add({
-        ...run!,
-        'traces': List<Json>.from(traces),
-        'events': List<Json>.from(events),
-      });
-    }
     final reuse = parentRunId.isNotEmpty && !inputsChanged;
     final actualSource = sourceMode == 'files'
         ? 'files'
         : workspace.isEmpty
         ? 'text'
         : 'directory';
-    run = null;
-    events = [];
-    traces = [];
     send({
       'type': 'run',
       'question': question.trim(),
@@ -1170,7 +1169,12 @@ class AgentController extends ChangeNotifier {
     update();
   }
 
-  void cancel() => send({'type': 'cancel', 'runId': runId});
+  void cancel() => send({
+    'type': 'cancel',
+    if (run?['status'] == 'running' ||
+        run?['htmlGeneration']?['status'] == 'running')
+      'runId': runId,
+  });
   void pinRun(String id, bool pinned) =>
       send({'type': 'run.pin', 'runId': id, 'pinned': pinned});
   void deleteRun(String id) => send({'type': 'run.delete', 'runId': id});

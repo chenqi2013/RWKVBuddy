@@ -98,4 +98,18 @@ void main() {
     agent.newTask();
     expect(agent.pendingFiles, isEmpty);
   });
+
+  test('a rejected follow-up keeps the same conversation for retry', () {
+    final agent = AttachmentController()..connected = true;
+    addTearDown(agent.dispose);
+    agent.finish('original');
+    agent.failSend = true;
+    agent.start('详细解释第二点');
+    expect(agent.runId, 'original');
+    expect(agent.turns, isEmpty);
+    agent.failSend = false;
+    agent.start('详细解释第二点');
+    expect(agent.commands.single['parentRunId'], 'original');
+    expect(agent.commands.single['reuseInputs'], true);
+  });
 }

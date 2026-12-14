@@ -36,7 +36,7 @@ export function taskBrief(stage,payload={},context={}) {
     role:stage==='analysis'?String(payload.member?.prompt||'').slice(0,500):'',
     materialCount:context.fileCount||payload.project?.coverage?.total||0,
     sample:stage==='html'?String(payload.answer||'').slice(0,1400):stage==='ocr'?'':JSON.stringify(payload.sourceTexts||[]).slice(0,1400),
-    priorAnswer:stage==='analysis'&&Boolean(payload.previousTurn?.report||payload.previousTurn?.answer),
+    priorAnswer:stage==='analysis'&&Boolean(payload.previousTurn?.turns?.at(-1)?.answer||payload.previousTurn?.report||payload.previousTurn?.answer),
     imageCount:payload.images?.length||0};
 }
 export function recoverableRouteError(error) {

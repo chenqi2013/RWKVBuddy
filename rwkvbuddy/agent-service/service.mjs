@@ -3,6 +3,8 @@ import { mkdirSync, existsSync, readFileSync, copyFileSync, writeFileSync, renam
 import { join, resolve, dirname, extname, relative, sep, isAbsolute, basename } from 'node:path';
 import { homedir } from 'node:os';
 import { AgentRun } from './src/engine.mjs';
+import { conversationContext, HISTORY_DEPTH } from './src/conversation.mjs';
+import { reusePageAnswer } from './src/webpage-intent.mjs';
 import { serviceRoot } from './src/runtime.mjs';
 import { documentReaderInfo } from './src/document-limits.mjs';
 import { connection, listModels } from './src/connection.mjs';
@@ -148,7 +150,7 @@ function processCommand(command) {
         const run = savedRun(command.runId);
         const turns = [];
         let parent = run.parentRunId;
-        while (parent && turns.length < 20) {
+        while (parent && turns.length < HISTORY_DEPTH) {
           try {
             const previous = savedRun(parent);
             turns.unshift({ id: previous.id, question: previous.question, answer: previous.answer, report: previous.report, status: previous.status, deliverables: previous.deliverables || [], traces: previous.traces || [], events: previous.events || [], team: previous.team || null, messages: previous.messages || [], tasks: previous.tasks || {}, assignmentSummary: previous.assignmentSummary || '' });
@@ -192,22 +194,11 @@ function processCommand(command) {
         if (typeof command.question !== 'string' || !command.question.trim() || command.question.length > 8000) throw new Error('请输入 1–8000 字的任务指令');
         if (command.parentRunId) {
           const parent = savedRun(command.parentRunId);
-          command.context = { question: parent.question, report: (parent.answer || parent.report || '').slice(0, 16000) };
-          if (parent.team) command.context.discussion = (parent.messages || []).filter(message => message.status === 'completed')
-            .map(({ roleId, name, content }) => ({ roleId, name, content: content.slice(0, 2000) }));
-          const turns = [];
-          let previous = parent;
-          let remaining = 16000;
-          while (previous && turns.length < 12 && remaining > 0) {
-            const answer = (previous.answer || previous.report || '').slice(0, Math.min(5000, remaining));
-            const question = previous.question.slice(0, 2000);
-            turns.unshift({ question, answer });
-            remaining -= question.length + answer.length;
-            try { previous = previous.parentRunId ? savedRun(previous.parentRunId) : null; } catch { break; }
-          }
-          command.context.turns = turns;
+          command.context = conversationContext(parent, savedRun, command);
           command.conversationId = parent.conversationId || parent.id;
           if (command.reuseInputs) {
+            if (!command.team && command.htmlConfig && command.outputMode !== 'files' && reusePageAnswer(command.question, parent))
+              command.pageSourceAnswer = parent.answer;
             const outputSnapshot = join(dataRoot, parent.id, 'outputs.snapshot.json');
             const previousSnapshot = existsSync(outputSnapshot) ? outputSnapshot : join(dataRoot, parent.id, 'inputs.snapshot.json');
             if (!existsSync(previousSnapshot)) throw new Error('该历史任务缺少可复用资料，请重新添加文件');

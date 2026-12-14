@@ -339,6 +339,27 @@ test('invalid JSON retries once in constrained mode and keeps it for subsequent 
   assert.equal(config.jsonOutput, false);
 });
 
+test('a progress-only response retries once with the original history and never becomes the answer', async t => {
+  const root = await scratch(t);
+  const context = {turns:[{question:'代号是紫杉',answer:'收到'}]};
+  for (const recover of [true, false]) {
+    let calls = 0;
+    const provider = {generate: async (instruction, payload) => {
+      assert.deepEqual(payload.previousTurn, context);
+      if (++calls === 2) {
+        assert.match(instruction, /只提交了进度/);
+        if (recover) return {answer:'紫杉'};
+      }
+      return {progress:'正在查看上轮问题'};
+    }};
+    const state = await new AgentRun({question:'代号是什么', sourceMode:'text', mode:'rwkv', context},
+      root, () => {}, {provider}).execute();
+    assert.equal(calls, 2);
+    assert.equal(state.status, recover ? 'completed' : 'failed');
+    assert.equal(state.answer, recover ? '紫杉' : '');
+  }
+});
+
 test('format recovery stops after one retry and never publishes invalid file content', async (t) => {
   const root = await scratch(t);
   for (const jsonOutput of [false, true]) {

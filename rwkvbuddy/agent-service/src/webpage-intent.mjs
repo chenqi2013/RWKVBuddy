@@ -1,3 +1,17 @@
+// An explicit format conversion or a repeat of the last page needs the
+// original answer, not a fresh analysis or a description of a webpage.
+export function reusePageAnswer(question, parent) {
+  if (!parent?.answer?.trim() || !['completed','partial'].includes(parent.status)) return false;
+  const text = question.replace(/\s+/g, '').replace(/[。！!]+$/, '');
+  const request = text.replace(/^(?:请)?(?:帮我|给我|麻烦)?/, '');
+  if (/^(?:把|将)?(?:刚才的?|上面的?|上轮的?|上一轮的?)?(?:分析结果|分析|结论|回答|结果|内容|报告)?(?:重新|再)?(?:生成|输出|做成|转成|转换为|制作|导出)(?:一个|一份|一次|个)?(?:html(?:网页|页面)?|网页|可视化看板)$/i.test(request))
+    return true;
+  const wasPage = parent.htmlGeneration?.decision?.generate === true ||
+    ['completed','partial'].includes(parent.htmlGeneration?.status);
+  return wasPage && !parent.deliverables?.some(file => file.format !== 'html') &&
+    /^(?:再(?:次)?生成(?:一次|一遍|一个|一份)?|重新生成(?:一次|一遍)?|再来一次|重做一次|再做一遍)$/.test(request);
+}
+
 // The user's current request wins over a model recommendation or past turns.
 export function webpageIntent(question, recommendation = false, reason = '') {
   const text = String(question || '').trim();
