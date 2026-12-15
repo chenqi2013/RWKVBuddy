@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'agent_controller.dart';
+import 'workspace_language.dart';
 import 'team_presets.dart';
 import 'agent_templates.dart';
 import 'windows_text_editing.dart';
@@ -29,6 +30,7 @@ Future<Json?> showTeamBuilder(
   context: context,
   barrierColor: Colors.black.withValues(alpha: .25),
   builder: (_) => TeamBuilder(
+    language: agent.uiLanguage,
     initialTeam: create ? null : agent.team,
     library: agent.availableExperts,
     workflows: agent.installedTemplates
@@ -41,10 +43,12 @@ Future<Json?> showTeamBuilder(
 class TeamBuilder extends StatefulWidget {
   const TeamBuilder({
     super.key,
+    this.language = 'zh',
     this.initialTeam,
     this.library = const [],
     this.workflows = const [],
   });
+  final String language;
   final List<Json> workflows;
   final Json? initialTeam;
   final List<Json> library;
@@ -53,6 +57,7 @@ class TeamBuilder extends StatefulWidget {
 }
 
 class _TeamBuilderState extends State<TeamBuilder> {
+  String tr(String s) => ui(widget.language, s);
   final name = TextEditingController();
   final search = TextEditingController();
   final memberName = TextEditingController();
@@ -245,12 +250,12 @@ class _TeamBuilderState extends State<TeamBuilder> {
                   TextButton.icon(
                     onPressed: () => setState(() => preview = null),
                     icon: const Icon(Icons.arrow_back_ios_new, size: 13),
-                    label: const Text('返回列表'),
+                    label: Text(tr('返回列表')),
                   )
                 else
                   Expanded(
                     child: Text(
-                      widget.initialTeam == null ? '新建群聊' : '编辑群聊',
+                      tr(widget.initialTeam == null ? '新建群聊' : '编辑群聊'),
                       style: const TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.w600,
@@ -271,9 +276,9 @@ class _TeamBuilderState extends State<TeamBuilder> {
               padding: const EdgeInsets.symmetric(horizontal: 24),
               child: Row(
                 children: [
-                  _tab('选择预设团队', 1),
+                  _tab(tr('选择预设团队'), 1),
                   const SizedBox(width: 26),
-                  _tab('自定义配置', 0),
+                  _tab(tr('自定义配置'), 0),
                 ],
               ),
             ),
@@ -294,8 +299,8 @@ class _TeamBuilderState extends State<TeamBuilder> {
                     error.isNotEmpty
                         ? error
                         : preview != null
-                        ? '可在使用模板后调整成员与职责'
-                        : '每位成员共享所选本地资料，主持人自动加入并汇总',
+                        ? tr('可在使用模板后调整成员与职责')
+                        : tr('每位成员共享所选本地资料，主持人自动加入并汇总'),
                     maxLines: 2,
                     style: TextStyle(
                       fontSize: 11,
@@ -306,7 +311,7 @@ class _TeamBuilderState extends State<TeamBuilder> {
                 const SizedBox(width: 12),
                 TextButton(
                   onPressed: () => Navigator.pop(context),
-                  child: const Text('取消'),
+                  child: Text(tr('取消')),
                 ),
                 const SizedBox(width: 8),
                 FilledButton(
@@ -341,10 +346,10 @@ class _TeamBuilderState extends State<TeamBuilder> {
                   ),
                   child: Text(
                     preview != null
-                        ? '使用该团队模板'
+                        ? tr('使用该团队模板')
                         : widget.initialTeam == null
-                        ? '创建群聊'
-                        : '保存团队',
+                        ? tr('创建群聊')
+                        : tr('保存团队'),
                   ),
                 ),
               ],
@@ -371,7 +376,7 @@ class _TeamBuilderState extends State<TeamBuilder> {
         ),
       ),
       child: Text(
-        title,
+        tr(title),
         style: TextStyle(
           fontSize: 13,
           fontWeight: tab == value ? FontWeight.w600 : FontWeight.normal,
@@ -393,11 +398,11 @@ class _TeamBuilderState extends State<TeamBuilder> {
             controller: name,
             maxLength: 40,
             style: const TextStyle(fontSize: 13),
-            decoration: _input('为团队起一个名称'),
+            decoration: _input(tr('为团队起一个名称')),
           ),
         ),
         const SizedBox(height: 22),
-        _label('发言模式'),
+        _label(tr('发言模式')),
         if (constraints.maxWidth < 550) ...[
           _modeCard('parallel', '自由发言', '所有专家独立分析资料，按并发配置同时进行，主持人最后汇总。'),
           const SizedBox(height: 10),
@@ -432,7 +437,7 @@ class _TeamBuilderState extends State<TeamBuilder> {
             ),
           ),
         const SizedBox(height: 22),
-        _label('添加成员'),
+        _label(tr('添加成员')),
       ];
       if (narrow) {
         return SingleChildScrollView(
@@ -493,7 +498,7 @@ class _TeamBuilderState extends State<TeamBuilder> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  title,
+                  tr(title),
                   style: const TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
@@ -501,7 +506,7 @@ class _TeamBuilderState extends State<TeamBuilder> {
                 ),
                 const SizedBox(height: 5),
                 Text(
-                  description,
+                  tr(description),
                   style: const TextStyle(
                     fontSize: 11,
                     height: 1.6,
@@ -941,7 +946,7 @@ class _TeamBuilderState extends State<TeamBuilder> {
             style: const TextStyle(fontSize: 12, color: _muted, height: 1.8),
           ),
           const SizedBox(height: 30),
-          _label('发言模式'),
+          _label(tr('发言模式')),
           Container(
             padding: const EdgeInsets.all(18),
             decoration: BoxDecoration(
@@ -959,14 +964,11 @@ class _TeamBuilderState extends State<TeamBuilder> {
                   ),
                 ),
                 const SizedBox(height: 6),
-                Text(
-                  switch (preset['speakingMode']) {
-                    'assigned' => '主持人按问题分配任务，相关专家分析后统一汇总。',
-                    'sequential' => '专家按下方顺序接续处理，每位都能看到前面成员的结果，最后由主持人汇总。',
-                    _ => '专家独立分析同一批本地资料，主持人汇总各方结论。',
-                  },
-                  style: const TextStyle(fontSize: 11, color: _muted),
-                ),
+                Text(switch (preset['speakingMode']) {
+                  'assigned' => '主持人按问题分配任务，相关专家分析后统一汇总。',
+                  'sequential' => '专家按下方顺序接续处理，每位都能看到前面成员的结果，最后由主持人汇总。',
+                  _ => '专家独立分析同一批本地资料，主持人汇总各方结论。',
+                }, style: const TextStyle(fontSize: 11, color: _muted)),
               ],
             ),
           ),

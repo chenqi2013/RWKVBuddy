@@ -326,3 +326,15 @@ test('cloud stops placeholder and natural-language loops without rejecting repea
  }});
  assert.equal((await good.generate('网页','原分析',AbortSignal.timeout(1000),()=>{},'',{maxCharacters:12000})).html,valid);
 });
+test('document and general prompts omit finance-specific instructions on both transports',()=>{
+ for(const nativePrefill of [true,false]){
+  for(const reportDesign of [undefined,{kind:'document',blocks:[{id:'s0',title:'说明'}]}]){
+   const prompt=htmlRequest('文件讲什么','这是提示词模板，说明如何解读销售资料。','rwkv','',{nativePrefill,reportDesign}).contents[0];
+   assert.doesNotMatch(prompt,/经营、销售、财务|趋势图|指标卡|分类对比|真实图表/);
+   assert.match(prompt,/文档/);
+   if(reportDesign)assert.match(prompt,/data-report-slot="s0"/);
+  }
+  const regular=htmlRequest('生成网页','公园游览路线和开放时间','rwkv','',{nativePrefill}).contents[0];
+  assert.doesNotMatch(regular,/经营|指标卡|趋势图|分析报告/);
+ }
+});

@@ -1,7 +1,8 @@
 import readline from 'node:readline';
 import { mkdirSync, existsSync, readFileSync, copyFileSync, writeFileSync, renameSync, rmSync, lstatSync } from 'node:fs';
 import { join, resolve, dirname, extname, relative, sep, isAbsolute, basename } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
+import { mkdtempSync, realpathSync } from 'node:fs';
 import { AgentRun } from './src/engine.mjs';
 import { ExternalTools } from './src/external-tools.mjs';
 import { conversationContext, HISTORY_DEPTH } from './src/conversation.mjs';
@@ -24,7 +25,7 @@ import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 const legacyMacRoot = join(homedir(), '.local', 'share', 'RWKVBuddy', 'runs');
-const dataRoot = process.env.RWKVBUDDY_DATA_DIR || (process.platform === 'darwin' && existsSync(legacyMacRoot) ? legacyMacRoot :
+let dataRoot = process.env.RWKVBUDDY_DATA_DIR || (process.platform === 'darwin' && existsSync(legacyMacRoot) ? legacyMacRoot :
   join(process.env.APPDATA || join(homedir(), ...(process.platform === 'darwin' ? ['Library', 'Application Support'] : ['.local', 'share'])), 'RWKVBuddy', 'runs'));
 mkdirSync(dataRoot, { recursive: true });
 // One-time machine-local credential import; never bundled with the app or logged in runs.
@@ -34,13 +35,13 @@ try {
   const profile = JSON.parse(readFileSync(cloudBootstrapPath, 'utf8'));
   if (profile.id === 'rwkv-cloud-shenzhen' && typeof profile.apiKey === 'string') cloudBootstrap = profile;
 } catch {}
-const pinsPath = join(dataRoot, 'pinned-runs.json');
+let pinsPath = join(dataRoot, 'pinned-runs.json');
 let savedPins = [];
 try {
   const value = JSON.parse(readFileSync(pinsPath, 'utf8'));
   if (Array.isArray(value)) savedPins = value.filter(id => typeof id === 'string');
 } catch {}
-const pinnedRuns = new Set(savedPins);
+let pinnedRuns = new Set(savedPins);
 function savePins() {
   writeFileSync(`${pinsPath}.tmp`, JSON.stringify([...pinnedRuns]));
   renameSync(`${pinsPath}.tmp`, pinsPath);
@@ -51,7 +52,32 @@ let shuttingDown = false;
 const send = (event) => { if (!process.stdout.destroyed) process.stdout.write(`${JSON.stringify(event)}\n`); };
 const localModels = new LocalModels(dataRoot, payload => send({ type: 'local.models', payload }));
 const backend = new GufoBackend(join(dirname(dataRoot), 'gufo-backend'), payload => send({ type: 'backend.state', payload }));
-const historyStore = new HistoryStore(dataRoot);
+let historyStore = new HistoryStore(dataRoot);
+const normalSession = {dataRoot,historyStore,pinnedRuns};
+let demoRoot;
+function switchExhibition(action) {
+  if (active) throw new Error('请先停止当前任务');
+  if (!['enter','reset','exit'].includes(action) || (action==='enter')===Boolean(demoRoot))
+    throw new Error('当前演示状态不允许此操作');
+  const parent=realpathSync(tmpdir());
+  if(demoRoot){
+    // Only a directory created by this process, never a client-supplied path.
+    if(dirname(demoRoot)!==parent || !/^buddy-expo-[a-zA-Z0-9]{6}$/.test(basename(demoRoot)) ||
+       lstatSync(demoRoot).isSymbolicLink() || realpathSync(demoRoot)!==demoRoot)
+      throw new Error('演示目录已变化，停止清理');
+    rmSync(demoRoot,{recursive:true,maxRetries:3});
+    demoRoot=undefined;
+    ({dataRoot,historyStore,pinnedRuns}=normalSession);
+    pinsPath=join(dataRoot,'pinned-runs.json');
+  }
+  if(action!=='exit'){
+    demoRoot=mkdtempSync(join(parent,'buddy-expo-'));
+    dataRoot=demoRoot;
+    historyStore=new HistoryStore(dataRoot);
+    pinnedRuns=new Set();
+    pinsPath=join(dataRoot,'pinned-runs.json');
+  }
+}
 const savedRun = (id) => {
   if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw new Error('无效任务 ID');
   const state = JSON.parse(readFileSync(join(dataRoot, id, 'run.json'), 'utf8'));
@@ -83,6 +109,12 @@ function processCommand(command) {
   if (shuttingDown) return;
   try {
     switch (command.type) {
+      case 'exhibition': {
+        let error;
+        try { switchExhibition(command.action); } catch(e) { error=e.message; }
+        send({type:'exhibition.result',payload:{requestId:command.requestId,enabled:Boolean(demoRoot),runs:history(),error}});
+        break;
+      }
       case 'tools.test': {
         const requestId = command.requestId;
         void (async () => {
@@ -208,10 +240,12 @@ function processCommand(command) {
         break;
       }
       case 'run': {
+        if(Boolean(command.exhibition)!==Boolean(demoRoot))throw new Error('演示会话已切换，请重试');
         if (active) throw new Error('已有任务运行中，请先取消或等待完成');
         if (typeof command.question !== 'string' || !command.question.trim() || command.question.length > 8000) throw new Error('请输入 1–8000 字的任务指令');
         if (command.parentRunId) {
           const parent = savedRun(command.parentRunId);
+          if(parent.privateData)command.privateData=true;
           command.context = conversationContext(parent, savedRun, command);
           command.conversationId = parent.conversationId || parent.id;
           if (command.reuseInputs) {
@@ -226,6 +260,7 @@ function processCommand(command) {
             command.workspace = parent.workspace || '';
           }
         }
+        if(command.privateData && command.routing?.mode==='cloud') throw new Error('敏感会话不能发送至云端');
         if (promptWorkspace(command.question)) {
           command.sourceMode = 'text';
         }
@@ -347,6 +382,7 @@ async function shutdown() {
   active?.cancel();
   const backendClosed = backend.close();
   if (activePromise) await activePromise;
+  if(demoRoot)try { switchExhibition('exit'); } catch(e){console.error(e.message);}
   await localModels.close();
   await backendClosed;
   process.exitCode = 0;

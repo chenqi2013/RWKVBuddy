@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'agent_controller.dart';
+import 'workspace_language.dart';
 import 'inference_routing.dart';
 
 class InferenceRoutingPanel extends StatelessWidget {
@@ -26,8 +27,10 @@ class InferenceRoutingPanel extends StatelessWidget {
         .toList();
     return Card(
       child: ExpansionTile(
-        title: const Text('端云路由'),
-        subtitle: Text(inferenceRouteLabel(agent.inferenceRoute)),
+        title: Text(ui(agent.uiLanguage, '端云路由')),
+        subtitle: Text(
+          ui(agent.uiLanguage, inferenceRouteLabel(agent.inferenceRoute)),
+        ),
         children: [
           Padding(
             padding: const EdgeInsets.all(16),
@@ -37,20 +40,20 @@ class InferenceRoutingPanel extends StatelessWidget {
                 SegmentedButton<String>(
                   key: const Key('inference-route-mode'),
                   showSelectedIcon: false,
-                  segments: const [
+                  segments: [
                     ButtonSegment(
                       value: 'edge',
-                      label: Text('全端侧'),
+                      label: Text(ui(agent.uiLanguage, '全端侧')),
                       icon: Icon(Icons.computer_outlined),
                     ),
                     ButtonSegment(
                       value: 'cloud',
-                      label: Text('全云端'),
+                      label: Text(ui(agent.uiLanguage, '全云端')),
                       icon: Icon(Icons.cloud_outlined),
                     ),
                     ButtonSegment(
                       value: 'hybrid',
-                      label: Text('智能混合'),
+                      label: Text(ui(agent.uiLanguage, '智能混合')),
                       icon: Icon(Icons.alt_route),
                     ),
                   ],
@@ -60,12 +63,15 @@ class InferenceRoutingPanel extends StatelessWidget {
                       : (value) => agent.setInferenceRoute(value.single),
                 ),
                 const SizedBox(height: 12),
-                Text(switch (agent.inferenceRoute) {
-                  'cloud' => '分析、群聊角色、图片 OCR 和网页全部使用云端模型。文件解析和计算仍在本机完成。',
-                  'hybrid' =>
-                    '先由端侧模型理解本步骤的实际工作，再结合模型能力、相似任务记录和排队情况选择。端侧输出校验失败时最多升级一次云端；评估和升级用量一并计入。',
-                  _ => '分析、图片 OCR 和网页仅使用本机或局域网 API，不自动切换云端。',
-                }, style: const TextStyle(fontSize: 12)),
+                Text(
+                  ui(agent.uiLanguage, switch (agent.inferenceRoute) {
+                    'cloud' => '分析、群聊角色、图片 OCR 和网页全部使用云端模型。文件解析和计算仍在本机完成。',
+                    'hybrid' =>
+                      '先由端侧模型理解任务，再结合难度和上下文选择模型。敏感资料或云端不可达时仅使用端侧，可在顶部点击锁图标主动标记。',
+                    _ => '分析、图片 OCR 和网页仅使用本机或局域网 API，不自动切换云端。',
+                  }),
+                  style: const TextStyle(fontSize: 12),
+                ),
                 if (agent.inferenceRoute != 'cloud') ...[
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
@@ -77,7 +83,9 @@ class InferenceRoutingPanel extends StatelessWidget {
                         ? agent.activeConnectionId
                         : null,
                     isExpanded: true,
-                    decoration: const InputDecoration(labelText: '端侧主模型'),
+                    decoration: InputDecoration(
+                      labelText: ui(agent.uiLanguage, '端侧主模型'),
+                    ),
                     items: [
                       for (final p in edgeProfiles)
                         DropdownMenuItem(
@@ -105,7 +113,9 @@ class InferenceRoutingPanel extends StatelessWidget {
                       ? agent.cloudConnectionId
                       : null,
                   isExpanded: true,
-                  decoration: const InputDecoration(labelText: '云端模型连接'),
+                  decoration: InputDecoration(
+                    labelText: ui(agent.uiLanguage, '云端模型连接'),
+                  ),
                   items: [
                     for (final p in cloudProfiles)
                       DropdownMenuItem(
@@ -132,7 +142,7 @@ class InferenceRoutingPanel extends StatelessWidget {
                             agent.cloudConnection ?? {...cloudRoutingPreset},
                           ),
                     icon: const Icon(Icons.settings_outlined, size: 16),
-                    label: const Text('配置云端连接'),
+                    label: Text(ui(agent.uiLanguage, '配置云端连接')),
                   ),
                 ),
               ],

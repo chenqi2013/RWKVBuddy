@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'agent_controller.dart';
+import 'workspace_language.dart';
 
 class ToolApproval extends StatelessWidget {
   const ToolApproval({super.key, required this.agent, required this.request});
@@ -13,7 +14,9 @@ class ToolApproval extends StatelessWidget {
     final external = (request['name'] as String).startsWith('mcp.');
     return AlertDialog(
       icon: const Icon(Icons.gpp_maybe_outlined, color: Color(0xffb35328)),
-      title: Text('安全确认 · ${request['action']}'),
+      title: Text(
+        '${ui(agent.uiLanguage, '安全确认')} · ${ui(agent.uiLanguage, request['action'])}',
+      ),
       content: SizedBox(
         width: 540,
         child: SingleChildScrollView(
@@ -29,8 +32,14 @@ class ToolApproval extends StatelessWidget {
               const SizedBox(height: 12),
               Text(
                 external
-                    ? '下列参数会发送到此服务，可能修改外部数据。仅在信任服务且参数符合预期时允许。'
-                    : '请核对文件路径和操作内容。覆盖将替换原文，删除会将原文件改名暂存到同一目录。',
+                    ? ui(
+                        agent.uiLanguage,
+                        '下列参数会发送到此服务，可能修改外部数据。仅在信任服务且参数符合预期时允许。',
+                      )
+                    : ui(
+                        agent.uiLanguage,
+                        '请核对文件路径和操作内容。覆盖将替换原文，删除会将原文件改名暂存到同一目录。',
+                      ),
               ),
               const SizedBox(height: 12),
               Container(
@@ -42,7 +51,7 @@ class ToolApproval extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 12),
-              const Text('仅对本次操作生效，2 分钟未确认将自动拒绝。'),
+              Text(ui(agent.uiLanguage, '仅对本次操作生效，2 分钟未确认将自动拒绝。')),
             ],
           ),
         ),
@@ -51,11 +60,11 @@ class ToolApproval extends StatelessWidget {
         TextButton(
           autofocus: true,
           onPressed: () => agent.decideTool(request, false),
-          child: const Text('拒绝'),
+          child: Text(ui(agent.uiLanguage, '拒绝')),
         ),
         FilledButton(
           onPressed: () => agent.decideTool(request, true),
-          child: const Text('仅允许本次'),
+          child: Text(ui(agent.uiLanguage, '仅允许本次')),
         ),
       ],
     );
@@ -145,19 +154,27 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('外部工具'),
+    title: Text(ui(agent.uiLanguage, '外部工具')),
     content: SizedBox(
       width: 570,
       child: SingleChildScrollView(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text('只对当前对话启用。切换任务后自动关闭。工具结果会交给当前路由选择的模型，使用云端时请确认资料可外发。'),
+            Text(
+              ui(
+                agent.uiLanguage,
+                '只对当前对话启用。切换任务后自动关闭。工具结果会交给当前路由选择的模型，使用云端时请确认资料可外发。',
+              ),
+            ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('本地知识库与文件'),
-              subtitle: const Text(
-                '检索和读取 UTF-8 文本，支持 TXT、MD、CSV、TSV，单个文件最多 1 MB。',
+              title: Text(ui(agent.uiLanguage, '本地知识库与文件')),
+              subtitle: Text(
+                ui(
+                  agent.uiLanguage,
+                  '检索和读取 UTF-8 文本，支持 TXT、MD、CSV、TSV，单个文件最多 1 MB。',
+                ),
               ),
               value: local,
               onChanged: testing
@@ -179,8 +196,10 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
             const Divider(),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('MCP 服务'),
-              subtitle: const Text('使用 Streamable HTTP 连接外部数据、知识库或桌面工具。'),
+              title: Text(ui(agent.uiLanguage, 'MCP 服务')),
+              subtitle: Text(
+                ui(agent.uiLanguage, '使用 Streamable HTTP 连接外部数据、知识库或桌面工具。'),
+              ),
               value: remote,
               onChanged: testing
                   ? null
@@ -198,8 +217,8 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
                   token.clear();
                   setState(() => status = '');
                 },
-                decoration: const InputDecoration(
-                  labelText: 'HTTPS 或本机 HTTP 地址',
+                decoration: InputDecoration(
+                  labelText: ui(agent.uiLanguage, 'HTTPS 或本机 HTTP 地址'),
                   hintText: 'http://127.0.0.1:8080/mcp',
                 ),
               ),
@@ -211,15 +230,20 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
                 enableSuggestions: false,
                 autocorrect: false,
                 onChanged: (_) => setState(() => status = ''),
-                decoration: const InputDecoration(
-                  labelText: 'Bearer Token（可选，仅本次运行有效）',
+                decoration: InputDecoration(
+                  labelText: ui(agent.uiLanguage, 'Bearer Token（可选，仅本次运行有效）'),
                 ),
               ),
             ],
             const SizedBox(height: 16),
-            const Text(
-              '新建、覆盖、删除、用记事本打开文件，以及每次 MCP 工具调用，都会单独请求确认。群聊仅由最终答复成员调用。',
-              style: TextStyle(fontSize: 13, color: Color(0xff83643a)),
+            Text(
+              ui(
+                    agent.uiLanguage,
+                    '新建、覆盖、删除、用记事本打开文件，以及每次 MCP 工具调用，都会单独请求确认。',
+                  ) +
+                  ' ' +
+                  ui(agent.uiLanguage, '群聊仅由最终答复成员调用。'),
+              style: const TextStyle(fontSize: 13, color: Color(0xff83643a)),
             ),
             if (testing) const LinearProgressIndicator(),
             if (status.isNotEmpty)
@@ -237,15 +261,15 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
     actions: [
       TextButton(
         onPressed: testing || (!local && !remote) ? null : () => _apply(false),
-        child: const Text('测试并列出工具'),
+        child: Text(ui(agent.uiLanguage, '测试并列出工具')),
       ),
       TextButton(
         onPressed: () => Navigator.pop(context),
-        child: const Text('取消'),
+        child: Text(ui(agent.uiLanguage, '取消')),
       ),
       FilledButton(
         onPressed: testing ? null : () => _apply(true),
-        child: Text(local || remote ? '应用到当前对话' : '关闭工具'),
+        child: Text(ui(agent.uiLanguage, local || remote ? '应用到当前对话' : '关闭工具')),
       ),
     ],
   );

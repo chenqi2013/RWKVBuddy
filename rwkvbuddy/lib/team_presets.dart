@@ -61,6 +61,30 @@ const expertCatalog = <Json>[
     'prompt': '把所选资料中的关键事实整理成清晰的报告结构和行动建议，保留来源与限制，不编造材料未提供的数据。',
     'icon': 'document',
   },
+  {
+    'id': 'strategy',
+    'name': '策划',
+    'prompt': '分析受众、目标、资源约束及里程碑，拟定执行计划。',
+    'icon': 'idea',
+  },
+  {
+    'id': 'copywriter',
+    'name': '文案',
+    'prompt': '根据事实和目标受众撰写文案，保留来源和限定条件。',
+    'icon': 'document',
+  },
+  {
+    'id': 'designer',
+    'name': '设计',
+    'prompt': '制定视觉层次、交互流程与设计验收要点。',
+    'icon': 'idea',
+  },
+  {
+    'id': 'developer',
+    'name': '研发',
+    'prompt': '评估技术方案、实施步骤、成本及风险。',
+    'icon': 'check',
+  },
 ];
 
 List<Json> get teamPresets =>

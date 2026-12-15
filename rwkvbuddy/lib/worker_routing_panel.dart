@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'agent_controller.dart';
+import 'workspace_language.dart';
 
 class WorkerRoutingPanel extends StatefulWidget {
   const WorkerRoutingPanel({super.key, required this.agent});
@@ -68,7 +69,7 @@ class _WorkerRoutingPanelState extends State<WorkerRoutingPanel> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('取消'),
+              child: Text(ui(widget.agent.uiLanguage, '取消')),
             ),
             FilledButton(
               onPressed: () async {
@@ -125,12 +126,15 @@ class _WorkerRoutingPanelState extends State<WorkerRoutingPanel> {
     return Card(
       child: ExpansionTile(
         title: Text(
-          agent.inferenceRoute == 'edge' ? 'Inkling 分析与 RWKV 网页' : '分析与网页生成',
+          ui(
+            agent.uiLanguage,
+            agent.inferenceRoute == 'edge' ? 'Inkling 分析与 RWKV 网页' : '分析与网页生成',
+          ),
         ),
         subtitle: Text(
           agent.delegateToRwkv
-              ? '已启用：主模型完成分析，RWKV 制作 HTML 网页'
-              : '配置用于 HTML 排版的 RWKV 模型',
+              ? ui(agent.uiLanguage, '已启用：主模型完成分析，RWKV 制作 HTML 网页')
+              : ui(agent.uiLanguage, '配置用于 HTML 排版的 RWKV 模型'),
         ),
         initiallyExpanded: agent.delegateToRwkv,
         children: [
@@ -142,7 +146,7 @@ class _WorkerRoutingPanelState extends State<WorkerRoutingPanel> {
                 SwitchListTile(
                   key: const Key('rwkv-delegation-switch'),
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('根据问题按需生成网页'),
+                  title: Text(ui(widget.agent.uiLanguage, '根据问题按需生成网页')),
                   subtitle: Text(
                     '主模型判断本轮是否需要网页；需要时根据完整回答生成 ${agent.htmlPageCount} 个网页，普通问答直接回复。',
                   ),
@@ -159,9 +163,9 @@ class _WorkerRoutingPanelState extends State<WorkerRoutingPanel> {
                 SwitchListTile(
                   key: const Key('html-bind-data'),
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('保留原文数据与真实图表'),
+                  title: Text(ui(widget.agent.uiLanguage, '保留原文数据与真实图表')),
                   subtitle: const Text(
-                    '含数据表的报告由本机保留金额、单位和完整表格，并按数值绘图；RWKV 只负责排版。其他网页仍自由生成。',
+                    '文档解读保留回答中的章节、步骤和表格。数据报告保留原始数值和单位，按实际数据绘图。网页模型只负责排版。',
                   ),
                   value: agent.htmlBindData,
                   onChanged: agent.busy ? null : agent.setHtmlBindData,

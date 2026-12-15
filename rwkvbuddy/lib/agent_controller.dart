@@ -8,6 +8,7 @@ import 'inference_routing.dart';
 import 'agent_templates.dart';
 
 export 'agent_templates.dart' show Json;
+
 const htmlCharacterLimits = [8000, 12000, 16000, 24000];
 const defaultHtmlMaxCharacters = 8000;
 const htmlLengthPolicyVersion = 2;
@@ -59,6 +60,20 @@ String statusLabel(String? status) =>
       'queued': '待开始',
     }[status] ??
     '待开始';
+
+Json get creativeTeam => {
+  'name': '创作与研发团队',
+  'members': [
+    {'id': 'strategy', 'name': '策划', 'prompt': '分析目标、用户和约束，提出方案方向与执行步骤。'},
+    {'id': 'copywriter', 'name': '文案', 'prompt': '根据用户目标和已有讨论，撰写清晰、具体、可使用的内容。'},
+    {'id': 'designer', 'name': '设计', 'prompt': '提出视觉、交互和信息呈现建议，说明设计依据与交付要求。'},
+    {
+      'id': 'developer',
+      'name': '研发',
+      'prompt': '评估技术可行性、实现步骤和风险，明确已核实与待验证的部分。',
+    },
+  ],
+};
 
 class AgentController extends ChangeNotifier {
   AgentController({bool autoConnect = true, this.serviceEnvironment}) {
@@ -215,6 +230,106 @@ class AgentController extends ChangeNotifier {
   bool inputsChanged = false;
   bool busy = false;
   bool groupChat = false;
+  String uiLanguage = 'zh', responseLanguage = 'auto';
+  bool privateData = false, exhibition = false, switchingExhibition = false;
+  bool autoLoadLocal = true;
+  String concierge = 'off';
+  void Function()? _restoreExhibition;
+  void _rememberExhibitionSettings() {
+    // Demo visitors may select a different provider or import a role. Keep a
+    // private snapshot in memory only, never in the temporary run directory.
+    final profiles = connections.map((item) => Json.from(item)).toList();
+    final originalConfig = Json.from(config);
+    final originalExperts = List<Json>.of(expertLibrary);
+    final originalTemplates = List<Json>.of(installedTemplates);
+    final originalTeam = Json.from(team);
+    final originalRoute = inferenceRoute,
+        originalMode = mode,
+        active = activeConnectionId,
+        cloud = cloudConnectionId;
+    final language = uiLanguage,
+        response = responseLanguage,
+        folder = toolFolder,
+        url = toolUrl;
+    final worker = workerConnectionId,
+        pages = htmlPageCount,
+        limit = htmlMaxCharacters;
+    final web = delegateToRwkv,
+        bind = htmlBindData,
+        autoload = autoLoadLocal,
+        prices = Json.from(usageComparison);
+    _restoreExhibition = () {
+      connections = profiles.map((item) => Json.from(item)).toList();
+      config = Json.from(originalConfig);
+      expertLibrary = List<Json>.of(originalExperts);
+      installedTemplates = List<Json>.of(originalTemplates);
+      team = Json.from(originalTeam);
+      inferenceRoute = originalRoute;
+      mode = originalMode;
+      activeConnectionId = active;
+      cloudConnectionId = cloud;
+      uiLanguage = language;
+      responseLanguage = response;
+      toolFolder = exhibition ? '' : folder;
+      toolUrl = exhibition ? '' : url;
+      workerConnectionId = worker;
+      htmlPageCount = pages;
+      htmlMaxCharacters = limit;
+      delegateToRwkv = web;
+      htmlBindData = bind;
+      autoLoadLocal = autoload;
+      usageComparison = Json.from(prices);
+    };
+  }
+
+  void setLanguage(String value, {bool response = false}) {
+    if (!['zh', 'en', 'es', 'fr', 'ru', if (response) 'auto'].contains(value))
+      return;
+    if (response) {
+      responseLanguage = value;
+    } else {
+      uiLanguage = value;
+    }
+    update();
+    unawaited(savePreferences());
+  }
+
+  Future<bool> exhibitionSession(String action) async {
+    if (busy || switchingExhibition || !connected) return false;
+    switchingExhibition = true;
+    update();
+    final id = 'expo-${DateTime.now().microsecondsSinceEpoch}';
+    final pending = Completer<Json>();
+    _requests[id] = pending;
+    try {
+      send({'type': 'exhibition', 'requestId': id, 'action': action});
+      final result = await pending.future.timeout(const Duration(seconds: 15));
+      if (result['enabled'] is! bool)
+        throw StateError(result['summary'] ?? '演示状态切换失败');
+      final changed = exhibition != result['enabled'];
+      if (changed && !exhibition) _rememberExhibitionSettings();
+      exhibition = result['enabled'] == true;
+      if (changed || result['error'] == null) {
+        _restoreExhibition?.call();
+        if (!exhibition) _restoreExhibition = null;
+        _historyVersion++;
+        history = _maps(result['runs']);
+        historyLoading = false;
+        toolToken = '';
+        newTask();
+      }
+      if (result['error'] != null) throw StateError(result['error'] as String);
+      return true;
+    } catch (e) {
+      error = e.toString();
+      return false;
+    } finally {
+      _requests.remove(id);
+      switchingExhibition = false;
+      update();
+    }
+  }
+
   bool delegateToRwkv = false;
   String inferenceRoute = 'edge';
   String cloudConnectionId = 'rwkv-cloud-shenzhen';
@@ -236,6 +351,11 @@ class AgentController extends ChangeNotifier {
                 : null);
   Json get routingCommand => {
     'mode': inferenceRoute,
+    if (inferenceRoute == 'hybrid') ...{
+      'checkNetwork': true,
+      'privateData': privateData || run?['privateData'] == true,
+      'inputNames': [workspace, ...selectedFiles],
+    },
     'edge': config,
     if (cloudConnection != null)
       'cloud': {...cloudConnection!, 'executionLocation': 'cloud'},
@@ -244,6 +364,11 @@ class AgentController extends ChangeNotifier {
   };
   void setInferenceRoute(String value) {
     if (busy || !['edge', 'cloud', 'hybrid'].contains(value)) return;
+    if (value == 'cloud' && (privateData || run?['privateData'] == true)) {
+      error = '敏感会话仅允许端侧处理，请新建会话后再切换云端';
+      update();
+      return;
+    }
     inferenceRoute = value;
     if (value == 'cloud' && cloudConnection != null) mode = 'rwkv';
     update();
@@ -427,26 +552,11 @@ class AgentController extends ChangeNotifier {
     update();
   }
 
-  Json team = {
-    'name': '创作与研发团队',
-    'members': [
-      {'id': 'strategy', 'name': '策划', 'prompt': '分析目标、用户和约束，提出方案方向与执行步骤。'},
-      {
-        'id': 'copywriter',
-        'name': '文案',
-        'prompt': '根据用户目标和已有讨论，撰写清晰、具体、可使用的内容。',
-      },
-      {'id': 'designer', 'name': '设计', 'prompt': '提出视觉、交互和信息呈现建议，说明设计依据与交付要求。'},
-      {
-        'id': 'developer',
-        'name': '研发',
-        'prompt': '评估技术可行性、实现步骤和风险，明确已核实与待验证的部分。',
-      },
-    ],
-  };
+  Json team = creativeTeam;
 
   void configureTeam(bool enabled, Json value) {
     if (busy) return;
+    concierge = 'off';
     persona = null;
     groupChat = enabled;
     team = value;
@@ -747,6 +857,14 @@ class AgentController extends ChangeNotifier {
           pendingApproval = null;
           _process = null;
           error = '本地执行服务已退出（$code），可点击重新连接。';
+          if (exhibition) {
+            exhibition = false;
+            _restoreExhibition?.call();
+            _restoreExhibition = null;
+            history = [];
+            newTask();
+            error = '演示服务已退出，请重新连接。';
+          }
           localModelState = {'status': 'idle', 'message': '本地执行服务已退出'};
           for (final request in _requests.values) {
             if (!request.isCompleted) {
@@ -818,6 +936,9 @@ class AgentController extends ChangeNotifier {
   void _event(Json event) {
     final payload = Map<String, dynamic>.from(event['payload'] as Map? ?? {});
     switch (event['type']) {
+      case 'exhibition.result':
+        _requests.remove(payload['requestId'])?.complete(payload);
+        return;
       case 'tools.result':
         _requests.remove(payload['requestId'])?.complete(payload);
       case 'tool.confirm':
@@ -903,6 +1024,20 @@ class AgentController extends ChangeNotifier {
               send({'type': 'cloud.bootstrap.complete'});
             }
             historyLoading = false;
+            if (autoLoadLocal &&
+                usesLocalModel &&
+                taskConfig['localModelId'] is String &&
+                localModels.any((m) => m['id'] == taskConfig['localModelId']) &&
+                localModelState['status'] != 'ready') {
+              unawaited(
+                loadLocalModel(taskConfig['localModelId'] as String).catchError(
+                  (Object e) {
+                    notice = '本地模型自动加载失败：$e';
+                    update();
+                  },
+                ),
+              );
+            }
             if (usesManagedBackend &&
                 (backendState['config'] as Map?)?['autoStart'] == true) {
               unawaited(
@@ -962,6 +1097,8 @@ class AgentController extends ChangeNotifier {
         final loaded = Map<String, dynamic>.from(payload['run'] as Map);
         run = loaded;
         persona = loaded['persona'] as Json?;
+        privateData = loaded['privateData'] == true;
+        concierge = 'off';
         useFolder = useMcp = false;
         groupChat = loaded['team'] is Map;
         if (groupChat) team = Map<String, dynamic>.from(loaded['team'] as Map);
@@ -1062,6 +1199,11 @@ class AgentController extends ChangeNotifier {
         run?['report'] = payload['report'];
         run?['reportPath'] = payload['reportPath'];
       case 'routing.decided':
+        if (payload['strategy'] == 'edge-only' &&
+            payload['reason'].toString().contains('敏感')) {
+          privateData = true;
+          run?['privateData'] = true;
+        }
         final routing = Map<String, dynamic>.from(
           run?['routing'] as Map? ?? {},
         );
@@ -1122,8 +1264,15 @@ class AgentController extends ChangeNotifier {
     _process!.stdin.writeln(jsonEncode(command));
   }
 
-  void start(String question) {
-    if (busy || question.trim().isEmpty) return;
+  void start(String question) => startManaged(question, null);
+  void startManaged(String question, Json? managedTeam) {
+    if (busy || switchingExhibition || question.trim().isEmpty) return;
+    if ((privateData || run?['privateData'] == true) &&
+        inferenceRoute == 'cloud') {
+      error = '敏感会话不能使用云端模型，请切换端侧';
+      update();
+      return;
+    }
     if ((persona != null || useFolder || useMcp) && mode != 'rwkv') {
       error = '请先在模型服务中启用推理模型';
       update();
@@ -1157,7 +1306,7 @@ class AgentController extends ChangeNotifier {
       update();
       return;
     }
-    if (groupChat && mode != 'rwkv') {
+    if ((groupChat || managedTeam != null) && mode != 'rwkv') {
       error = '专家团群聊需要模型，请先在“模型服务”中启用本地 API 或本地模型';
       update();
       return;
@@ -1179,6 +1328,9 @@ class AgentController extends ChangeNotifier {
         : 'directory';
     send({
       'type': 'run',
+      if (exhibition) 'exhibition': true,
+      if (privateData || run?['privateData'] == true) 'privateData': true,
+      if (responseLanguage != 'auto') 'responseLanguage': responseLanguage,
       'question': question.trim(),
       'workspace': workspace,
       'sourceMode': actualSource,
@@ -1187,8 +1339,12 @@ class AgentController extends ChangeNotifier {
       'selectedFiles': List<String>.from(selectedFiles),
       'mode': mode,
       'outputMode': 'auto',
-      if (groupChat) 'team': team,
-      if (!groupChat && persona != null) 'persona': persona,
+      if (managedTeam != null)
+        'team': managedTeam
+      else if (groupChat)
+        'team': team,
+      if (!groupChat && managedTeam == null && persona != null)
+        'persona': persona,
       if (useFolder || useMcp)
         'extensions': {
           if (useFolder) 'folder': toolFolder,
@@ -1211,6 +1367,12 @@ class AgentController extends ChangeNotifier {
 
   void retryHtml() {
     if (busy || htmlConnection == null || answer.isEmpty) return;
+    if (inferenceRoute == 'cloud' &&
+        (privateData || run?['privateData'] == true)) {
+      error = '敏感会话不能使用云端模型，请切换端侧';
+      update();
+      return;
+    }
     busy = true;
     error = '';
     send({
@@ -1292,6 +1454,8 @@ class AgentController extends ChangeNotifier {
 
   void newTask() {
     if (busy) return;
+    privateData = false;
+    concierge = 'off';
     persona = null;
     useFolder = useMcp = false;
     _webPreviewRevision++;
@@ -1548,6 +1712,11 @@ class AgentController extends ChangeNotifier {
     if (busy) return;
     final profile = connections.firstWhere((item) => item['id'] == id);
     if (profile['executionLocation'] == 'cloud') {
+      if (privateData || run?['privateData'] == true) {
+        error = '敏感会话禁止切换云端';
+        update();
+        return;
+      }
       cloudConnectionId = id;
       inferenceRoute = 'cloud';
       mode = 'rwkv';
@@ -1565,6 +1734,11 @@ class AgentController extends ChangeNotifier {
 
   Future<void> saveConnection(Json profile, {bool activate = true}) async {
     if (busy) return;
+    if (activate &&
+        profile['executionLocation'] == 'cloud' &&
+        (privateData || run?['privateData'] == true)) {
+      throw StateError('请在新会话中启用云端连接');
+    }
     final value = Map<String, dynamic>.from(profile);
     value['id'] ??= DateTime.now().microsecondsSinceEpoch.toString();
     final id = value['id'] as String;
@@ -1608,7 +1782,7 @@ class AgentController extends ChangeNotifier {
   }
 
   Future<void> deleteConnection(String id) async {
-    if (busy) return;
+    if (busy || exhibition) return;
     connections.removeWhere((item) => item['id'] == id);
     try {
       await _secureStorage.delete(key: 'rwkvbuddy.connection.$id');
@@ -1639,6 +1813,18 @@ class AgentController extends ChangeNotifier {
           jsonDecode(await _preferences!.readAsString()) as Map,
         );
         groupChat = saved['groupChat'] == true;
+        autoLoadLocal = saved['autoLoadLocal'] != false;
+        if (['zh', 'en', 'es', 'fr', 'ru'].contains(saved['uiLanguage']))
+          uiLanguage = saved['uiLanguage'] as String;
+        if ([
+          'zh',
+          'en',
+          'es',
+          'fr',
+          'ru',
+          'auto',
+        ].contains(saved['responseLanguage']))
+          responseLanguage = saved['responseLanguage'] as String;
         delegateToRwkv = saved['delegateToRwkv'] == true;
         if (['edge', 'cloud', 'hybrid'].contains(saved['inferenceRoute']))
           inferenceRoute = saved['inferenceRoute'] as String;
@@ -1730,6 +1916,7 @@ class AgentController extends ChangeNotifier {
   }
 
   Future<void> savePreferences() {
+    if (exhibition || switchingExhibition) return Future.value();
     final file = _preferences;
     final safe = Map<String, dynamic>.from(config)
       ..removeWhere(
@@ -1755,6 +1942,9 @@ class AgentController extends ChangeNotifier {
     final content = jsonEncode({
       'workspace': workspace,
       'groupChat': groupChat,
+      'uiLanguage': uiLanguage,
+      'responseLanguage': responseLanguage,
+      'autoLoadLocal': autoLoadLocal,
       'delegateToRwkv': delegateToRwkv,
       'inferenceRoute': inferenceRoute,
       'cloudConnectionId': cloudConnectionId,

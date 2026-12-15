@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'agent_controller.dart';
+import 'workspace_language.dart';
 import 'agent_templates.dart';
 import 'team_builder.dart';
 
@@ -55,7 +56,7 @@ class _AgentCenterState extends State<AgentCenter> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消'),
+              child: Text(ui(agent.uiLanguage, '取消')),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
@@ -92,7 +93,7 @@ class _AgentCenterState extends State<AgentCenter> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('取消'),
+              child: Text(ui(agent.uiLanguage, '取消')),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, value),
@@ -135,11 +136,11 @@ class _AgentCenterState extends State<AgentCenter> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
+            child: Text(ui(agent.uiLanguage, '取消')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('安装到本地'),
+            child: Text(ui(agent.uiLanguage, '安装到本地')),
           ),
         ],
       ),
@@ -203,14 +204,14 @@ class _AgentCenterState extends State<AgentCenter> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        item['name'],
+                        ui(agent.uiLanguage, item['name']),
                         style: const TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
                       Text(
-                        "${item['industry']}  ·  ${single ? '数字员工' : '${roles.length} 人工作流 · ${speakingModeLabel(item['mode'])}'}",
+                        "${ui(agent.uiLanguage, item['industry'])}  ·  ${single ? ui(agent.uiLanguage, '数字员工') : '${roles.length} · ${ui(agent.uiLanguage, speakingModeLabel(item['mode']))}'}",
                         style: const TextStyle(
                           fontSize: 12,
                           color: Color(0xff657486),
@@ -261,7 +262,7 @@ class _AgentCenterState extends State<AgentCenter> {
                       actions: [
                         TextButton(
                           onPressed: () => Navigator.pop(ctx),
-                          child: const Text('关闭'),
+                          child: Text(ui(agent.uiLanguage, '关闭')),
                         ),
                       ],
                     ),
@@ -281,11 +282,11 @@ class _AgentCenterState extends State<AgentCenter> {
                                 actions: [
                                   TextButton(
                                     onPressed: () => Navigator.pop(ctx),
-                                    child: const Text('取消'),
+                                    child: Text(ui(agent.uiLanguage, '取消')),
                                   ),
                                   FilledButton(
                                     onPressed: () => Navigator.pop(ctx, true),
-                                    child: const Text('移除'),
+                                    child: Text(ui(agent.uiLanguage, '移除')),
                                   ),
                                 ],
                               ),
@@ -294,14 +295,14 @@ class _AgentCenterState extends State<AgentCenter> {
                               await agent.removeTemplate(item['id']);
                             }
                           }),
-                    child: const Text('移除'),
+                    child: Text(ui(agent.uiLanguage, '移除')),
                   ),
                 if (!ready)
                   OutlinedButton(
                     onPressed: working
                         ? null
                         : () => _perform(() => agent.installTemplate(item)),
-                    child: const Text('安装'),
+                    child: Text(ui(agent.uiLanguage, '安装')),
                   ),
                 FilledButton(
                   key: ValueKey("use-${item['id']}"),
@@ -311,7 +312,7 @@ class _AgentCenterState extends State<AgentCenter> {
                           if (!ready) await agent.installTemplate(item);
                           if (mounted) Navigator.pop(context, item);
                         }),
-                  child: Text(ready ? '立即使用' : '安装并使用'),
+                  child: Text(ui(agent.uiLanguage, ready ? '立即使用' : '安装并使用')),
                 ),
               ],
             ),
@@ -331,6 +332,8 @@ class _AgentCenterState extends State<AgentCenter> {
               [
                 t['name'],
                 t['industry'],
+                ui(agent.uiLanguage, t['industry']),
+                ui(agent.uiLanguage, t['name']),
                 t['description'],
                 for (final m in t['members']) m['name'],
               ].join(' ').toLowerCase().contains(filter.toLowerCase()),
@@ -349,10 +352,10 @@ class _AgentCenterState extends State<AgentCenter> {
             children: [
               Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Text(
-                      '智能体中心',
-                      style: TextStyle(
+                      ui(agent.uiLanguage, '智能体中心'),
+                      style: const TextStyle(
                         fontSize: 21,
                         fontWeight: FontWeight.w700,
                       ),
@@ -365,17 +368,17 @@ class _AgentCenterState extends State<AgentCenter> {
                   ),
                 ],
               ),
-              const Text(
-                '安装后可离线选用，成员同步加入群聊专家库。使用模板会新开对话，示例任务可编辑。',
-                style: TextStyle(fontSize: 13, color: Color(0xff596574)),
+              Text(
+                ui(agent.uiLanguage, '安装后可离线选用，成员同步加入群聊专家库。使用模板会新开对话，示例任务可编辑。'),
+                style: const TextStyle(fontSize: 13, color: Color(0xff596574)),
               ),
               const SizedBox(height: 12),
               TextField(
                 key: ValueKey(tab),
                 onChanged: (s) => setState(() => filter = s.trim()),
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   isDense: true,
-                  hintText: '搜索行业、员工或工作流',
+                  hintText: ui(agent.uiLanguage, '搜索行业、员工或工作流'),
                   prefixIcon: Icon(Icons.search),
                 ),
               ),
@@ -391,7 +394,7 @@ class _AgentCenterState extends State<AgentCenter> {
                     '已安装',
                   ].indexed)
                     ChoiceChip(
-                      label: Text(label),
+                      label: Text(ui(agent.uiLanguage, label)),
                       selected: i == tab,
                       showCheckmark: false,
                       onSelected: (_) => setState(() {
@@ -430,14 +433,14 @@ class _AgentCenterState extends State<AgentCenter> {
                         ? null
                         : () => _perform(() => _import(false)),
                     icon: const Icon(Icons.folder_open_outlined),
-                    label: const Text('导入本地模板'),
+                    label: Text(ui(agent.uiLanguage, '导入本地模板')),
                   ),
                   TextButton.icon(
                     onPressed: working
                         ? null
                         : () => _perform(() => _import(true)),
                     icon: const Icon(Icons.cloud_download_outlined),
-                    label: const Text('从链接下载'),
+                    label: Text(ui(agent.uiLanguage, '从链接下载')),
                   ),
                 ],
               ),

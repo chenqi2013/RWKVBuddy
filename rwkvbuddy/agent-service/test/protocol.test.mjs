@@ -538,3 +538,37 @@ test('group chat survives restart, restores all member messages and routes a fol
   service.send({ type: 'shutdown' });
   await new Promise(done => service.child.once('exit', done));
 });
+test('exhibition reset only removes isolated runs and preserves real history and originals',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'buddy-expo-test-'));
+ const root=join(directory,'runs'),input=join(directory,'source.txt');
+ await writeFile(input,'test data');
+ const app=launch(root);
+ t.after(async()=>{app.child.kill();await rm(directory,{recursive:true,force:true,maxRetries:3});});
+ await app.wait('service.ready');
+ const change=async action=>{
+  const after=app.events.length;
+  app.send({type:'exhibition',action,requestId:action});
+  return (await app.wait('exhibition.result',after)).payload;
+ };
+ const task=async exhibition=>{
+  const after=app.events.length;
+  app.send({type:'run',mode:'local',sourceMode:'files',selectedFiles:[input],question:'测试',exhibition});
+  const result=await app.wait('run.finished',after);
+  await app.wait('history',after);
+  return result;
+ };
+ const original=await task(false);
+ assert.ok((await change('reset')).error);
+ assert.deepEqual((await change('enter')).runs,[]);
+ const demo=await task(true);
+ const temp=demo.payload.reportPath;
+ assert.ok(temp && !temp.startsWith(root));
+ await readFile(temp);
+ assert.deepEqual((await change('reset')).runs,[]);
+ await assert.rejects(readFile(temp),{code:'ENOENT'});
+ const current=await change('exit');
+ assert.equal(current.enabled,false);
+ assert.equal(current.runs.length,1);
+ await readFile(original.payload.reportPath);
+ assert.equal(await readFile(input,'utf8'),'test data');
+});

@@ -1,8 +1,29 @@
 import { Provider } from './provider.mjs';
 import { Pool } from './runtime.mjs';
-import { isIP } from 'node:net';
+import { isIP, createConnection } from 'node:net';
 import { RoutingMemory, routingFeatures, routingHash } from './routing-memory.mjs';
 import { routingHistory } from './conversation.mjs';
+
+// Preflight without sending credentials or task data. Cache only for this run.
+async function reachable(baseUrl) {
+  try {
+    const url=new URL(baseUrl);
+    return await new Promise(resolve=>{
+      const socket=createConnection({host:url.hostname.replace(/^\[|\]$/g,''),port:Number(url.port)||(url.protocol==='https:'?443:80)});
+      const done=ok=>{socket.destroy();resolve(ok);};
+      socket.once('connect',()=>done(true)).once('error',()=>done(false)).setTimeout(1500,()=>done(false));
+      const timer=setTimeout(()=>done(false),1800);
+      socket.once('close',()=>clearTimeout(timer));
+    });
+  }catch{return false;}
+}
+
+export function sensitiveMaterial(value) {
+  if (typeof value==='string')return !value.startsWith('data:image/') &&
+    /绝密|机密|保密|敏感资料|仅限内部|禁止外传|不得上传|不出本机|身份证|银行卡号|工资表|薪资明细|患者病历|confidential|private[_ -]?key|do not upload|internal use only|(?:\d{17}[\dxX])\b/i.test(value);
+  if (!value || typeof value!=='object'||ArrayBuffer.isView(value))return false;
+  return Object.values(value).some(sensitiveMaterial);
+}
 
 export function connectionLocation(config = {}) {
   if (config.localModelId || config.inferenceMode === 'local' || config.managedGufo) return 'edge';
@@ -54,6 +75,8 @@ export class InferenceRouter {
     trace = (_kind,_input,operation)=>operation(()=>{}) } = {}) {
     if (!['edge', 'cloud', 'hybrid'].includes(routing.mode)) throw new Error('请选择全端侧、全云端或端云混合模式');
     this.mode = routing.mode;
+    this.edgeLock=routing.privateData||sensitiveMaterial([question,routing.inputNames])?'资料敏感，限定端侧处理':'';
+    this.checkNetwork=routing.checkNetwork===true;
     this.context = { question, fileCount };
     this.conversationId=conversationId;
     this.memory=memory;this.cache=new Map();this.corrected=new Set();this.active={edge:0,cloud:0};
@@ -125,6 +148,10 @@ export class InferenceRouter {
     const config=stage==='html'&&location==='edge'?this.edgeHtml:this[location];
     return stage==='html'&&location==='cloud'?{...config,htmlTransport:'openai-chat'}:config;
   }
+  protect(value) {
+    if(this.mode==='hybrid' && !this.edgeLock && sensitiveMaterial(value))
+      this.edgeLock='检测到敏感内容，限定端侧处理';
+  }
   async select(stage,payload={}, {signal,forceCloud=false,upgradeReason='',requiredOutputTokens}={}) {
     signal?.throwIfAborted();
     const eligible=location=>{
@@ -138,7 +165,17 @@ export class InferenceRouter {
     };
     let assessment={task:stage==='html'?'render':stage==='ocr'?'ocr':'unclassified',source:'fixed'};
     let location=this.mode,reason=this.mode==='cloud'?'用户选择全云端执行':'用户选择全端侧执行';
-    if(this.mode==='hybrid') {
+    this.protect(payload);
+    if(this.mode==='hybrid'&&!this.edgeLock&&this.checkNetwork){
+      this.networkProbe??=reachable(this.cloud.baseUrl);
+      if(!await this.networkProbe)this.edgeLock='云端网络不可达，使用端侧';
+      signal?.throwIfAborted();
+    }
+    if(this.mode==='hybrid'&&this.edgeLock){
+      if(!eligible('edge'))throw new Error(this.edgeLock+'，端侧模型能力或上下文不足，未发送至云端');
+      location='edge';reason=this.edgeLock;
+      assessment.source='edge-only';
+    }else if(this.mode==='hybrid') {
       const available=['edge','cloud'].filter(eligible);
       if(!available.length)throw new Error('候选模型不满足本步骤的模态、接口或配置的上下文窗口');
       const recentErrors=payload.toolResults?.slice(-2)||[];
@@ -195,6 +232,6 @@ export class InferenceRouter {
     }finally{this.active[selection.location]--;}
   }
   canUpgrade(selection,error,signal) {
-    return this.mode==='hybrid'&&selection.location==='edge'&&!signal?.aborted&&recoverableRouteError(error);
+    return this.mode==='hybrid'&&!this.edgeLock&&selection.location==='edge'&&!signal?.aborted&&recoverableRouteError(error);
   }
 }

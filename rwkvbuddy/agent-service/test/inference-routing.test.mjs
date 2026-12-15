@@ -173,3 +173,16 @@ test('hybrid upgrades failed analysis, OCR and HTML once, preserving attempts an
   assert.equal(cloud.calls.length,1);
  }
 });
+test('hybrid never upgrades sensitive work and avoids unavailable cloud before generation',async()=>{
+ const routing={mode:'hybrid',edge:{model:'local',baseUrl:'http://localhost:8041/v1'},cloud:{model:'cloud',executionLocation:'cloud',baseUrl:'http://127.0.0.1:1/v1'}};
+ for(const [options,input] of [[{privateData:true},{}],[{inputNames:['薪资明细.xlsx']},{}],[{},{sourceTexts:['内部机密资料']}],[{checkNetwork:true},{}]]){
+  let assessed=false;
+  const router=new InferenceRouter({...routing,...options},{conversationId:'demo',assess:async()=>{assessed=true;}});
+  const selection=await router.select('analysis',input,{forceCloud:true});
+  assert.equal(selection.location,'edge');
+  assert.equal(selection.decision.strategy,'edge-only');
+  assert.equal(router.canUpgrade(selection,{code:'ECONNREFUSED'}),false);
+  assert.equal((await router.select('html',{answer:'普通结果'})).location,'edge');
+  assert.equal(assessed,false);
+ }
+});

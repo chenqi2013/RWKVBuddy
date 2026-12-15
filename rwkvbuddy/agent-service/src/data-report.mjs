@@ -1,5 +1,6 @@
 import {parse,parseFragment,serialize,serializeOuter} from 'parse5';
-import {prepareSourceReport} from './source-report.mjs';
+import {prepareSourceReport,bindSourceReport} from './source-report.mjs';
+import {pageSubject} from './webpage-intent.mjs';
 import {readReportLayout} from './report-layout.mjs';
 
 const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -93,7 +94,7 @@ function indicators(tables) {
   return result;
 }
 
-export function prepareDataReport(answer) {
+export function prepareDataReport(answer,{question='',sourceName=''}={}) {
   const prepared=prepareSourceReport(answer),blocks=[];
   const hasTable=node=>node.tagName==='table'||(node.childNodes||[]).some(hasTable);
   for(const node of parseFragment(prepared.body).childNodes){
@@ -107,10 +108,18 @@ export function prepareDataReport(answer) {
     if(block.kind!=='lead'&&hasTable(node))block.kind='table';
   }
   const report={...prepared,blocks,shape:{...prepared.shape,blocks:blocks.map(({id,title,kind})=>({id,title,kind}))}},tables=tablesFrom(report);
+  const dataBearing=tables.some(t=>t.rows.some(row=>row.some((cell,i)=>
+    !/编号|编码|序号|步骤|页码|章节|版本|日期|月份|年份|^ID$/i.test(t.headers[i])&&number(cell))));
+  const subject=pageSubject(question,answer);
+  if(subject==='document'||(!dataBearing&&(tables.length||subject==='general'&&sourceName&&blocks.length>1))){
+    const title=sourceName.replace(/\.[^.]+$/,'').replace(/^\d+[_-]+/,'').replace(/_/g,' · ')||'内容导读';
+    return {...report,kind:'document',title,tables,charts:[],indicators:[],dataBearing:false};
+  }
   const charts=tables.map(chartFrom).filter(Boolean).sort((a,b)=>Number(b.kind==='line')-Number(a.kind==='line')).slice(0,3);
-  return {...report,tables,charts,indicators:indicators(tables),dataBearing:tables.some(t=>t.rows.some(row=>row.some(cell=>number(cell))))};
+  return {...report,tables,charts,indicators:indicators(tables),dataBearing};
 }
 export function dataReportDesign(report) {
+  if(report.kind==='document')return {kind:'document',blocks:report.shape.blocks};
   return {blocks:report.shape.blocks,charts:report.charts.map(c=>({id:c.id,title:c.title,kind:c.kind})),hasIndicators:Boolean(report.indicators.length)};
 }
 export function validDataReportDesign(report,html) {
@@ -156,6 +165,7 @@ export function renderDataChart(chart,accent='#2563eb') {
 
 const css=`*{box-sizing:border-box}body{margin:0;background:#f2f6fc;color:#17243b;font:15px/1.75 system-ui,"Microsoft YaHei",sans-serif}.shell{max-width:1320px;margin:auto;padding:28px}.kicker{font-size:11px;letter-spacing:.15em;color:#64748b;margin:0 0 14px}.layout{display:grid;grid-template-columns:repeat(var(--columns,1),minmax(0,1fr));gap:20px;min-width:0}.wide{grid-column:1/-1}.panel,.chart-card,.metric{min-width:0;background:#fff;border:1px solid #dce5f2;border-radius:16px;box-shadow:0 6px 20px #17396308}.panel{padding:24px}.hero{background:linear-gradient(120deg,#142d52,var(--accent));color:#fff;border:0;padding:30px}.hero h1,.hero h2,.hero h3,.hero strong{color:#fff}.hero h1,.hero h2{font-size:28px}.panel h1,.panel h2,.panel h3{line-height:1.4;margin:0 0 16px;color:var(--accent)}.hero h1,.hero h2,.hero h3{color:white}.panel h3{font-size:19px}.panel p,.panel ul,.panel ol{margin:0 0 14px}.panel>:last-child{margin-bottom:0}.panel li{margin:7px 0}.panel hr{border:0;border-top:1px solid #dce5f2;margin:20px 0}.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}.metric{padding:20px;border-top:3px solid var(--accent)}.metric-label,.subtle{font-size:12px;color:#64748b}.metric-value{font-size:27px;font-weight:750;color:var(--accent);font-variant-numeric:tabular-nums;margin:8px 0}.metric-unit{font-size:12px;font-weight:400;margin-left:5px}.charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}.chart-card{padding:20px}.chart-card:last-child:nth-child(odd){grid-column:1/-1}.chart-card h3{font-size:17px;margin:0 0 5px}.chart-card p{margin:0 0 8px}.chart-card svg{width:100%;height:auto;max-height:300px;display:block}.table-scroll{overflow:auto;border:1px solid #e0e7f0;border-radius:10px;max-width:100%;margin:14px 0}table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}th,td{text-align:left;padding:11px 13px;border-bottom:1px solid #e5eaf2}th{background:#edf3fc;color:#27456d;font-weight:650}tbody tr:nth-child(even){background:#f8faff}blockquote{border-left:3px solid var(--accent);padding:8px 14px;margin:14px 0;background:#f1f6fd;color:#526782;font-size:13px}.footer{margin-top:24px;font-size:12px;color:#64748b}@media(max-width:850px){.layout,.charts{grid-template-columns:1fr!important}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.shell{padding:16px}.panel{padding:18px}}@media(max-width:480px){.metrics{grid-template-columns:1fr}.metric-value{font-size:24px}}`;
 export function renderDataReport(report,design='') {
+  if(report.kind==='document')return bindSourceReport(report,design);
   if(typeof report==='string')report=prepareDataReport(report);
   const palette={blue:'#2563eb',emerald:'#087f6b',indigo:'#4f46e5',slate:'#334155'};
   const document=parse(design),visit=node=>{

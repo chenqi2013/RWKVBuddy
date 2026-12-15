@@ -8,6 +8,8 @@ import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/services.dart';
 import 'agent_controller.dart';
+import 'workspace_controls.dart';
+import 'workspace_language.dart';
 import 'agent_center.dart';
 import 'external_tools.dart';
 import 'connection_settings.dart';
@@ -233,10 +235,20 @@ class _WorkspacePageState extends State<WorkspacePage>
   String? _historyMenuId;
   int _category = 0;
   final promptFocus = FocusNode();
+  String tr(String value) => ui(agent.uiLanguage, value);
+  bool planning = false;
   @override
   void initState() {
     super.initState();
     agent = widget.controller ?? AgentController();
+    desktopChannel.setMethodCallHandler((call) async {
+      if (call.method == 'drop' &&
+          mounted &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        await acceptDrop(agent, List<String>.from(call.arguments as List));
+        if (mounted) promptFocus.requestFocus();
+      }
+    });
     _lastRunId = agent.runId;
     _followingLatest = agent.busy;
     _followTicker = createTicker(_advanceFollowScroll);
@@ -257,6 +269,7 @@ class _WorkspacePageState extends State<WorkspacePage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    desktopChannel.setMethodCallHandler(null);
     agent.removeListener(_followConversation);
     if (widget.controller == null) agent.dispose();
     promptFocus.dispose();
@@ -452,9 +465,102 @@ class _WorkspacePageState extends State<WorkspacePage>
     }
   }
 
-  void submit() {
-    if (prompt.text.trim().isEmpty || !agent.connected || agent.busy) return;
-    agent.start(prompt.text);
+  Future<void> _session(String action) async {
+    if (action != 'enter' &&
+        await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: Text(tr(action == 'exit' ? '退出演示' : '重置演示')),
+                content: Text(tr('清除本次演示中的对话、导入副本及生成文件，保留原文件和正常历史。')),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: Text(tr('取消')),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: Text(tr('确认')),
+                  ),
+                ],
+              ),
+            ) !=
+            true)
+      return;
+    if (!mounted || !await agent.exhibitionSession(action) || !mounted) return;
+    prompt.clear();
+    setState(() {
+      _category = 0;
+      _previewExpanded = false;
+    });
+    try {
+      await desktopChannel.invokeMethod<bool>('fullscreen', agent.exhibition);
+    } on MissingPluginException {
+      // The isolated workspace is also available without a native window.
+    } on PlatformException catch (e) {
+      agent.notice = e.message ?? e.code;
+      agent.update();
+    }
+    if (mounted) promptFocus.requestFocus();
+  }
+
+  Future<void> submit() async {
+    if (prompt.text.trim().isEmpty ||
+        !agent.connected ||
+        agent.busy ||
+        planning ||
+        agent.switchingExhibition)
+      return;
+    final question = prompt.text;
+    final plan = delegationPlan(
+      agent.concierge,
+      question,
+      agent.selectedFiles.length,
+      folder: agent.sourceMode == 'directory' && agent.workspace.isNotEmpty,
+    );
+    if (plan != null) {
+      planning = true;
+      final approve = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(tr('执行方案')),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${tr(plan['name'])} · ${tr(cooperation[agent.concierge]!)}',
+                ),
+                const SizedBox(height: 12),
+                for (final role in plan['members']) Text('• ${role['name']}'),
+                const SizedBox(height: 12),
+                Text(tr(routes[agent.inferenceRoute]!)),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(tr('取消')),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(tr('单兵处理')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(tr('确认')),
+            ),
+          ],
+        ),
+      );
+      planning = false;
+      if (!mounted || approve == null || agent.busy || prompt.text != question)
+        return;
+      agent.startManaged(question, approve ? plan : null);
+    } else {
+      agent.start(question);
+    }
     if (agent.error.isEmpty) prompt.clear();
   }
 
@@ -494,27 +600,34 @@ class _WorkspacePageState extends State<WorkspacePage>
     builder: (context, _) => LayoutBuilder(
       builder: (context, constraints) {
         final sidebar =
+            !agent.exhibition &&
             constraints.maxWidth >= 880 &&
             _sidebarOpen &&
             !(agent.webPreview != null && _previewExpanded);
-        return Scaffold(
-          body: Stack(
-            fit: StackFit.expand,
-            children: [
-              ExcludeFocus(
-                excluding: agent.pendingApproval != null,
-                child: Row(
-                  children: [
-                    if (sidebar) SizedBox(width: 248, child: _sidebar()),
-                    Expanded(child: _workspaceWithPreview(sidebar)),
-                  ],
+        final media = MediaQuery.of(context);
+        return MediaQuery(
+          data: agent.exhibition
+              ? media.copyWith(textScaler: const TextScaler.linear(1.2))
+              : media,
+          child: Scaffold(
+            body: Stack(
+              fit: StackFit.expand,
+              children: [
+                ExcludeFocus(
+                  excluding: agent.pendingApproval != null,
+                  child: Row(
+                    children: [
+                      if (sidebar) SizedBox(width: 248, child: _sidebar()),
+                      Expanded(child: _workspaceWithPreview(sidebar)),
+                    ],
+                  ),
                 ),
-              ),
-              if (agent.pendingApproval case final request?) ...[
-                const ModalBarrier(dismissible: false, color: Colors.black38),
-                ToolApproval(agent: agent, request: request),
+                if (agent.pendingApproval case final request?) ...[
+                  const ModalBarrier(dismissible: false, color: Colors.black38),
+                  ToolApproval(agent: agent, request: request),
+                ],
               ],
-            ],
+            ),
           ),
         );
       },
@@ -650,7 +763,9 @@ class _WorkspacePageState extends State<WorkspacePage>
     onPressed: agent.busy ? null : onPressed,
     icon: Icon(icon, size: 15),
     label: Text(
-      label,
+      tr(label),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
       style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w500),
     ),
     style: TextButton.styleFrom(
@@ -742,7 +857,10 @@ class _WorkspacePageState extends State<WorkspacePage>
           padding: const EdgeInsets.fromLTRB(25, 15, 20, 12),
           child: Row(
             children: [
-              const Text('最近任务', style: TextStyle(color: muted, fontSize: 11)),
+              Text(
+                tr('最近任务'),
+                style: const TextStyle(color: muted, fontSize: 11),
+              ),
               if (agent.historyLoading) ...[
                 const SizedBox(width: 8),
                 const SizedBox(
@@ -767,7 +885,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                       ),
                       const SizedBox(height: 13),
                       Text(
-                        agent.historyLoading ? '正在加载历史记录…' : '从一个想法开始',
+                        tr(agent.historyLoading ? '正在加载历史记录…' : '从一个想法开始'),
                         style: const TextStyle(
                           fontSize: 12,
                           color: Color(0xFF666666),
@@ -775,7 +893,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                       ),
                       const SizedBox(height: 5),
                       Text(
-                        agent.historyLoading ? '正在读取本机记录' : '你的任务会保存在这里',
+                        tr(agent.historyLoading ? '正在读取本机记录' : '你的任务会保存在这里'),
                         style: const TextStyle(fontSize: 11, color: muted),
                       ),
                     ],
@@ -916,9 +1034,9 @@ class _WorkspacePageState extends State<WorkspacePage>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      '我的工作空间',
-                      style: TextStyle(
+                    Text(
+                      tr('我的工作空间'),
+                      style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w500,
                       ),
@@ -944,7 +1062,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                             const SizedBox(width: 5),
                             Flexible(
                               child: Text(
-                                agent.modelConnectionLabel,
+                                tr(agent.modelConnectionLabel),
                                 key: const Key('model-connection-status'),
                                 style: const TextStyle(
                                   fontSize: 10,
@@ -977,7 +1095,7 @@ class _WorkspacePageState extends State<WorkspacePage>
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: Row(
         children: [
-          if (!sidebar) ...[
+          if (!sidebar && !agent.exhibition) ...[
             IconButton(
               tooltip: MediaQuery.sizeOf(context).width < 880 ? '任务记录' : '展开侧栏',
               onPressed: MediaQuery.sizeOf(context).width < 880
@@ -987,8 +1105,10 @@ class _WorkspacePageState extends State<WorkspacePage>
             ),
             const SizedBox(width: 4),
           ],
-          if (agent.run != null)
-            Expanded(
+          if (agent.run != null &&
+              MediaQuery.sizeOf(context).width > 1220 &&
+              !agent.exhibition)
+            Flexible(
               child: Text(
                 agent.run!['team'] is Map
                     ? '${agent.run!['team']['name']} · ${(agent.run!['team']['members'] as List).length + 1} 位成员'
@@ -997,9 +1117,16 @@ class _WorkspacePageState extends State<WorkspacePage>
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 13, color: Color(0xFF626262)),
               ),
-            )
-          else
-            const Spacer(),
+            ),
+          Expanded(
+            flex: 4,
+            child: WorkspaceControls(
+              agent,
+              onSession: _session,
+              settings: _settings,
+              center: _showCenter,
+            ),
+          ),
         ],
       ),
     ),
@@ -1034,14 +1161,16 @@ class _WorkspacePageState extends State<WorkspacePage>
     ),
   );
 
-  Widget _footnote() => const Padding(
-    padding: EdgeInsets.only(top: 11, bottom: 14),
-    child: Text(
-      '内容由 AI 生成，请核实重要信息',
-      textAlign: TextAlign.center,
-      style: TextStyle(fontSize: 10, color: Color(0xFFB4B4B4)),
-    ),
-  );
+  Widget _footnote() => agent.exhibition
+      ? const SizedBox(height: 10)
+      : Padding(
+          padding: const EdgeInsets.only(top: 11, bottom: 14),
+          child: Text(
+            tr('内容由 AI 生成，请核实重要信息'),
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 10, color: Color(0xFFB4B4B4)),
+          ),
+        );
 
   Widget _message(String text, bool isError) => Container(
     width: double.infinity,
@@ -1057,7 +1186,7 @@ class _WorkspacePageState extends State<WorkspacePage>
         const SizedBox(width: 9),
         Expanded(child: Text(text, style: const TextStyle(fontSize: 12))),
         if (!agent.connected)
-          TextButton(onPressed: agent.connect, child: const Text('重新连接')),
+          TextButton(onPressed: agent.connect, child: Text(tr('重新连接'))),
         IconButton(
           tooltip: '收起提示',
           onPressed: () {
@@ -1128,7 +1257,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                         Text(
                           agent.groupChat
                               ? agent.team['name'] as String
-                              : agent.persona?['name'] ?? 'TECNO Buddy，我帮你',
+                              : agent.persona?['name'] ?? tr('TECNO Buddy，我帮你'),
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: compact ? 27 : 32,
@@ -1149,22 +1278,28 @@ class _WorkspacePageState extends State<WorkspacePage>
                         const SizedBox(height: 14),
                         _composer(home: true),
                         SizedBox(height: compact ? 25 : 38),
-                        const Padding(
-                          padding: EdgeInsets.only(left: 2, bottom: 12),
+                        Padding(
+                          padding: const EdgeInsets.only(left: 2, bottom: 12),
                           child: Text(
-                            '试试这样开始',
-                            style: TextStyle(fontSize: 11, color: muted),
+                            tr('试试这样开始'),
+                            style: const TextStyle(fontSize: 11, color: muted),
                           ),
                         ),
                         Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            for (final suggestion in _suggestions[_category])
+                            if (agent.uiLanguage != 'zh')
                               _suggestion(
-                                suggestion.$1,
-                                suggestion.$2,
-                                sample: suggestion.$3,
-                              ),
+                                tr(starterKeys[_category]),
+                                tr(starterKeys[_category]),
+                              )
+                            else
+                              for (final suggestion in _suggestions[_category])
+                                _suggestion(
+                                  suggestion.$1,
+                                  suggestion.$2,
+                                  sample: suggestion.$3,
+                                ),
                           ],
                         ),
                       ],
@@ -1193,7 +1328,9 @@ class _WorkspacePageState extends State<WorkspacePage>
         borderRadius: BorderRadius.circular(20),
         onTap: () {
           setState(() => _category = index);
-          _fillPrompt(item.$3);
+          _fillPrompt(
+            agent.uiLanguage == 'zh' ? item.$3 : tr(starterKeys[index]),
+          );
         },
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
@@ -1207,7 +1344,7 @@ class _WorkspacePageState extends State<WorkspacePage>
               ),
               const SizedBox(width: 6),
               Text(
-                item.$2,
+                tr(item.$2),
                 style: TextStyle(
                   fontSize: 12,
                   color: selected ? Colors.white : ink,
@@ -1241,7 +1378,9 @@ class _WorkspacePageState extends State<WorkspacePage>
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(label, style: const TextStyle(fontSize: 12)),
+                  Flexible(
+                    child: Text(label, style: const TextStyle(fontSize: 12)),
+                  ),
                   const SizedBox(width: 12),
                   const Icon(Icons.north_east_rounded, size: 13),
                 ],
@@ -1379,10 +1518,10 @@ class _WorkspacePageState extends State<WorkspacePage>
                   style: const TextStyle(fontSize: 14, height: 1.8),
                   decoration: InputDecoration(
                     hintText: agent.groupChat
-                        ? '向专家团提问，或 @成员名 单独交流…'
+                        ? tr('向专家团提问，或 @成员名 单独交流…')
                         : home
-                        ? '今天帮你做些什么？添加文件，或直接说说你的想法…'
-                        : '继续提问，或告诉我需要怎样修改…',
+                        ? tr('今天帮你做些什么？添加文件，或直接说说你的想法…')
+                        : tr('继续提问，或告诉我需要怎样修改…'),
                     filled: false,
                     border: InputBorder.none,
                     enabledBorder: InputBorder.none,
@@ -1411,7 +1550,9 @@ class _WorkspacePageState extends State<WorkspacePage>
                             const SizedBox(width: 6),
                             Flexible(
                               child: Text(
-                                agent.connectionLabel,
+                                agent.uiLanguage == 'zh'
+                                    ? agent.connectionLabel
+                                    : '${tr(routes[agent.inferenceRoute]!)} · ${agent.taskConfig['model'] ?? ''}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(fontSize: 11),
@@ -1430,7 +1571,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                   const SizedBox(width: 7),
                   if (agent.busy)
                     IconButton.filled(
-                      tooltip: '停止任务',
+                      tooltip: tr('停止任务'),
                       onPressed: agent.cancel,
                       style: IconButton.styleFrom(
                         backgroundColor: ink,
@@ -1477,17 +1618,17 @@ class _WorkspacePageState extends State<WorkspacePage>
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(minWidth: 145),
                 itemBuilder: (_) => [
-                  const PopupMenuItem(
+                  PopupMenuItem(
                     height: 36,
-                    padding: EdgeInsets.symmetric(horizontal: 12),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
                     value: 'files',
-                    child: Text('添加文件'),
+                    child: Text(tr('添加文件')),
                   ),
-                  const PopupMenuItem(
+                  PopupMenuItem(
                     height: 36,
-                    padding: EdgeInsets.symmetric(horizontal: 12),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
                     value: 'directory',
-                    child: Text('添加文件夹'),
+                    child: Text(tr('添加文件夹')),
                   ),
                 ],
                 onSelected: (value) {
@@ -1512,7 +1653,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                       ),
                       const SizedBox(width: 4),
                       Text(
-                        '添加',
+                        tr('添加'),
                         style: TextStyle(
                           fontSize: 11,
                           color: agent.busy ? muted : ink,
@@ -1530,7 +1671,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                             agent.workspace.isNotEmpty
                       ? agent.workspace.split(RegExp(r'[/\\]')).last
                       : agent.run != null
-                      ? '复用本轮资料'
+                      ? tr('复用本轮资料')
                       : '',
                   maxLines: 1,
                   textAlign: TextAlign.right,
@@ -1792,9 +1933,9 @@ class _WorkspacePageState extends State<WorkspacePage>
                 if (_answerText(turn).isNotEmpty) ...[
                   Text(
                     (turn['answer'] as String? ?? '').isNotEmpty
-                        ? '生成结果'
+                        ? tr('生成结果')
                         : turn['status'] == 'running'
-                        ? '回答草稿 · 正在生成，尚未完成'
+                        ? tr('回答草稿 · 正在生成，尚未完成')
                         : '回答草稿 · 已中断，未作为结果提交',
                     style: const TextStyle(
                       fontSize: 13,
@@ -1867,11 +2008,11 @@ class _WorkspacePageState extends State<WorkspacePage>
                         TextButton.icon(
                           onPressed: exportReport,
                           icon: const Icon(Icons.download_outlined, size: 16),
-                          label: const Text('导出结果'),
+                          label: Text(tr('导出结果')),
                         ),
                       if (agent.answer.isNotEmpty)
                         IconButton(
-                          tooltip: '复制回答',
+                          tooltip: tr('复制回答'),
                           onPressed: () => Clipboard.setData(
                             ClipboardData(text: agent.answer),
                           ),
@@ -2105,13 +2246,13 @@ class _WorkspacePageState extends State<WorkspacePage>
             if (status == 'running')
               Text(
                 stage['contentMode'] == 'source-bound'
-                    ? '原文与图表已就绪 · 排版代码 ${stage['characters'] ?? 0} 字符 · ${stage['model'] ?? 'RWKV'}'
+                    ? '原文已就绪 · 排版代码 ${stage['characters'] ?? 0} 字符 · ${stage['model'] ?? 'RWKV'}'
                     : '已生成 ${stage['characters'] ?? 0} 字符 · ${stage['model'] ?? 'RWKV'}',
                 style: const TextStyle(fontSize: 11, color: muted),
               ),
             if (stage['designFallback'] == true)
               const Text(
-                '模型排版未完成，已使用保留完整原文与图表的默认布局。',
+                '模型排版未完成，已使用保留完整原文的默认布局。',
                 style: TextStyle(fontSize: 11, color: muted),
               ),
             if (status == 'running' && (stage['attempt'] as num? ?? 1) > 1)
@@ -2295,7 +2436,7 @@ class _WorkspacePageState extends State<WorkspacePage>
         children: [
           ListTile(
             leading: const Icon(Icons.add),
-            title: const Text('新建任务'),
+            title: Text(tr('新建任务')),
             onTap: () {
               Navigator.pop(context);
               _newTask();
@@ -2303,7 +2444,7 @@ class _WorkspacePageState extends State<WorkspacePage>
           ),
           ListTile(
             leading: const Icon(Icons.group_add_outlined),
-            title: const Text('新建群聊'),
+            title: Text(tr('新建群聊')),
             onTap: () {
               Navigator.pop(context);
               _newGroup();
@@ -2311,7 +2452,7 @@ class _WorkspacePageState extends State<WorkspacePage>
           ),
           ListTile(
             leading: const Icon(Icons.hub_outlined),
-            title: const Text('智能体中心'),
+            title: Text(tr('智能体中心')),
             onTap: agent.busy
                 ? null
                 : () {
@@ -2321,7 +2462,7 @@ class _WorkspacePageState extends State<WorkspacePage>
           ),
           ListTile(
             leading: const Icon(Icons.extension_outlined),
-            title: const Text('外部工具'),
+            title: Text(tr('外部工具')),
             onTap: agent.busy
                 ? null
                 : () {
@@ -2440,6 +2581,11 @@ class _WorkspacePageState extends State<WorkspacePage>
   }
 
   Future<void> _settings() async {
+    if (agent.exhibition) {
+      agent.notice = tr('仅限已配置的连接，请退出演示后修改设置。');
+      agent.update();
+      return;
+    }
     await showDialog<void>(
       context: context,
       barrierColor: Colors.black.withValues(alpha: .25),

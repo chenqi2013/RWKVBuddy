@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'agent_controller.dart';
+import 'workspace_controls.dart';
+import 'workspace_language.dart';
 import 'windows_text_editing.dart';
 import 'local_model_panel.dart';
 import 'usage_summary.dart';
@@ -326,11 +328,40 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
           ),
           automaticallyImplyLeading: widget.onClose == null,
           actions: [
+            IconButton(
+              key: const Key('settings-languages'),
+              tooltip: ui(widget.agent.uiLanguage, '界面语言'),
+              icon: const Icon(Icons.translate, size: 19),
+              onPressed: () async {
+                await showDialog<void>(
+                  context: context,
+                  builder: (ctx) => AnimatedBuilder(
+                    animation: widget.agent,
+                    builder: (_, child) => AlertDialog(
+                      title: Text(ui(widget.agent.uiLanguage, '界面语言')),
+                      content: SizedBox(
+                        width: 460,
+                        child: SingleChildScrollView(
+                          child: LanguagePanel(widget.agent),
+                        ),
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          child: Text(ui(widget.agent.uiLanguage, '关闭')),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+                if (mounted) setState(() {});
+              },
+            ),
             TextButton.icon(
               key: const Key('settings-usage-prices'),
               onPressed: () => showUsagePriceDialog(context, widget.agent),
               icon: const Icon(Icons.payments_outlined, size: 18),
-              label: const Text('费用对比'),
+              label: Text(ui(widget.agent.uiLanguage, '费用对比')),
             ),
             if (widget.onClose != null)
               IconButton(
@@ -341,10 +372,10 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
           ],
           title: Text(
             editing == null
-                ? '模型服务'
+                ? ui(widget.agent.uiLanguage, '模型服务')
                 : editing!.isEmpty
-                ? '新建连接'
-                : '编辑连接',
+                ? ui(widget.agent.uiLanguage, '新建连接')
+                : ui(widget.agent.uiLanguage, '编辑连接'),
           ),
         ),
         body: AnimatedBuilder(
@@ -398,8 +429,8 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
     Card(
       child: ListTile(
         leading: const Icon(Icons.install_desktop_outlined),
-        title: const Text('部署本机推理'),
-        subtitle: const Text('选择已有模型或网络下载，自动安装、启动并连接'),
+        title: Text(ui(widget.agent.uiLanguage, '部署本机推理')),
+        subtitle: Text(ui(widget.agent.uiLanguage, '选择已有模型或网络下载，自动安装、启动并连接')),
         trailing: const Icon(Icons.chevron_right),
         onTap: () => showBackendDeployment(context, widget.agent),
       ),
@@ -431,15 +462,15 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
           TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
         ),
       ),
-      segments: const [
+      segments: [
         ButtonSegment(
           value: 'online',
-          label: Text('API 连接'),
+          label: Text(ui(widget.agent.uiLanguage, 'API 连接')),
           icon: Icon(Icons.cloud_outlined),
         ),
         ButtonSegment(
           value: 'local',
-          label: Text('本地模型'),
+          label: Text(ui(widget.agent.uiLanguage, '本地模型')),
           icon: Icon(Icons.computer_outlined),
         ),
       ],
@@ -451,14 +482,17 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
     if (sourceFilter == 'local') LocalModelPanel(agent: widget.agent),
     Row(
       children: [
-        const Expanded(
-          child: Text('选择用于下一轮任务的模型服务', style: TextStyle(color: Colors.grey)),
+        Expanded(
+          child: Text(
+            ui(widget.agent.uiLanguage, '选择用于下一轮任务的模型服务'),
+            style: const TextStyle(color: Colors.grey),
+          ),
         ),
         if (sourceFilter == 'online')
           FilledButton.icon(
             onPressed: widget.agent.busy ? null : () => edit(null),
             icon: const Icon(Icons.add),
-            label: const Text('新建连接'),
+            label: Text(ui(widget.agent.uiLanguage, '新建连接')),
           ),
       ],
     ),
@@ -494,7 +528,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
                   ),
                   if (widget.agent.activeConnectionId == profile['id'] &&
                       widget.agent.mode == 'rwkv')
-                    const Chip(label: Text('当前连接')),
+                    Chip(label: Text(ui(widget.agent.uiLanguage, '当前连接'))),
                   IconButton(
                     tooltip: '编辑连接',
                     onPressed: widget.agent.busy ? null : () => edit(profile),
@@ -528,7 +562,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
                             );
                             Navigator.pop(context);
                           },
-                    child: const Text('使用此连接'),
+                    child: Text(ui(widget.agent.uiLanguage, '使用此连接')),
                   ),
                   TextButton(
                     onPressed: widget.agent.busy
@@ -546,7 +580,9 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
                                   TextButton(
                                     onPressed: () =>
                                         Navigator.pop(context, false),
-                                    child: const Text('取消'),
+                                    child: Text(
+                                      ui(widget.agent.uiLanguage, '取消'),
+                                    ),
                                   ),
                                   FilledButton(
                                     onPressed: () =>
@@ -580,8 +616,8 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
     const Divider(),
     ListTile(
       leading: const Icon(Icons.science_outlined),
-      title: const Text('本地演示'),
-      subtitle: const Text('离线读取资料并运行固定规则，不调用大模型'),
+      title: Text(ui(widget.agent.uiLanguage, '本地演示')),
+      subtitle: Text(ui(widget.agent.uiLanguage, '离线读取资料并运行固定规则，不调用大模型')),
       trailing: OutlinedButton(
         onPressed: widget.agent.busy
             ? null
@@ -589,7 +625,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
                 widget.agent.setMode('local');
                 Navigator.pop(context);
               },
-        child: const Text('使用演示模式'),
+        child: Text(ui(widget.agent.uiLanguage, '使用演示模式')),
       ),
     ),
     const Padding(
@@ -606,14 +642,16 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
           ? null
           : () => setState(() => editing = null),
       icon: const Icon(Icons.arrow_back, size: 16),
-      label: const Text('连接列表'),
+      label: Text(ui(widget.agent.uiLanguage, '连接列表')),
     ),
     const SizedBox(height: 14),
     if (inferenceMode != 'local') ...[
       DropdownButtonFormField<String>(
         key: const Key('connection-execution-location'),
         initialValue: executionLocation,
-        decoration: const InputDecoration(labelText: '服务位置'),
+        decoration: InputDecoration(
+          labelText: ui(widget.agent.uiLanguage, '服务位置'),
+        ),
         items: const [
           DropdownMenuItem(value: 'edge', child: Text('端侧（本机 / 局域网）')),
           DropdownMenuItem(value: 'cloud', child: Text('云端')),
@@ -624,7 +662,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       ),
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
-        title: const Text('支持图片识别（OCR）'),
+        title: Text(ui(widget.agent.uiLanguage, '支持图片识别（OCR）')),
         value: supportsVision,
         onChanged: testing || saving
             ? null
@@ -638,7 +676,9 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       elevation: 4,
       style: const TextStyle(fontSize: 13, color: Color(0xFF252525)),
       value: inferenceMode,
-      decoration: const InputDecoration(labelText: '运行模式'),
+      decoration: InputDecoration(
+        labelText: ui(widget.agent.uiLanguage, '运行模式'),
+      ),
       items: [
         const DropdownMenuItem(value: 'online', child: Text('本地 API')),
         if (inferenceMode == 'local')
@@ -669,8 +709,12 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
         padding: EdgeInsets.only(bottom: 16),
         child: Text('请先启动本机 GGUF 服务；使用 Chat Completions，模型请求串行执行，无需 API Key。'),
       ),
-    _field(name, '连接名称', hint: '例如：公司推理服务'),
-    _field(address, '服务地址', hint: 'http://127.0.0.1:8000 或 https://…/v1'),
+    _field(name, ui(widget.agent.uiLanguage, '连接名称'), hint: '例如：公司推理服务'),
+    _field(
+      address,
+      ui(widget.agent.uiLanguage, '服务地址'),
+      hint: 'http://127.0.0.1:8000 或 https://…/v1',
+    ),
     DropdownButtonFormField<String>(
       dropdownColor: Colors.white,
       borderRadius: BorderRadius.circular(12),
@@ -694,7 +738,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
     const SizedBox(height: 16),
     if (protocol == 'chat' && inferenceMode != 'local')
       SwitchListTile(
-        title: const Text('JSON 输出模式'),
+        title: Text(ui(widget.agent.uiLanguage, 'JSON 输出模式')),
         subtitle: const Text('RWKV 模型默认开启，约束工具调用和结果格式。服务不支持时可关闭。'),
         value: jsonOutput ?? model.text.trim().toLowerCase().startsWith('rwkv'),
         onChanged: testing || saving
@@ -704,7 +748,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
     if (protocol == 'chat' && inferenceMode != 'local')
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
-        title: const Text('关闭模型深度思考'),
+        title: Text(ui(widget.agent.uiLanguage, '关闭模型深度思考')),
         subtitle: const Text('服务支持时，缩短开始输出正文前的等待。'),
         value: enableThinking == false,
         onChanged: testing || saving
@@ -718,7 +762,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       _field(token, 'API Key / Password', secret: true, hint: '留空使用环境变量'),
     if (inferenceMode != 'local')
       ExpansionTile(
-        title: const Text('自定义请求头'),
+        title: Text(ui(widget.agent.uiLanguage, '自定义请求头')),
         subtitle: const Text('Cloudflare Access 或其他网关认证'),
         children: [
           WindowsTextEditing(
@@ -745,12 +789,12 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
         OutlinedButton.icon(
           onPressed: testing ? null : () => test(false),
           icon: const Icon(Icons.sync),
-          label: const Text('测试连接 / 获取模型'),
+          label: Text(ui(widget.agent.uiLanguage, '测试连接 / 获取模型')),
         ),
         OutlinedButton.icon(
           onPressed: testing ? null : () => test(true),
           icon: const Icon(Icons.play_arrow_outlined),
-          label: const Text('测试生成'),
+          label: Text(ui(widget.agent.uiLanguage, '测试生成')),
         ),
       ],
     ),
@@ -778,7 +822,9 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
         elevation: 4,
         style: const TextStyle(fontSize: 13, color: Color(0xFF252525)),
         value: models.contains(model.text) ? model.text : null,
-        decoration: const InputDecoration(labelText: '服务返回的模型'),
+        decoration: InputDecoration(
+          labelText: ui(widget.agent.uiLanguage, '服务返回的模型'),
+        ),
         isExpanded: true,
         items: models
             .map(
@@ -792,7 +838,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       ),
     const SizedBox(height: 12),
     ExpansionTile(
-      title: const Text('生成与并发参数'),
+      title: Text(ui(widget.agent.uiLanguage, '生成与并发参数')),
       initiallyExpanded: false,
       children: [
         WindowsTextEditing(
@@ -818,8 +864,8 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
             key: const Key('model-context-window'),
             controller: contextWindow,
             keyboardType: TextInputType.number,
-            decoration: const InputDecoration(
-              labelText: '上下文窗口 Token（可选）',
+            decoration: InputDecoration(
+              labelText: ui(widget.agent.uiLanguage, '上下文窗口 Token（可选）'),
               helperText: '按服务实际配置填写；文档按 Token 预算提供全文或分段。留空时文档预算按 32K 估算。',
               helperMaxLines: 2,
             ),
@@ -835,7 +881,9 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
               [1024, 2048, 4096, 8192, 16384, 32768, 65536].contains(maxTokens)
               ? maxTokens
               : 4096,
-          decoration: const InputDecoration(labelText: '单次最大输出 Token'),
+          decoration: InputDecoration(
+            labelText: ui(widget.agent.uiLanguage, '单次最大输出 Token'),
+          ),
           items: [
             1024,
             2048,
@@ -851,8 +899,8 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
         DropdownButtonFormField<int>(
           key: const Key('model-request-timeout'),
           value: requestTimeoutSeconds,
-          decoration: const InputDecoration(
-            labelText: '单次请求超时',
+          decoration: InputDecoration(
+            labelText: ui(widget.agent.uiLanguage, '单次请求超时'),
             helperText: '包括服务端排队和完整生成；长回答或多角色分析建议至少 15 分钟',
           ),
           items:
@@ -889,7 +937,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
     const SizedBox(height: 24),
     FilledButton(
       onPressed: testing || saving ? null : save,
-      child: Text(saving ? '正在保存…' : '保存并使用'),
+      child: Text(ui(widget.agent.uiLanguage, saving ? '正在保存…' : '保存并使用')),
     ),
     const SizedBox(height: 12),
     const Text(
@@ -913,7 +961,10 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
         onChanged: controller == model ? (_) => setState(() {}) : null,
         enabled: !testing && !saving,
         obscureText: secret,
-        decoration: InputDecoration(labelText: label, hintText: hint),
+        decoration: InputDecoration(
+          labelText: ui(widget.agent.uiLanguage, label),
+          hintText: hint,
+        ),
       ),
     ),
   );

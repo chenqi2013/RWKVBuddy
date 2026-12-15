@@ -6,6 +6,12 @@ import {join} from 'node:path';
 import {prepareDataReport,renderDataReport,renderDataChart,verifyDataReport,validDataReportDesign} from '../src/data-report.mjs';
 import {htmlReviewDocument} from '../src/html-review.mjs';
 import {AgentRun} from '../src/engine.mjs';
+test('step numbers and identifiers in a reference table are not business metrics',()=>{
+ const report=prepareDataReport('|步骤|内容|\n|---|---|\n|1|上传资料|\n|2|检查结果|',{sourceName:'01_操作手册.docx'});
+ assert.equal(report.kind,'document');assert.equal(report.dataBearing,false);
+ const html=renderDataReport(report);
+ assert.match(html,/<title>操作手册<\/title>/);assert.match(html,/上传资料/);assert.doesNotMatch(html,/<svg|分析结果可视化/);
+});
 const source=`## 经营分析
 
 结论：收入下降，原因待核实。

@@ -196,3 +196,30 @@ test('native size failures stop immediately and a manual retry can choose a larg
  const result=await retried.retryHtml();assert.equal(result.htmlGeneration.status,'completed');assert.equal(result.htmlGeneration.maxCharacters,16000);
  assert.equal(result.deliverables.length,1);assert.equal(result.answer,'原分析保留');
 });
+test('a prompt document keeps the actual answer in preview and file despite a model inventing figures',async t=>{
+ const root=await setup(t),events=[];
+ const question='这个是什么的内容，最后给生成一个网页';
+ const prose='## 文件内容概要\n\n该文件是一份高管经营决策场景的 AI 提示词模板。\n\n### 核心内容\n\n|模块|说明|\n|---|---|\n|用户提示词|本月经营情况怎么样|\n\n### 任务\n\n1. 经营汇总\n2. 看板配置';
+ const embedded='\n\n---\n\n以下为您生成的网页：\n\n```html\n<!DOCTYPE html><html><body>错误示例</body></html>\n```';
+ let manifest;
+ const run=new AgentRun({...command,question},root,e=>events.push(e),{
+  provider:{generate:async()=>({answer:prose+embedded})},
+  htmlGenerator:{generate:async(q,answer,_signal,_onDelta,_feedback,options)=>{
+   manifest=options.reportDesign;
+   assert.equal(answer,prose);
+   return {html:'<!DOCTYPE html><html><head></head><body><main><p>营收12,480万</p>'+manifest.blocks.map(b=>' <section data-report-slot="'+b.id+'"></section>').join('')+'</main></body></html>'};
+  }},
+ });
+ const state=await run.execute();
+ assert.equal(state.htmlGeneration.status,'completed',state.error);
+ assert.equal(state.htmlGeneration.pageKind,'document');
+ assert.equal(state.htmlGeneration.pages[0].layoutSource,'model');
+ assert.equal(state.htmlGeneration.pages[0].review.contentChecked,true);
+ assert.equal(state.answer,prose);assert.equal(manifest.kind,'document');
+ const previews=events.filter(e=>e.type==='html.preview').map(e=>e.payload.html);
+ assert.ok(previews.length>=2);
+ for(const page of [...previews,await readFile(state.deliverables[0].path,'utf8')]){
+  assert.match(page,/高管经营决策场景/);assert.match(page,/<table>/);assert.match(page,/<li>经营汇总/);
+  assert.doesNotMatch(page,/12,480|错误示例|<svg|ANALYSIS REPORT/);
+ }
+});
