@@ -5,8 +5,9 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'inference_routing.dart';
+import 'agent_templates.dart';
 
-typedef Json = Map<String, dynamic>;
+export 'agent_templates.dart' show Json;
 const htmlCharacterLimits = [8000, 12000, 16000, 24000];
 const defaultHtmlMaxCharacters = 8000;
 const htmlLengthPolicyVersion = 2;
@@ -350,6 +351,82 @@ class AgentController extends ChangeNotifier {
   }
 
   List<Json> expertLibrary = [];
+  List<Json> installedTemplates = [];
+  Json? persona;
+  String toolFolder = '', toolUrl = '', toolToken = '';
+  bool useFolder = false, useMcp = false;
+  Json? pendingApproval;
+
+  List<Json> get availableExperts => [
+    ...expertLibrary,
+    for (final template in installedTemplates) ..._maps(template['members']),
+  ];
+
+  Future<void> installTemplate(Json item) async {
+    final template = parseAgentTemplate(item);
+    if (installedTemplates.any((t) => t['id'] == template['id'])) {
+      throw StateError('该标识已安装，请先移除旧版或更换模板标识');
+    }
+    installedTemplates = [...installedTemplates, template];
+    update();
+    await savePreferences();
+    if (_preferencesError.isNotEmpty) {
+      installedTemplates.remove(template);
+      update();
+      throw StateError(_preferencesError);
+    }
+  }
+
+  void useTemplate(Json item) {
+    if (busy) return;
+    final template = parseAgentTemplate(item);
+    newTask();
+    if (template['mode'] == 'single') {
+      persona = _maps(template['members']).single;
+    } else {
+      groupChat = true;
+      team = templateTeam(template);
+    }
+    update();
+  }
+
+  Future<void> removeTemplate(String id) async {
+    final original = installedTemplates;
+    installedTemplates = original.where((item) => item['id'] != id).toList();
+    update();
+    await savePreferences();
+    if (_preferencesError.isNotEmpty) {
+      installedTemplates = original;
+      update();
+      throw StateError(_preferencesError);
+    }
+  }
+
+  Future<Json> checkTools(Json options) async {
+    if (!connected || busy) throw StateError('请先连接服务并等待任务结束');
+    final id = 'tools-${DateTime.now().microsecondsSinceEpoch}';
+    final pending = Completer<Json>();
+    _requests[id] = pending;
+    send({'type': 'tools.test', 'requestId': id, 'options': options});
+    try {
+      return await pending.future.timeout(const Duration(seconds: 30));
+    } finally {
+      _requests.remove(id);
+    }
+  }
+
+  void decideTool(Json request, bool approved) {
+    if (pendingApproval != request || request['runId'] != runId) return;
+    pendingApproval = null;
+    send({
+      'type': 'tool.decision',
+      'runId': runId,
+      'requestId': request['requestId'],
+      'approved': approved,
+    });
+    update();
+  }
+
   Json team = {
     'name': '创作与研发团队',
     'members': [
@@ -370,6 +447,7 @@ class AgentController extends ChangeNotifier {
 
   void configureTeam(bool enabled, Json value) {
     if (busy) return;
+    persona = null;
     groupChat = enabled;
     team = value;
     final saved = {for (final member in expertLibrary) member['id']: member};
@@ -666,6 +744,7 @@ class AgentController extends ChangeNotifier {
           _modelPoll?.cancel();
           historyLoading = false;
           busy = false;
+          pendingApproval = null;
           _process = null;
           error = '本地执行服务已退出（$code），可点击重新连接。';
           localModelState = {'status': 'idle', 'message': '本地执行服务已退出'};
@@ -739,6 +818,20 @@ class AgentController extends ChangeNotifier {
   void _event(Json event) {
     final payload = Map<String, dynamic>.from(event['payload'] as Map? ?? {});
     switch (event['type']) {
+      case 'tools.result':
+        _requests.remove(payload['requestId'])?.complete(payload);
+      case 'tool.confirm':
+        if (busy && event['runId'] == runId) {
+          pendingApproval = {...payload, 'runId': runId};
+          update();
+        }
+        return;
+      case 'tool.confirmed':
+        if (pendingApproval?['requestId'] == payload['requestId']) {
+          pendingApproval = null;
+          update();
+        }
+        return;
       case 'backend.state':
         final wasReady = backendState['status'] == 'ready';
         backendState = payload;
@@ -868,6 +961,8 @@ class AgentController extends ChangeNotifier {
         htmlPreviewVerified = false;
         final loaded = Map<String, dynamic>.from(payload['run'] as Map);
         run = loaded;
+        persona = loaded['persona'] as Json?;
+        useFolder = useMcp = false;
         groupChat = loaded['team'] is Map;
         if (groupChat) team = Map<String, dynamic>.from(loaded['team'] as Map);
         events = _maps(loaded['events']);
@@ -980,6 +1075,7 @@ class AgentController extends ChangeNotifier {
       case 'run.error':
         error = payload['message'] as String;
       case 'run.finished':
+        pendingApproval = null;
         run?.addAll(payload);
         if (payload['workspace'] is String) {
           workspace = payload['workspace'] as String;
@@ -1028,6 +1124,11 @@ class AgentController extends ChangeNotifier {
 
   void start(String question) {
     if (busy || question.trim().isEmpty) return;
+    if ((persona != null || useFolder || useMcp) && mode != 'rwkv') {
+      error = '请先在模型服务中启用推理模型';
+      update();
+      return;
+    }
     if (mode == 'rwkv' &&
         inferenceRoute != 'edge' &&
         (cloudConnection == null ||
@@ -1087,6 +1188,13 @@ class AgentController extends ChangeNotifier {
       'mode': mode,
       'outputMode': 'auto',
       if (groupChat) 'team': team,
+      if (!groupChat && persona != null) 'persona': persona,
+      if (useFolder || useMcp)
+        'extensions': {
+          if (useFolder) 'folder': toolFolder,
+          if (useMcp) 'url': toolUrl,
+          if (useMcp && toolToken.isNotEmpty) 'token': toolToken,
+        },
       'config': taskConfig,
       if (mode == 'rwkv') 'routing': routingCommand,
       if (delegateToRwkv) 'htmlConfig': htmlConnection,
@@ -1184,6 +1292,8 @@ class AgentController extends ChangeNotifier {
 
   void newTask() {
     if (busy) return;
+    persona = null;
+    useFolder = useMcp = false;
     _webPreviewRevision++;
     _webPreview = null;
     groupChat = false;
@@ -1550,6 +1660,16 @@ class AgentController extends ChangeNotifier {
           );
         }
         expertLibrary = _maps(saved['expertLibrary']);
+        toolFolder = saved['toolFolder'] as String? ?? '';
+        toolUrl = saved['toolUrl'] as String? ?? '';
+        installedTemplates = [];
+        for (final item in _maps(saved['installedTemplates'])) {
+          try {
+            installedTemplates.add(parseAgentTemplate(item));
+          } on FormatException {
+            notice = '已跳过损坏的智能体模板';
+          }
+        }
         if (saved['team'] is Map) {
           team = Map<String, dynamic>.from(saved['team'] as Map);
         }
@@ -1646,6 +1766,9 @@ class AgentController extends ChangeNotifier {
       'usageComparison': usageComparison,
       'team': team,
       'expertLibrary': expertLibrary,
+      'installedTemplates': installedTemplates,
+      'toolFolder': toolFolder,
+      'toolUrl': toolUrl,
       'mode': mode,
       'config': safe,
       'connections': publicProfiles,

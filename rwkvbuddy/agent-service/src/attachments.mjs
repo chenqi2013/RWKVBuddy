@@ -3,6 +3,7 @@ import { lstat, readFile, mkdir, writeFile, realpath } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { checkAbort, abortError } from './runtime.mjs';
+import { textLineCount } from './source-context.mjs';
 import { imageExtensions, recognizeImage, createOcrProgress } from './image-ocr.mjs';
 import { documentTextLimit, MAX_SNAPSHOT_TEXT_BYTES, DOCUMENT_READER_REVISION } from './document-limits.mjs';
 
@@ -105,7 +106,7 @@ export async function readAttachments(paths, directory, signal, send = () => {},
       const id = `${String(index + 1).padStart(2, '0')}/${name}`;
       const metadata = { content, hash: digest, textHash: hash(content), originalPath: canonical,
         ...(parsed.workbook?{workbook:parsed.workbook}:{}),
-        lines: content.split('\n').length, extracted: ['.pdf', '.doc', '.docx', '.xlsx'].includes(extension) || imageExtensions.has(extension),
+        lines: textLineCount(content), extracted: ['.pdf', '.doc', '.docx', '.xlsx'].includes(extension) || imageExtensions.has(extension),
         ...(parsed.ocr ? { ocr: parsed.ocr, partial: parsed.partial || false } : {}) };
       await writeFile(join(inputDirectory, snapshotName), content, 'utf8');
       files[id] = metadata;

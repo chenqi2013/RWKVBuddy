@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'agent_controller.dart';
 import 'team_presets.dart';
+import 'agent_templates.dart';
 import 'windows_text_editing.dart';
 
 const _ink = Color(0xFF252525);
@@ -29,12 +30,22 @@ Future<Json?> showTeamBuilder(
   barrierColor: Colors.black.withValues(alpha: .25),
   builder: (_) => TeamBuilder(
     initialTeam: create ? null : agent.team,
-    library: agent.expertLibrary,
+    library: agent.availableExperts,
+    workflows: agent.installedTemplates
+        .where((t) => t['mode'] != 'single')
+        .map(templateTeam)
+        .toList(),
   ),
 );
 
 class TeamBuilder extends StatefulWidget {
-  const TeamBuilder({super.key, this.initialTeam, this.library = const []});
+  const TeamBuilder({
+    super.key,
+    this.initialTeam,
+    this.library = const [],
+    this.workflows = const [],
+  });
+  final List<Json> workflows;
   final Json? initialTeam;
   final List<Json> library;
   @override
@@ -417,7 +428,7 @@ class _TeamBuilderState extends State<TeamBuilder> {
             padding: const EdgeInsets.only(top: 8),
             child: TextButton(
               onPressed: () => setState(() => mode = 'parallel'),
-              child: const Text('当前为旧版依次讨论，点击切换自由发言'),
+              child: const Text('当前按成员顺序依次讨论，点击切换自由发言'),
             ),
           ),
         const SizedBox(height: 22),
@@ -834,7 +845,7 @@ class _TeamBuilderState extends State<TeamBuilder> {
               spacing: 14,
               runSpacing: 14,
               children: [
-                for (final preset in teamPresets)
+                for (final preset in [...widget.workflows, ...teamPresets])
                   SizedBox(
                     width: width,
                     height: 154,
@@ -868,6 +879,8 @@ class _TeamBuilderState extends State<TeamBuilder> {
           children: [
             Text(
               preset['name'] as String,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 10),
@@ -947,9 +960,11 @@ class _TeamBuilderState extends State<TeamBuilder> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  preset['speakingMode'] == 'assigned'
-                      ? '主持人按问题分配任务，相关专家分析后统一汇总。'
-                      : '专家独立分析同一批本地资料，主持人汇总各方结论。',
+                  switch (preset['speakingMode']) {
+                    'assigned' => '主持人按问题分配任务，相关专家分析后统一汇总。',
+                    'sequential' => '专家按下方顺序接续处理，每位都能看到前面成员的结果，最后由主持人汇总。',
+                    _ => '专家独立分析同一批本地资料，主持人汇总各方结论。',
+                  },
                   style: const TextStyle(fontSize: 11, color: _muted),
                 ),
               ],

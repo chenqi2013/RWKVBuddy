@@ -19,6 +19,31 @@ test('semantic assessment replaces file-count/byte thresholds and reuses paralle
  await router.select('analysis',{...payload,toolResults:[{irrelevant:'new tool output'}]});assert.equal(assessed,1);
 });
 
+test('follow-up assessments see bounded turns, separate branches and exclude history from OCR and layout',async()=>{
+ const seen=[];
+ const router=new InferenceRouter(routing,{assess:async brief=>{seen.push(brief);return simple;}});
+ const payload={question:'按刚才的方法继续',previousTurn:{turns:[
+  {question:'OLD_PRIVATE',answer:'早期对话'},
+  {question:'先验算',answer:'单价37元'},
+  {question:'修正数量',answer:'数量改为29。'+'明细'.repeat(2000)+'以此为准。'},
+ ],discussion:[{content:'PRIVATE_DISCUSSION'}]}};
+ await router.select('analysis',payload);
+ await router.select('analysis',payload);
+ assert.equal(seen.length,1);
+ assert.equal(seen[0].recentTurns.length,2);
+ assert.equal(seen[0].recentTurns[0].answer,'单价37元');
+ assert.match(seen[0].recentTurns[1].answer,/^数量改为29。.*节选省略.*以此为准。$/);
+ assert.ok(seen[0].recentTurns[1].answer.length<320);
+ assert.ok(!JSON.stringify(seen).includes('PRIVATE'));
+ assert.equal(payload.previousTurn.turns[2].answer.includes('节选省略'),false);
+ await router.select('analysis',{...payload,previousTurn:{turns:[{question:'其他项目',answer:'另一条分支'}]}});
+ assert.equal(seen[1].recentTurns[0].answer,'另一条分支');
+ for(const stage of ['ocr','html']){
+  await router.select(stage,payload);
+  assert.equal(seen.at(-1).recentTurns,undefined);
+ }
+});
+
 test('strict modes perform no semantic assessment and never cross execution boundaries',async()=>{
  let calls=0;
  for(const mode of ['edge','cloud']){

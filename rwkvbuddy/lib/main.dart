@@ -8,6 +8,8 @@ import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/services.dart';
 import 'agent_controller.dart';
+import 'agent_center.dart';
+import 'external_tools.dart';
 import 'connection_settings.dart';
 import 'trace_view.dart';
 import 'live_html_preview.dart';
@@ -496,10 +498,22 @@ class _WorkspacePageState extends State<WorkspacePage>
             _sidebarOpen &&
             !(agent.webPreview != null && _previewExpanded);
         return Scaffold(
-          body: Row(
+          body: Stack(
+            fit: StackFit.expand,
             children: [
-              if (sidebar) SizedBox(width: 248, child: _sidebar()),
-              Expanded(child: _workspaceWithPreview(sidebar)),
+              ExcludeFocus(
+                excluding: agent.pendingApproval != null,
+                child: Row(
+                  children: [
+                    if (sidebar) SizedBox(width: 248, child: _sidebar()),
+                    Expanded(child: _workspaceWithPreview(sidebar)),
+                  ],
+                ),
+              ),
+              if (agent.pendingApproval case final request?) ...[
+                const ModalBarrier(dismissible: false, color: Colors.black38),
+                ToolApproval(agent: agent, request: request),
+              ],
             ],
           ),
         );
@@ -611,6 +625,22 @@ class _WorkspacePageState extends State<WorkspacePage>
     agent.configureTeam(true, team);
   }
 
+  Future<void> _showCenter() async {
+    if (agent.busy) return;
+    final template = await showDialog<Json>(
+      context: context,
+      builder: (_) => AgentCenter(agent: agent),
+    );
+    if (!mounted || template == null || agent.busy) return;
+    agent.useTemplate(template);
+    _fillPrompt(template['starter']);
+  }
+
+  Future<void> _showTools() => showDialog<void>(
+    context: context,
+    builder: (_) => ExternalToolsDialog(agent: agent),
+  );
+
   Widget _createButton(
     String label,
     IconData icon,
@@ -682,6 +712,28 @@ class _WorkspacePageState extends State<WorkspacePage>
                 Icons.group_add_outlined,
                 agent.groupChat,
                 _newGroup,
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: _createButton(
+                      '智能体中心',
+                      Icons.hub_outlined,
+                      agent.persona != null,
+                      _showCenter,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: _createButton(
+                      '外部工具',
+                      Icons.extension_outlined,
+                      agent.useMcp || agent.useFolder,
+                      _showTools,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -1076,7 +1128,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                         Text(
                           agent.groupChat
                               ? agent.team['name'] as String
-                              : 'TECNO Buddy，我帮你',
+                              : agent.persona?['name'] ?? 'TECNO Buddy，我帮你',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: compact ? 27 : 32,
@@ -1207,6 +1259,32 @@ class _WorkspacePageState extends State<WorkspacePage>
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (agent.persona != null || agent.useMcp || agent.useFolder)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+            child: Wrap(
+              spacing: 10,
+              children: [
+                if (agent.persona != null)
+                  TextButton.icon(
+                    onPressed: agent.busy ? null : _showCenter,
+                    icon: const Icon(Icons.person_outline, size: 16),
+                    label: Text(agent.persona!['name']),
+                  ),
+                if (agent.useMcp || agent.useFolder)
+                  TextButton.icon(
+                    onPressed: agent.busy ? null : _showTools,
+                    icon: const Icon(Icons.extension_outlined, size: 16),
+                    label: Text(
+                      [
+                        if (agent.useFolder) '本地知识库',
+                        if (agent.useMcp) 'MCP',
+                      ].join(' · '),
+                    ),
+                  ),
+              ],
+            ),
+          ),
         if (agent.groupChat)
           TeamControls(
             agent: agent,
@@ -2230,6 +2308,26 @@ class _WorkspacePageState extends State<WorkspacePage>
               Navigator.pop(context);
               _newGroup();
             },
+          ),
+          ListTile(
+            leading: const Icon(Icons.hub_outlined),
+            title: const Text('智能体中心'),
+            onTap: agent.busy
+                ? null
+                : () {
+                    Navigator.pop(context);
+                    _showCenter();
+                  },
+          ),
+          ListTile(
+            leading: const Icon(Icons.extension_outlined),
+            title: const Text('外部工具'),
+            onTap: agent.busy
+                ? null
+                : () {
+                    Navigator.pop(context);
+                    _showTools();
+                  },
           ),
           for (final item in agent.history)
             ListTile(

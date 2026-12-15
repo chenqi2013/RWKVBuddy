@@ -305,6 +305,34 @@ test('token truncation retries with compact output while preserving the failed r
   assert.equal(calls, 3);
 });
 
+test('stalled JSON gets one retry without increasing the output budget or accepting an unfinished answer', async t => {
+  const root = await scratch(t);
+  for (const recover of [true, false]) {
+    const calls = [], events = [];
+    const provider = {generate: async (instruction, payload, _signal, delta, options) => {
+      calls.push(options);
+      assert.equal(payload.previousTurn.turns[0].answer, '销售汇总');
+      if (calls.length === 2 && recover) return {answer:'完整评价'};
+      const text = '{"answer":"未完成"' + ('\t'.repeat(30) + ',"  ": "').repeat(10);
+      delta(text.length, text, {phase:'streaming'});
+      throw Object.assign(new Error('重复空白'), {code:'MODEL_JSON_STALLED'});
+    }};
+    const result = await new AgentRun({question:'评价如何', sourceMode:'text', mode:'rwkv',
+      config:{maxTokens:4096,protocol:'chat',jsonOutput:true},
+      context:{turns:[{question:'分析',answer:'销售汇总'}]}}, root, e=>events.push(e), {provider}).execute();
+    assert.equal(result.status, recover ? 'completed' : 'failed');
+    assert.equal(result.answer, recover ? '完整评价' : '');
+    assert.deepEqual(calls.map(c=>c.maxTokens), [undefined,undefined]);
+    assert.equal(calls[1].retryStalledJson,true);
+    assert.equal(calls[1].temperature,0);
+    const traces=result.traces.filter(t=>t.kind==='model');
+    assert.ok(traces[0].context.generationId);
+    assert.equal(traces[0].context.generationId,traces[1].context.generationId);
+    assert.equal(traces[1].input.stalledRecovery,true);
+    assert.deepEqual(events.filter(e=>e.type==='model.recovering').map(e=>e.payload.reason),['stalled_json']);
+  }
+});
+
 test('invalid JSON retries once in constrained mode and keeps it for subsequent tools', async (t) => {
   const root = await scratch(t);
   let calls = 0;

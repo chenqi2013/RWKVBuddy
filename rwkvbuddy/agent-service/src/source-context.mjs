@@ -1,6 +1,13 @@
 // An input allowance is measured in estimated tokens, not a per-file character
 // cutoff. UTF-8/2 deliberately leaves headroom for tabular data and JSON escapes.
 export const estimateTokens = value => Math.ceil(Buffer.byteLength(typeof value==='string'?value:JSON.stringify(value),'utf8')/2);
+// A terminal newline closes the last line. Count internal blank lines and
+// preserve original offsets so saved snapshots and read_file agree.
+export function textLineCount(text) {
+  let count = text && !text.endsWith('\n') ? 1 : 0;
+  for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) count++;
+  return count;
+}
 export function sourceTokenBudget(configs={},context={}) {
   const candidates=Array.isArray(configs)?configs:[configs];
   return Math.max(0,...candidates.map(config=>{
@@ -22,7 +29,7 @@ export function sourceContext(entries,{tokenBudget=sourceTokenBudget()}={}) {
   if(!entries.length)return [];
   const records=entries.map(([source,file])=>{const {excerpt,textComplete,providedCharacters,nextStartLine,nextStartCharacter,textRanges,ranges,start,end,...metadata}=source;return {...metadata,
     ...(file.workbook?{workbook:file.workbook}:{}),
-    totalCharacters:file.content.length,totalLines:file.lines||file.content.split('\n').length,
+    totalCharacters:file.content.length,totalLines:textLineCount(file.content),
   };});
   const overhead=estimateTokens(records)+records.length*192;
   if(overhead>tokenBudget)throw new Error('资料目录和工作表清单已超过当前模型上下文预算，请减少文件或配置更大的上下文窗口');
@@ -39,7 +46,7 @@ export function sourceContext(entries,{tokenBudget=sourceTokenBudget()}={}) {
   return records.map((source,index)=>{
     const content=entries[index][1].content,excerpt=prefix(content,quotas[index]);
     const complete=excerpt.length===content.length;
-    const end=excerpt?excerpt.split('\n').length-(excerpt.endsWith('\n')?1:0):0;
+    const end=complete?source.totalLines:textLineCount(excerpt);
     return {...source,start:1,end,ranges:end?[{start:1,end}]:[],textRanges:excerpt?[[0,excerpt.length]]:[],
       excerpt,providedCharacters:excerpt.length,textComplete:complete,
       ...(complete?{}:{nextStartLine:excerpt.split('\n').length,nextStartCharacter:excerpt.length-(excerpt.lastIndexOf('\n')+1)})};
@@ -47,8 +54,9 @@ export function sourceContext(entries,{tokenBudget=sourceTokenBudget()}={}) {
 }
 export function readTextPage(content,args={},maxTokens=4096) {
   const lines=content.split('\n');
+  const totalLines=lines.length-(lines.at(-1)===''?1:0);
   const start=Math.max(1,Math.floor(Number(args.startLine)||1));
-  if(start>lines.length)throw new Error(`起始行超出文件范围，共 ${lines.length} 行`);
+  if(start>totalLines)throw new Error(`起始行超出文件范围，共 ${totalLines} 行`);
   const character=Math.max(0,Math.floor(Number(args.startCharacter)||0));
   if(character>lines[start-1].length)throw new Error('起始字符超出当前行范围');
   const count=Math.max(1,Math.min(200,Math.floor(Number(args.lineCount)||100)));
@@ -63,7 +71,7 @@ export function readTextPage(content,args={},maxTokens=4096) {
   // A page ending at a line boundary can advance directly over the separator.
   const separator=content[endOffset]==='\n';
   const hasMore=endOffset+(separator?1:0)<content.length;
-  return {text,startLine:start,startCharacter:character,endLine:text.endsWith('\n')?end-1:end,totalLines:lines.length,
+  return {text,startLine:start,startCharacter:character,endLine:text.endsWith('\n')?end-1:end,totalLines,
     startOffset,endOffset:endOffset+(separator?1:0),hasMore,
     nextStartLine:hasMore?nextLine+(separator?1:0):null,nextStartCharacter:hasMore?(separator?0:nextCharacter):null};
 }

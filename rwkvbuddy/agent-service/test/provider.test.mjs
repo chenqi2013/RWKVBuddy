@@ -16,6 +16,48 @@ async function body(request) {
   return JSON.parse(text);
 }
 
+test('Qwen analysis interrupts repeated JSON padding mid-stream and can retry without the decoder constraint', async t => {
+  const requests = [];
+  const baseUrl = await server(t, async (request, response) => {
+    const input = await body(request);
+    requests.push(input);
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const send = (content) => response.write('data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n');
+    if (requests.length === 1) {
+      send('{"progress":"分析中","answer":"未完成"');
+      for (let i = 0; i < 8; i++) {
+        send('\n\n  '.repeat(8) + ':", "');
+        send('\n\n  '.repeat(8) + ',"}{"');
+      }
+      return; // No finish_reason. A stalled stream must be cancelled by the client.
+    }
+    send(JSON.stringify({ answer: '第一行\n' + '| 123 | 456 |\n'.repeat(80) }));
+    response.end('data: [DONE]\n\n');
+  });
+  const config = { baseUrl, model: 'qwen4-35b-a3b', protocol: 'chat', jsonOutput: true };
+  const provider = new Provider(config, new Pool(1));
+  const payload = { question: '评价前文', toolResults: [], previousTurn: {question: '上轮', answer: '前文'} };
+  await assert.rejects(provider.generate('分析', payload, AbortSignal.timeout(3000)),
+    { code: 'MODEL_JSON_STALLED' });
+  const answer = await provider.generate('分析', payload, AbortSignal.timeout(3000), () => {}, { retryStalledJson: true });
+  assert.equal(answer.answer, '第一行\n' + '| 123 | 456 |\n'.repeat(80));
+  assert.equal(requests[0].response_format.type, 'json_object');
+  assert.equal(requests[1].response_format, undefined);
+  assert.equal(requests[1].max_tokens, requests[0].max_tokens);
+  assert.equal(requests[1].messages[2].content, '前文');
+  assert.equal(config.jsonOutput, true);
+});
+
+test('a Qwen recovery still rejects malformed responses, even with a tool-like prefix', async t => {
+  const baseUrl = await server(t, async (_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({choices:[{message:{content:'{"tool":"calculator","arguments":{} } garbage'}}]}));
+  });
+  const provider = new Provider({baseUrl, model:'qwen4-35b-a3b',protocol:'chat',jsonOutput:true}, new Pool(1));
+  await assert.rejects(provider.generate('分析', {toolResults:[]}, AbortSignal.timeout(3000), () => {},
+    {retryStalledJson:true}), {code:'MODEL_INVALID_JSON'});
+});
+
 test('reasoning-only packets report their phase without exposing private text', async t => {
   const baseUrl = await server(t, async (_request, response) => {
     response.writeHead(200, {'Content-Type':'text/event-stream'});

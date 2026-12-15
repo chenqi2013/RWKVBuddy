@@ -299,7 +299,7 @@ class _TraceViewState extends State<TraceView> {
               trace['status'] == 'completed' &&
               (trace['answerPreview'] as String? ?? '').isEmpty &&
               (trace['progress'] as String? ?? '').isEmpty))
-            _step(trace, recovery: _fileRecovery(trace, traces, runStatus)),
+            _step(trace, recovery: _recovery(trace, traces, runStatus)),
           if (trace['name'] == 'input.read') _readList(reads),
         ],
         if (runStatus == 'completed' &&
@@ -455,7 +455,9 @@ class _TraceViewState extends State<TraceView> {
         );
       }
       final project = input['project'] is Map;
-      if (input['jsonRecovery'] == true) {
+      if (input['stalledRecovery'] == true) {
+        rows.add(_note('已停止重复输出，重新请求完整回答'));
+      } else if (input['jsonRecovery'] == true) {
         rows.add(_note('返回格式不符合要求，已启用 JSON 输出模式重新请求'));
       }
       if (input['recoveryAttempt'] != null) {
@@ -845,16 +847,28 @@ class _TraceViewState extends State<TraceView> {
     );
   }
 
-  String? _fileRecovery(Json trace, List<Json> traces, dynamic runStatus) {
-    if (trace['name'] != 'files.create' || trace['status'] != 'failed')
+  String? _recovery(Json trace, List<Json> traces, dynamic runStatus) {
+    if (trace['status'] != 'failed') return null;
+    final later = traces.skip(traces.indexOf(trace) + 1);
+    if (trace['kind'] == 'model') {
+      final id = trace['context']?['generationId'];
+      if (id == null) return null;
+      final retry = later
+          .where((item) => item['context']?['generationId'] == id)
+          .lastOrNull;
+      if (retry?['status'] == 'completed') return 'recovered';
+      if (runStatus == 'running' && retry?['status'] == 'running') {
+        return 'retrying';
+      }
       return null;
+    }
+    if (trace['name'] != 'files.create') return null;
     final requested = (parsed(trace['input'])['files'] as List? ?? [])
         .whereType<Map>()
         .map((file) => file['name'])
         .whereType<String>()
         .toSet();
     if (requested.isEmpty) return null;
-    final later = traces.skip(traces.indexOf(trace) + 1);
     final created = later
         .where(
           (item) =>
@@ -871,8 +885,9 @@ class _TraceViewState extends State<TraceView> {
           (item) =>
               item['kind'] == 'model' &&
               parsed(item['input'])['deliveryFeedback'] is Map,
-        ))
+        )) {
       return 'retrying';
+    }
     return null;
   }
 
@@ -974,7 +989,11 @@ class _TraceViewState extends State<TraceView> {
                     _operation(trace),
                     if (recovery != null)
                       Text(
-                        recovery == 'recovered'
+                        trace['kind'] == 'model'
+                            ? recovery == 'recovered'
+                                  ? '本次响应未采用，自动重试已成功。原始错误可在调用详情查看。'
+                                  : '本次响应未采用，正在重新请求。'
+                            : recovery == 'recovered'
                             ? '本次文件结构校验未通过，后续已修复并生成文件。原始错误可在调用详情查看。'
                             : '文件结构校验未通过，正在请求模型修正；尚未生成文件。',
                         style: TextStyle(

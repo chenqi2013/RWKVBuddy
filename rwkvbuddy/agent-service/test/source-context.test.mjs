@@ -78,6 +78,26 @@ test('read_file can finish a long single line without dropping text at page boun
  assert.equal(second.startOffset,page.endOffset);
 });
 
+test('attachment metadata, old snapshots and paged tools agree on the last CSV line',async t=>{
+ const root=await scratch(t),path=join(root,'sales.csv');
+ await writeFile(path,'月份,数量\r\n5月,137\r\n6月,218\r\n7月,326\r\n');
+ const snapshot=await readAttachments([path],root,new AbortController().signal);
+ const file=Object.values(snapshot.files)[0];
+ assert.equal(snapshot.attachments[0].lines,4);
+ assert.equal(file.lines,4);
+ file.lines=5; // historical snapshots counted the trailing newline twice
+ const facts=workspaceFacts(snapshot);
+ assert.equal(facts.files[0].totalLines,4);
+ assert.equal(facts.evidence[0].totalLines,4);
+ assert.equal(facts.files[0].end,4);
+ const last=analysisTool('read_file',{evidenceId:'E1',startLine:4},snapshot,facts.evidence);
+ assert.equal(last.totalLines,4);
+ assert.equal(last.endLine,4);
+ assert.equal(last.hasMore,false);
+ assert.throws(()=>readTextPage(file.content,{startLine:5}),/共 4 行/);
+ assert.equal(readTextPage('a\n\nb\n').totalLines,3);
+});
+
 test('line pagination advances over separators and rejects invalid positions',()=>{
  const content='first\nsecond\nthird';
  const first=readTextPage(content,{lineCount:1});assert.equal(first.text,'first');assert.equal(first.nextStartLine,2);assert.equal(first.nextStartCharacter,0);

@@ -7,7 +7,7 @@ import { Pool, checkAbort } from './runtime.mjs';
 import { parseDocument, imageExtensions } from './attachments.mjs';
 import { MAX_SNAPSHOT_TEXT_BYTES, MAX_DOCUMENT_TEXT_BYTES } from './document-limits.mjs';
 import { contentCoverage } from './content-coverage.mjs';
-import { sourceContext,readTextPage,addTextRange } from './source-context.mjs';
+import { sourceContext,readTextPage,addTextRange,textLineCount } from './source-context.mjs';
 
 const documents = new Set(['.pdf', '.doc', '.docx', '.xlsx', ...imageExtensions]);
 const prose = new Set(['.txt', '.md', '.csv', '.tsv', ...documents]);
@@ -148,7 +148,7 @@ async function loadContent(snapshot, path, signal, provider, onDelta) {
   if (parsed.ocr) {
     for (const warning of parsed.warnings) if (!snapshot.warnings.includes(warning)) snapshot.warnings.push(warning);
   } else snapshot.warnings.push(...parsed.warnings.map(w => `${path}：${w}`));
-  snapshot.files[path] = { content: text, hash: digest, textHash: hash(text), lines: text.split(/\r?\n/).length,
+  snapshot.files[path] = { content: text, hash: digest, textHash: hash(text), lines: textLineCount(text),
     ...(parsed.workbook?{workbook:parsed.workbook}:{}),
     extracted: documents.has(extname(path).toLowerCase()), ...(parsed.ocr ? { ocr: parsed.ocr, partial: parsed.partial || false } : {}) };
   snapshot.inputHashes[path] = digest;

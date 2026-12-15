@@ -3,7 +3,7 @@ import { resolve, join, relative, extname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { checkAbort } from './runtime.mjs';
-import { sourceContext } from './source-context.mjs';
+import { sourceContext, textLineCount } from './source-context.mjs';
 
 export const skip = new Set(['node_modules', 'build', 'dist', 'runs', 'vendor', 'target', 'runtime']);
 export const extensions = new Set(['.md', '.txt', '.csv', '.tsv', '.json', '.jsonl', '.yaml', '.yml', '.dart', '.ts', '.js', '.mjs', '.py', '.toml', '.tsx', '.jsx', '.html', '.css', '.swift', '.kt', '.java', '.cpp', '.cc', '.c', '.h', '.rs', '.go', '.sh']);
@@ -94,7 +94,7 @@ export async function scanWorkspace(path, signal, send = () => {}) {
     if (buffer.includes(0)) continue;
     total += buffer.length;
     const content = buffer.toString('utf8').replace(/^\uFEFF/, '');
-    files[file.name] = { content, hash: hash(content), lines: content.split(/\r?\n/).length };
+    files[file.name] = { content, hash: hash(content), lines: textLineCount(content) };
     send('input.file_parsed', { name: file.name, path: file.name, lines: files[file.name].lines, bytes: buffer.length,
       source: 'directory', summary: `已读入快照：${file.name} · ${files[file.name].lines} 行` });
   }

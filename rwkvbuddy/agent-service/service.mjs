@@ -3,6 +3,7 @@ import { mkdirSync, existsSync, readFileSync, copyFileSync, writeFileSync, renam
 import { join, resolve, dirname, extname, relative, sep, isAbsolute, basename } from 'node:path';
 import { homedir } from 'node:os';
 import { AgentRun } from './src/engine.mjs';
+import { ExternalTools } from './src/external-tools.mjs';
 import { conversationContext, HISTORY_DEPTH } from './src/conversation.mjs';
 import { reusePageAnswer } from './src/webpage-intent.mjs';
 import { serviceRoot } from './src/runtime.mjs';
@@ -82,6 +83,23 @@ function processCommand(command) {
   if (shuttingDown) return;
   try {
     switch (command.type) {
+      case 'tools.test': {
+        const requestId = command.requestId;
+        void (async () => {
+          let tools;
+          try {
+            tools = new ExternalTools(command.options, AbortSignal.timeout(25000));
+            const catalog = await tools.discover();
+            send({type:'tools.result',payload:{requestId,ok:true,tools:catalog.map(tool=>tool.name)}});
+          } catch (error) {
+            send({type:'tools.result',payload:{requestId,ok:false,summary:error.message}});
+          } finally { await tools?.close(); }
+        })();
+        break;
+      }
+      case 'tool.decision':
+        if (active && active.id === command.runId) active.extensions?.decide(command.requestId,command.approved);
+        break;
       case 'cloud.bootstrap.complete':
         if (cloudBootstrap) { rmSync(cloudBootstrapPath, { force: true }); cloudBootstrap = undefined; }
         break;

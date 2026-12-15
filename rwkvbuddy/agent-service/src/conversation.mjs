@@ -84,3 +84,12 @@ export function conversationMessages(previous) {
     {role: 'assistant', content: answer || report},
   ] : []);
 }
+
+// Only the local difficulty assessment needs this short preview. Generation
+// still receives the full budgeted history as separate user/assistant messages.
+export function routingHistory(previous) {
+  if (!previous) return [];
+  const turns = previous.turns?.length ? previous.turns : [previous];
+  return turns.slice(-2).filter(turn => turn.question && (turn.answer || turn.report))
+    .map(turn => ({question: excerpt(turn.question, 160), answer: excerpt(turn.answer || turn.report, 320)}));
+}

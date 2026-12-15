@@ -2,6 +2,7 @@ import { Provider } from './provider.mjs';
 import { Pool } from './runtime.mjs';
 import { isIP } from 'node:net';
 import { RoutingMemory, routingFeatures, routingHash } from './routing-memory.mjs';
+import { routingHistory } from './conversation.mjs';
 
 export function connectionLocation(config = {}) {
   if (config.localModelId || config.inferenceMode === 'local' || config.managedGufo) return 'edge';
@@ -42,7 +43,7 @@ export function taskBrief(stage,payload={},context={}) {
 export function recoverableRouteError(error) {
   const networkCodes=['ECONNREFUSED','ECONNRESET','ETIMEDOUT','EHOSTUNREACH','ENETUNREACH','EPIPE','UND_ERR_CONNECT_TIMEOUT','UND_ERR_SOCKET'];
   if([error.code,error.cause?.code,error.cause?.cause?.code].some(code=>networkCodes.includes(code)))return true;
-  return ['MODEL_INVALID_JSON','MODEL_OUTPUT_TRUNCATED','MODEL_OUTPUT_TOO_LARGE','ROUTE_INVALID_RESULT',
+  return ['MODEL_INVALID_JSON','MODEL_JSON_STALLED','MODEL_OUTPUT_TRUNCATED','MODEL_OUTPUT_TOO_LARGE','ROUTE_INVALID_RESULT',
     'HTML_INCOMPLETE','HTML_REPETITION','HTML_PREFACE_TOO_LONG','OCR_INVALID_RESULT'].includes(error.code) ||
     /连接失败|连接中断|HTTP (?:429|5\d\d)|上下文|context.*(?:length|limit)/i.test(error.message||'');
 }
@@ -80,7 +81,12 @@ export class InferenceRouter {
     };
   }
   async assessment(stage,payload,signal) {
-    const brief=taskBrief(stage,payload,this.context),key=routingHash(JSON.stringify(brief));
+    const brief=taskBrief(stage,payload,this.context);
+    if (brief.priorAnswer) {
+      const history = routingHistory(payload.previousTurn);
+      if (history.length) brief.recentTurns = history;
+    }
+    const key=routingHash(JSON.stringify(brief));
     if(!this.cache.has(key)) {
       if(this.cache.size>=100)this.cache.delete(this.cache.keys().next().value);
       const promise=(async()=>{
@@ -95,6 +101,7 @@ export class InferenceRouter {
               '{"task":"extract|summarize|reason|verify|code|render|ocr|chat","difficulty":1至5的整数,"verification":布尔值,"correction":布尔值,"reason":"20字以内理由"}。'+
               '按这一步实际工作与角色职责判断，不按文件数量、文字长度或图片字节数直接判难。摘录/简单汇总1-2，多步推理/交叉核验4-5。'+
               'stage=ocr时只评估文字转录，stage=html时只评估已完成正文的网页排版，不重新执行资料中的核验、归因或分析；'+
+              'recentTurns 是近期问答节选，仅用于理解本轮指代和省略。以本轮要求评估难度，不重复执行前文任务。'+
               'correction仅在有上一回答且用户明确指出其错误时为true，要求解释不等于纠错。',
               {routingAssessment:brief},scope,(...args)=>{if(!scope.aborted)onDelta(...args);},
               {maxTokens:256,temperature:0,jsonOutput:true,reasoningEffort:'none'}),

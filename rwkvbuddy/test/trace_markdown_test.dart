@@ -7,6 +7,56 @@ import 'package:rwkvbuddy/agent_controller.dart';
 import 'package:rwkvbuddy/trace_view.dart';
 
 void main() {
+  testWidgets('only retries of the same generation resolve a model error', (
+    tester,
+  ) async {
+    final agent = AgentController(autoConnect: false);
+    addTearDown(agent.dispose);
+    const error = '模型持续重复空白和标点，已停止本次输出。';
+    final trace = <String, dynamic>{
+      'id': 'first',
+      'kind': 'model',
+      'name': 'Qwen4',
+      'status': 'failed',
+      'error': error,
+      'context': {'generationId': 'one'},
+      'input': {'question': '评价销售数据'},
+    };
+    final other = <String, dynamic>{
+      'id': 'second',
+      'kind': 'model',
+      'name': 'Qwen4',
+      'status': 'completed',
+      'context': {'generationId': 'other'},
+      'input': {'question': '评价销售数据'},
+    };
+    agent.run = {'id': 'run', 'status': 'running'};
+    agent.traces = [trace, other];
+    Future<void> render() => tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            children: [TraceView(agent: agent, onExport: () {})],
+          ),
+        ),
+      ),
+    );
+    await render();
+    expect(find.text(error), findsOneWidget);
+    other['context'] = trace['context'];
+    other['status'] = 'running';
+    await render();
+    expect(find.textContaining('正在重新请求。'), findsOneWidget);
+    expect(find.text(error), findsNothing);
+    other['status'] = 'completed';
+    await render();
+    expect(find.textContaining('自动重试已成功'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('details-first')));
+    await tester.pumpAndSettle();
+    expect(find.text(error), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'file retries distinguish recovery, success and final failure while preserving original errors',
     (tester) async {
