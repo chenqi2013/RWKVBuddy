@@ -120,6 +120,17 @@ final agentTemplates = <Json>[
     ],
   },
   {
+    'id': 'media',
+    'industry': '自媒体',
+    'name': '自媒体创作助手',
+    'description': '添加一个视频，在本机分析画面、撰写发布文案，可选智能封面、产品海报与自动剪辑。',
+    'mode': 'single',
+    'starter': '请分析视频中的主体和镜头亮点，提炼适合社交平台发布的标题和短文案。',
+    'members': [
+      {'name': '自媒体创作助手', 'prompt': '根据视频画面提炼亮点与发布文案，选择清晰的主图和精彩片段，保留产品真实外观。'},
+    ],
+  },
+  {
     'id': 'factory',
     'industry': '制造',
     'name': '生产计划员',

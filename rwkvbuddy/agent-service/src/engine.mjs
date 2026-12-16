@@ -1,3 +1,4 @@
+import {createMedia} from './media-creator.mjs';
 import { realpathSync, mkdirSync, writeFileSync, appendFileSync, renameSync, readFileSync } from 'node:fs';
 import { join, dirname, basename,resolve,sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -125,6 +126,7 @@ export class AgentRun {
     this.htmlGenerator = this.htmlConfig ? options.htmlGenerator || new RwkvHtml(this.htmlConfig) : null;
     this.forceJsonOutput = false;
     this.state = {
+      ...(command.media?{media:command.media}:{}),
       id: this.id, question: command.question.trim(), workspace: command.workspace || '',
       documentReader: documentReaderInfo(serviceRoot),
       sourceMode: ['files', 'text'].includes(command.sourceMode) ? command.sourceMode : 'directory', selectedFiles: command.sourceMode === 'files' ? command.selectedFiles : [], attachments: [], warnings: [],
@@ -358,6 +360,10 @@ export class AgentRun {
         throw new Error('仅本地模式需要本机模型，等待配置 localhost 或 127.0.0.1');
       if (this.state.team && this.state.mode !== 'rwkv') throw new Error('专家团群聊需要模型，请先在“模型服务”中启用在线 API 或本地模型');
       if (this.state.outputMode === 'files' && this.state.mode === 'local') throw new Error('生成文件需要模型，请先启用在线 API 或本地模型连接');
+      if(this.command.media){
+        await createMedia(this);
+        return this.state;
+      }
       const requestedPath = promptWorkspace(this.state.question);
       if (requestedPath) {
         const resolved = await this.trace(null, 'read', 'workspace.resolve', { path: requestedPath },

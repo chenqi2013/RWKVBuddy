@@ -41,6 +41,17 @@ Windows / macOS 桌面文件助手。添加文件或选择资料目录，输入�
 }
 ```
 
+### 自媒体创作助手（Windows）
+
+从智能体中心选择“自媒体创作助手”，或在空白对话中直接添加一个 MP4、MOV、M4V、MKV 或 WebM 视频。视频仅在本机处理，原素材保持不变。发送时可以描述目标受众、风格或重点。每轮都生成画面分析与发布文案，额外成果由勾选项决定。
+
+- 智能封面从原片选帧，自动排版标题与副标题。产品海报用 Qwen-Image 生成背景，保留视频主图。预览后点击“双图对比”即可拖动查看原帧和成图。
+- 自动剪辑根据画面排序选择不重叠的片段，按原时间顺序合成 H.264 MP4，有音轨时保留原声。可选 6、10、15、30、60 秒，原片较短时保留全片。点击“播放”调用系统播放器。
+- 画面理解等距抽取最多 10 帧，可能遗漏短暂事件。当前不转写语音，不按对白剪辑。追问时仍需原视频在原路径，点击“更换视频”可替换素材。
+- 在模型服务中配置支持多图的本机 Qwen4 聊天连接及密钥，地址需使用 127.0.0.1 或 localhost。即使选择云端路由，视频创作也只使用本机视觉模型。
+- 视频依赖 FFmpeg 和 FFprobe。将含 drawtext、libx264 和 AAC 的 Windows 版 `ffmpeg.exe` 与 `ffprobe.exe` 放到 `%USERPROFILE%\QwenImage\media-tools` 或 `agent-service\runtime`。本机验证使用 FFmpeg 9.1 和微软雅黑粗体。
+- 产品海报另需本机 Vulkan 版 `bin\sd-cli.exe`，以及 `models` 目录下的 `qwen-image-2512-Q4_K_M.gguf`、`Qwen2.5-VL-7B-Instruct.Q4_K_M.gguf`、`qwen_image_vae.safetensors`、`Qwen-Image-2512-Lightning-4steps-V1.0-bf16.safetensors`。以上路径相对于 `%USERPROFILE%\QwenImage`，可用环境变量 `RWKVBUDDY_IMAGE_DIR` 更改。模型和外部二进制文件不随源码分发。无生图环境时取消勾选“产品海报”即可。
+
 ## 外部工具与安全确认
 
 在当前对话点击“外部工具”，选择知识库文件夹或配置一个 [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports) 服务。点击“测试并列出工具”可查看可用工具，再点“应用到当前对话”。新建或打开其他对话时权限自动关闭。群聊只为最终答复成员提供这些工具。

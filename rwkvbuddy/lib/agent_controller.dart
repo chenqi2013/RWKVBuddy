@@ -355,6 +355,7 @@ class AgentController extends ChangeNotifier {
       groupChat = false;
     }
     persona = turn['persona'] as Json?;
+    mediaOptions = Json.from(turn['media'] ?? defaultMedia);
     selectedFiles = List<String>.from(turn['selectedFiles'] ?? []);
     sourceMode = turn['sourceMode'] ?? 'text';
     workspace = turn['workspace'] ?? '';
@@ -647,6 +648,72 @@ class AgentController extends ChangeNotifier {
   List<Json> expertLibrary = [];
   List<Json> installedTemplates = [];
   Json? persona;
+  bool get mediaMode => !groupChat && persona?['id'] == 'hub_media_0';
+  static const videoTypes = ['mp4', 'mov', 'm4v', 'webm', 'mkv'];
+  bool _video(String path) =>
+      videoTypes.contains(path.split('.').last.toLowerCase());
+  static const defaultMedia = {
+    'cover': true,
+    'poster': true,
+    'clip': true,
+    'seconds': 15,
+  };
+  Json mediaOptions = Json.from(defaultMedia);
+
+  Json? get mediaModel {
+    final candidates = [config, ...connections].where(
+      (p) =>
+          localProfile(p) &&
+          p['localModelId'] == null &&
+          p['protocol'] == 'chat' &&
+          connectionExecutionLocation(p) == 'edge' &&
+          p['supportsVision'] != false &&
+          (p['model'] ?? '').toString().isNotEmpty,
+    );
+    return candidates
+            .where((p) => p['model'].toString().toLowerCase().contains('qwen4'))
+            .firstOrNull ??
+        candidates.where((p) => p['supportsVision'] == true).firstOrNull;
+  }
+
+  void _startMedia(String question) {
+    final profile = mediaModel;
+    if (selectedFiles.length != 1 || !_video(selectedFiles.single)) {
+      error = '请先添加一个视频';
+    } else if (profile == null) {
+      error = '请在模型服务中配置支持图片的本机 Qwen4 连接（127.0.0.1 或 localhost）';
+    } else {
+      busy = true;
+      error = notice = '';
+      send({
+        'type': 'run',
+        'mode': 'rwkv',
+        'persona': persona,
+        'media': Json.from(mediaOptions),
+        'question': question.trim(),
+        'privateData': true,
+        'responseLanguage': responseLanguage == 'auto'
+            ? uiLanguage
+            : responseLanguage,
+        'sourceMode': 'files',
+        'selectedFiles': List.of(selectedFiles),
+        'workspace': '',
+        if (runId.isNotEmpty) 'parentRunId': runId,
+        if (revision != null) 'revision': revision,
+        if (exhibition) 'exhibition': true,
+        'reuseInputs': false,
+        'config': profile,
+        'price': referencePrice,
+        'routing': {'mode': 'edge', 'deviceOnly': true, 'edge': profile},
+      });
+      if (error.isEmpty) {
+        inputsChanged = false;
+        pendingFiles = [];
+      }
+    }
+    update();
+  }
+
   Json mcpProfiles = {};
   String toolFolder = '', toolUrl = '', toolToken = '';
   bool useFolder = false, useMcp = false;
@@ -1297,6 +1364,7 @@ class AgentController extends ChangeNotifier {
         final loaded = Map<String, dynamic>.from(payload['run'] as Map);
         run = loaded;
         persona = loaded['persona'] as Json?;
+        mediaOptions = Json.from(loaded['media'] ?? defaultMedia);
         privateData = loaded['privateData'] == true;
         concierge = 'off';
         useFolder = useMcp = false;
@@ -1504,6 +1572,15 @@ class AgentController extends ChangeNotifier {
     }
     if (_process != null && pendingFiles.any((p) => !_readyToSend(p))) {
       error = '请等待解析完成，失败项可重试或移除';
+      update();
+      return;
+    }
+    if (mediaMode) {
+      _startMedia(question);
+      return;
+    }
+    if (selectedFiles.any(_video)) {
+      error = '请在新对话中使用自媒体创作助手处理视频';
       update();
       return;
     }
@@ -1729,6 +1806,7 @@ class AgentController extends ChangeNotifier {
   void newTask() {
     if (busy) return;
     privateData = false;
+    mediaOptions = Json.from(defaultMedia);
     inspections.clear();
     concierge = 'off';
     persona = null;
@@ -1763,6 +1841,11 @@ class AgentController extends ChangeNotifier {
 
   void setWorkspace(String value) {
     if (busy) return;
+    if (mediaMode) {
+      error = '请添加单个视频文件';
+      update();
+      return;
+    }
     workspace = value;
     sourceMode = 'directory';
     selectedFiles = [];
@@ -1776,6 +1859,30 @@ class AgentController extends ChangeNotifier {
     if (busy) return;
     final added = List<String>.from(paths);
     if (added.isEmpty) return;
+    if (mediaMode || added.any(_video)) {
+      if (added.length != 1 || !_video(added.single)) {
+        error = '自媒体创作一次仅支持一个 MP4、MOV、M4V、WebM 或 MKV 视频';
+        update();
+        return;
+      }
+      if (!mediaMode) {
+        if (run != null ||
+            groupChat ||
+            persona != null ||
+            selectedFiles.isNotEmpty ||
+            useMcp ||
+            useFolder) {
+          error = '请新建对话后添加视频，或在智能体中心选择自媒体创作助手';
+          update();
+          return;
+        }
+        final template = agentTemplates.firstWhere((t) => t['id'] == 'media');
+        persona = _maps(template['members']).single;
+      }
+      inspections.clear();
+      selectedFiles = [];
+      pendingFiles = [];
+    }
     final next = <String>[];
     final seen = <String>{};
     for (final path in [...selectedFiles, ...added]) {

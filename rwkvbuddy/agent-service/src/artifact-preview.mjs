@@ -109,6 +109,10 @@ export async function artifact(root,run,cmd){
     return {path,pdf};
   }
   if(f.format==='pdf')return {path,pdf:path};
-  if(['png','jpg','jpeg','bmp','webp'].includes(f.format))return {path,image:path};
+  if(f.format==='mp4')return {path,video:path};
+  if(['png','jpg','jpeg','bmp','webp'].includes(f.format)){
+    const original=f.originalId && run.deliverables.find(x=>x.id===f.originalId && x.format==='png');
+    return {path,image:path,...(original?{sourceImage:checked(root,run,original).path}:{})};
+  }
   return {path,text:bytes.toString('utf8')};
 }

@@ -32,6 +32,76 @@ class AttachmentController extends AgentController {
 
 void main() {
   testWidgets(
+    'video creator uses local vision and preserves the output choices for follow-ups',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 820));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final a = AttachmentController()
+        ..connected = true
+        ..inferenceRoute = 'cloud';
+      addTearDown(a.dispose);
+      a.connections = [
+        {
+          'model': 'qwen4-35b-a3b',
+          'protocol': 'chat',
+          'baseUrl': 'http://127.0.0.1:8041/v1',
+          'supportsVision': true,
+        },
+      ];
+      a.addFiles(['C:/视频/演示.MP4']);
+      expect(a.mediaMode, isTrue);
+      await tester.pumpWidget(MyApp(controller: a));
+      expect(find.text('自媒体创作助手'), findsWidgets);
+      await tester.tap(find.text('产品海报'));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('send-message')));
+      await tester.pump();
+      expect(a.pendingFiles, isEmpty);
+      final cmd = a.commands.last;
+      expect(cmd['routing']['mode'], 'edge');
+      expect(cmd['routing']['deviceOnly'], true);
+      expect(cmd['privateData'], true);
+      expect(cmd['media'], {
+        'clip': true,
+        'cover': true,
+        'poster': false,
+        'seconds': 15,
+      });
+      expect(cmd.containsKey('htmlConfig'), false);
+      a.finish('video1');
+      a.start('换简约风格');
+      expect(a.commands.last['parentRunId'], 'video1');
+      expect(a.commands.last['reuseInputs'], false);
+      expect(a.commands.last['media']['poster'], false);
+      a.finish('video2');
+      a.addFiles(['C:/视频/新素材.mov']);
+      expect(a.selectedFiles, ['C:/视频/新素材.mov']);
+      a.newTask();
+      expect(a.mediaMode, false);
+      expect(a.mediaOptions['poster'], true);
+    },
+  );
+
+  test('video cannot go to remote endpoints or be mixed with documents', () {
+    final a = AttachmentController()..connected = true;
+    addTearDown(a.dispose);
+    a.connections = [
+      {
+        'model': 'qwen4',
+        'protocol': 'chat',
+        'baseUrl': 'http://192.168.0.20:8041/v1',
+        'supportsVision': true,
+      },
+    ];
+    a.addFiles(['a.mp4', 'b.docx']);
+    expect(a.selectedFiles, isEmpty);
+    a.addFiles(['a.mp4']);
+    a.start('生成封面');
+    expect(a.commands, isEmpty);
+    expect(a.error, contains('本机'));
+  });
+
+  testWidgets(
     'sent attachment chips disappear, follow-ups reuse inputs and only new files are shown',
     (tester) async {
       final agent = AttachmentController()..connected = true;

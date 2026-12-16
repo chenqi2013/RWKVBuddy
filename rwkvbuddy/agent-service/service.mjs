@@ -1,4 +1,5 @@
 import {artifact,attachImage} from './src/artifact-preview.mjs';
+import { isVideo,probeVideo } from './src/media-creator.mjs';
 import { inspectAttachment } from './src/attachments.mjs';
 import readline from 'node:readline';
 import { mkdirSync, existsSync, readFileSync, copyFileSync, writeFileSync, renameSync, rmSync, lstatSync } from 'node:fs';
@@ -189,7 +190,7 @@ function processCommand(command) {
       }
       case 'attachment.inspect': {
         const reply=data=>send({type:'attachment.result',payload:{requestId:command.requestId,...data}});
-        void inspectAttachment(command.path).then(result=>reply(result),e=>reply({error:e.message}));
+        void (isVideo(command.path)?probeVideo(command.path):inspectAttachment(command.path)).then(result=>reply(result),e=>reply({error:e.message}));
         break;
       }
       case 'run.rename': {
@@ -246,7 +247,7 @@ function processCommand(command) {
               previous.traces=(previous.traces||[]).map(({input,output,context,...t})=>({...t,context:{route:context?.route},input:{location:input?.location}}));
             }
             turns.unshift({ createdAt:previous.createdAt,conversationId:previous.conversationId,workspace:previous.workspace,sourceMode:previous.sourceMode,selectedFiles:previous.selectedFiles,
-              routing:previous.routing,projectInfo:previous.projectInfo,revision:previous.revision,draft:previous.draft,persona:previous.persona,clarification:previous.clarification,
+              media:previous.media,routing:previous.routing,projectInfo:previous.projectInfo,revision:previous.revision,draft:previous.draft,persona:previous.persona,clarification:previous.clarification,
               htmlGeneration:previous.htmlGeneration,failedFiles:previous.failedFiles,error:previous.error,privateData:previous.privateData,id: previous.id, question: previous.question, answer: previous.answer, report: previous.report, status: previous.status, deliverables: previous.deliverables || [], traces: previous.traces || [], events: previous.events || [], team: previous.team || null, messages: previous.messages || [], tasks: previous.tasks || {}, assignmentSummary: previous.assignmentSummary || '' });
             parent = previous.parentRunId;
           } catch { break; }
@@ -322,7 +323,7 @@ function processCommand(command) {
           }
         }
         if(command.privateData && command.routing?.mode==='cloud') throw new Error('敏感会话不能发送至云端');
-        if (promptWorkspace(command.question)) {
+        if (!command.media && promptWorkspace(command.question)) {
           command.sourceMode = 'text';
         }
         if (command.sourceMode === 'files') {

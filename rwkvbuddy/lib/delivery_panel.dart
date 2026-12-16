@@ -7,8 +7,22 @@ import 'agent_controller.dart';
 import 'live_html_preview.dart';
 import 'workspace_language.dart';
 
+Future<void> openMediaVideo(String path) async {
+  if (!path.toLowerCase().endsWith('.mp4')) throw StateError('视频格式不正确');
+  await Process.start(
+    Platform.isWindows
+        ? 'explorer.exe'
+        : Platform.isMacOS
+        ? 'open'
+        : 'xdg-open',
+    [path],
+    mode: ProcessStartMode.detached,
+  );
+}
+
 class DeliveryPanel extends StatefulWidget {
-  const DeliveryPanel(this.agent, this.onClose, {super.key});
+  const DeliveryPanel(this.agent, this.onClose, {super.key, this.initialMedia});
+  final Json? initialMedia;
   final AgentController agent;
   final VoidCallback onClose;
 
@@ -17,6 +31,15 @@ class DeliveryPanel extends StatefulWidget {
 }
 
 class _PanelState extends State<DeliveryPanel> {
+  @override
+  void initState() {
+    super.initState();
+    final media = widget.initialMedia;
+    if (media != null) {
+      unawaited(command(media['turn'], media['file'], 'preview'));
+    }
+  }
+
   AgentController get a => widget.agent;
   Json? preview;
   String? selected;
@@ -134,6 +157,16 @@ class _PanelState extends State<DeliveryPanel> {
   }
 
   Future<void> compare() async {
+    if (preview?['sourceImage'] != null) {
+      setState(() {
+        if (preview?['original'] == null) {
+          preview!['original'] = preview!['sourceImage'];
+        } else {
+          preview!.remove('original');
+        }
+      });
+      return;
+    }
     const types = [
       XTypeGroup(
         label: '图片',
@@ -188,7 +221,14 @@ class _PanelState extends State<DeliveryPanel> {
               TextButton.icon(
                 onPressed: compare,
                 icon: const Icon(Icons.compare),
-                label: Text(t('双图对比')),
+                label: Text(
+                  t(
+                    preview?['sourceImage'] != null &&
+                            preview?['original'] != null
+                        ? '查看成图'
+                        : '双图对比',
+                  ),
+                ),
               ),
             ],
           ),
@@ -239,7 +279,11 @@ class _PanelState extends State<DeliveryPanel> {
                               ),
                               onTap: () => f['format'] == 'html'
                                   ? a.openHtml(turn['id'], f['id'])
-                                  : command(turn, f, 'preview'),
+                                  : command(
+                                      turn,
+                                      f,
+                                      f['format'] == 'mp4' ? 'open' : 'preview',
+                                    ),
                               trailing: PopupMenuButton<String>(
                                 onSelected: (k) => command(turn, f, k),
                                 itemBuilder: (_) => [
@@ -257,6 +301,7 @@ class _PanelState extends State<DeliveryPanel> {
                                           'md',
                                           'txt',
                                           'jpeg',
+                                          'mp4',
                                           'png',
                                           'jpg',
                                         ].contains(f['format']))

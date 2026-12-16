@@ -234,6 +234,7 @@ class _WorkspacePageState extends State<WorkspacePage>
   bool _exiting = false;
   bool _sidebarOpen = true;
   bool _previewExpanded = false, _deliveries = false;
+  Json? _mediaPreview;
   double _previewFraction = .5;
   String? _hoveredHistoryId;
   String? _historyMenuId;
@@ -361,12 +362,22 @@ class _WorkspacePageState extends State<WorkspacePage>
 
   Future<void> chooseFiles() async {
     try {
+      if (agent.mediaMode) {
+        final file = await openFile(
+          acceptedTypeGroups: const [
+            XTypeGroup(label: '视频', extensions: AgentController.videoTypes),
+          ],
+        );
+        if (mounted && file != null) agent.addFiles([file.path]);
+        return;
+      }
       final files = await openFiles(
         confirmButtonText: '添加到分析任务',
         acceptedTypeGroups: const [
           XTypeGroup(
-            label: '文档、表格、图片与文本',
+            label: '文档、表格、图片、视频与文本',
             extensions: [
+              ...AgentController.videoTypes,
               'pdf',
               'doc',
               'docx',
@@ -525,19 +536,24 @@ class _WorkspacePageState extends State<WorkspacePage>
   }
 
   Future<void> submit() async {
-    if (prompt.text.trim().isEmpty ||
+    if ((prompt.text.trim().isEmpty && !agent.mediaMode) ||
         !agent.connected ||
         agent.busy ||
         planning ||
         agent.switchingExhibition)
       return;
-    final question = prompt.text;
-    final plan = delegationPlan(
-      agent.concierge,
-      question,
-      agent.selectedFiles.length,
-      folder: agent.sourceMode == 'directory' && agent.workspace.isNotEmpty,
-    );
+    final question = agent.mediaMode && prompt.text.trim().isEmpty
+        ? '分析视频画面与亮点，写一段社媒发布文案。'
+        : prompt.text;
+    final plan = agent.mediaMode
+        ? null
+        : delegationPlan(
+            agent.concierge,
+            question,
+            agent.selectedFiles.length,
+            folder:
+                agent.sourceMode == 'directory' && agent.workspace.isNotEmpty,
+          );
     if (plan != null) {
       planning = true;
       final approve = await showDialog<bool>(
@@ -732,7 +748,10 @@ class _WorkspacePageState extends State<WorkspacePage>
         final panel = DeliveryPanel(
           agent,
           () => setState(() => _deliveries = false),
-          key: ValueKey(agent.runId),
+          key: ValueKey((agent.runId, _mediaPreview?['file']?['id'])),
+          initialMedia: _mediaPreview?['owner'] == agent.runId
+              ? _mediaPreview
+              : null,
         );
         if (constraints.maxWidth < 850) return panel;
         return Row(
@@ -827,6 +846,7 @@ class _WorkspacePageState extends State<WorkspacePage>
 
   void _newTask() {
     _deliveries = false;
+    _mediaPreview = null;
     agent.newTask();
     prompt.clear();
     promptFocus.requestFocus();
@@ -1534,6 +1554,73 @@ class _WorkspacePageState extends State<WorkspacePage>
         ),
       );
 
+  String _attachmentLabel(String path) {
+    final meta = agent.inspections[path] as Json;
+    final size = meta['size'] as num?;
+    final seconds = meta['duration'] as num?;
+    return [
+      if (seconds != null)
+        '${meta["width"]} × ${meta["height"]} · ${seconds.toStringAsFixed(1)} 秒',
+      if (size != null)
+        size >= 1048576
+            ? '${(size / 1048576).toStringAsFixed(1)} MB'
+            : '${(size / 1024).toStringAsFixed(1)} KB',
+      tr(meta['state']),
+      if (meta['state'] == '失败') '重试',
+    ].join(' · ');
+  }
+
+  Widget _mediaControls() => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+    child: Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        TextButton.icon(
+          onPressed: agent.busy ? null : chooseFiles,
+          icon: const Icon(Icons.video_file_outlined, size: 18),
+          label: Text(agent.selectedFiles.isEmpty ? '添加视频' : '更换视频'),
+        ),
+        const Text('画面分析与文案', style: TextStyle(fontSize: 12, color: muted)),
+        for (final option in const {
+          'cover': '智能封面',
+          'poster': '产品海报',
+          'clip': '自动剪辑',
+        }.entries)
+          FilterChip(
+            label: Text(option.value, style: const TextStyle(fontSize: 12)),
+            visualDensity: VisualDensity.compact,
+            selected: agent.mediaOptions[option.key] == true,
+            onSelected: agent.busy
+                ? null
+                : (enabled) {
+                    agent.mediaOptions[option.key] = enabled;
+                    agent.update();
+                  },
+          ),
+        if (agent.mediaOptions['clip'] == true)
+          DropdownButton<int>(
+            value: agent.mediaOptions['seconds'],
+            isDense: true,
+            items: [
+              for (final s in [6, 10, 15, 30, 60])
+                DropdownMenuItem(
+                  value: s,
+                  child: Text('$s 秒', style: const TextStyle(fontSize: 12)),
+                ),
+            ],
+            onChanged: agent.busy
+                ? null
+                : (value) {
+                    if (value != null) agent.mediaOptions['seconds'] = value;
+                    agent.update();
+                  },
+          ),
+      ],
+    ),
+  );
+
   Widget _composer({bool home = false}) => Container(
     decoration: BoxDecoration(
       color: const Color(0xFFF6F6F6),
@@ -1568,6 +1655,7 @@ class _WorkspacePageState extends State<WorkspacePage>
               ],
             ),
           ),
+        if (agent.mediaMode) _mediaControls(),
         if (agent.groupChat)
           TeamControls(
             agent: agent,
@@ -1642,7 +1730,9 @@ class _WorkspacePageState extends State<WorkspacePage>
                                         ),
                                         if (agent.inspections[path] != null)
                                           Text(
-                                            '${agent.inspections[path]['size'] == null ? '' : '${(agent.inspections[path]['size'] / 1024).toStringAsFixed(1)} KB · '}${tr(agent.inspections[path]['state'])}${agent.inspections[path]['state'] == '失败' ? ' · 重试' : ''}',
+                                            _attachmentLabel(path),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
                                             style: const TextStyle(
                                               fontSize: 10,
                                             ),
@@ -1681,7 +1771,9 @@ class _WorkspacePageState extends State<WorkspacePage>
                   maxLines: home ? 5 : 3,
                   style: const TextStyle(fontSize: 14, height: 1.8),
                   decoration: InputDecoration(
-                    hintText: agent.groupChat
+                    hintText: agent.mediaMode
+                        ? '描述创作风格或重点，留空则自动分析视频…'
+                        : agent.groupChat
                         ? tr('向专家团提问，或 @成员名 单独交流…')
                         : home
                         ? tr('今天帮你做些什么？添加文件，或直接说说你的想法…')
@@ -1714,7 +1806,9 @@ class _WorkspacePageState extends State<WorkspacePage>
                             const SizedBox(width: 6),
                             Flexible(
                               child: Text(
-                                agent.uiLanguage == 'zh'
+                                agent.mediaMode
+                                    ? '仅本机 · ${agent.mediaModel?['model'] ?? '请配置 Qwen4'}'
+                                    : agent.uiLanguage == 'zh'
                                     ? agent.connectionLabel
                                     : '${tr(routes[agent.inferenceRoute]!)} · ${agent.taskConfig['model'] ?? ''}',
                                 maxLines: 1,
@@ -1753,7 +1847,10 @@ class _WorkspacePageState extends State<WorkspacePage>
                             ? '发送（Enter）· Shift+Enter 换行'
                             : '发送追问（Enter）· Shift+Enter 换行',
                         onPressed:
-                            agent.connected && value.text.trim().isNotEmpty
+                            agent.connected &&
+                                (value.text.trim().isNotEmpty ||
+                                    agent.mediaMode &&
+                                        agent.selectedFiles.isNotEmpty)
                             ? submit
                             : null,
                         style: IconButton.styleFrom(
@@ -1788,12 +1885,13 @@ class _WorkspacePageState extends State<WorkspacePage>
                     value: 'files',
                     child: Text(tr('添加文件')),
                   ),
-                  PopupMenuItem(
-                    height: 36,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    value: 'directory',
-                    child: Text(tr('添加文件夹')),
-                  ),
+                  if (!agent.mediaMode)
+                    PopupMenuItem(
+                      height: 36,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      value: 'directory',
+                      child: Text(tr('添加文件夹')),
+                    ),
                 ],
                 onSelected: (value) {
                   if (value == 'files') {
@@ -1983,7 +2081,10 @@ class _WorkspacePageState extends State<WorkspacePage>
             icon: const Icon(Icons.folder_copy_outlined, size: 18),
             onPressed: () {
               agent.closeWebPreview();
-              setState(() => _deliveries = !_deliveries);
+              setState(() {
+                _mediaPreview = null;
+                _deliveries = !_deliveries;
+              });
             },
           ),
           if (agent.turns.isNotEmpty)
@@ -2739,10 +2840,11 @@ class _WorkspacePageState extends State<WorkspacePage>
         for (final item in turn['deliverables'] as List)
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: const Icon(
-              Icons.insert_drive_file_outlined,
-              color: accent,
-            ),
+            leading: Icon(switch (item['format']) {
+              'mp4' => Icons.movie_outlined,
+              'png' => Icons.image_outlined,
+              _ => Icons.insert_drive_file_outlined,
+            }, color: accent),
             title: Text(
               item['name'] as String,
               style: const TextStyle(fontSize: 12),
@@ -2754,6 +2856,44 @@ class _WorkspacePageState extends State<WorkspacePage>
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (turn['media'] != null &&
+                    ['png', 'mp4'].contains(item['format']))
+                  TextButton.icon(
+                    onPressed: () async {
+                      if (item['format'] == 'mp4') {
+                        try {
+                          final result = await agent.artifact({
+                            'runId': turn['id'],
+                            'fileId': item['id'],
+                            'action': 'preview',
+                          });
+                          await openMediaVideo(result['video']);
+                        } catch (e) {
+                          if (mounted) {
+                            agent.error = '播放失败 $e';
+                            agent.update();
+                          }
+                        }
+                      } else {
+                        agent.closeWebPreview();
+                        setState(() {
+                          _mediaPreview = {
+                            'owner': agent.runId,
+                            'turn': turn,
+                            'file': item,
+                          };
+                          _deliveries = true;
+                        });
+                      }
+                    },
+                    icon: Icon(
+                      item['format'] == 'mp4'
+                          ? Icons.play_circle_outline
+                          : Icons.image_outlined,
+                      size: 16,
+                    ),
+                    label: Text(item['format'] == 'mp4' ? '播放' : '预览'),
+                  ),
                 if (item['format'] == 'html')
                   TextButton.icon(
                     onPressed: () => agent.openHtml(
