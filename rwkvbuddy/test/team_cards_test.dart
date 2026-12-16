@@ -316,8 +316,8 @@ void main() {
       final third = tester.getTopLeft(
         find.byKey(const ValueKey('role-column-designer')),
       );
-      expect(first.dy, third.dy);
-      expect(third.dx, greaterThan(first.dx + 650));
+      expect(third.dy, greaterThan(first.dy));
+      expect(third.dx, closeTo(first.dx, .1));
       final last = tester.getRect(
         find.byKey(const ValueKey('role-column-developer')),
       );
@@ -350,7 +350,7 @@ void main() {
         find.byKey(const ValueKey('role-column-developer')),
       );
       expect(wideLast.width, closeTo(wideFirst.width, .1));
-      expect(wideFirst.width, closeTo((wideGrid.width - 36) / 4, .1));
+      expect(wideFirst.width, closeTo((wideGrid.width - 12) / 2, .1));
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },

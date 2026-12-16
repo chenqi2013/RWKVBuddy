@@ -133,8 +133,9 @@ class HtmlPreviewPane extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
                   child: LiveHtmlPreview(
                     key: ValueKey(
-                      '${document['runId']}-${document['fileId'] ?? document['pageIndex']}',
+                      '${document['runId']}-${document['fileId'] ?? document['pageIndex']}-${document['isolated']}',
                     ),
+                    isolated: document['isolated'] != false,
                     html: document['html'] as String? ?? '',
                     verified: document['verified'] == true,
                     status: document['status'] as String? ?? 'running',

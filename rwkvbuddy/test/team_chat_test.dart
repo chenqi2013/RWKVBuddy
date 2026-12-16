@@ -330,11 +330,11 @@ void main() {
       expect(find.text('专家团群聊'), findsNothing);
       expect(find.byTooltip('@成员'), findsOneWidget);
       expect(
-        tester.getCenter(find.text('新建任务')).dy,
-        lessThan(tester.getCenter(find.text('新建群聊')).dy),
+        tester.getCenter(find.text('新建对话')).dy,
+        lessThan(tester.getCenter(find.text('新建专家团')).dy),
       );
       expect(find.byTooltip('模型服务设置'), findsNothing);
-      await tester.tap(find.text('新建任务'));
+      await tester.tap(find.text('新建对话'));
       await tester.pumpAndSettle();
       expect(agent.groupChat, isFalse);
       expect(find.byTooltip('@成员'), findsNothing);
@@ -400,7 +400,7 @@ void main() {
           child: MyApp(controller: agent),
         ),
       );
-      await tester.tap(find.text('新建群聊'));
+      await tester.tap(find.text('新建专家团'));
       await tester.pumpAndSettle();
       expect(agent.runId, 'existing');
       expect(find.text('自定义配置'), findsOneWidget);
@@ -415,7 +415,7 @@ void main() {
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
       expect(agent.runId, 'existing');
-      await tester.tap(find.text('新建群聊'));
+      await tester.tap(find.text('新建专家团'));
       await tester.pumpAndSettle();
       Future<void> screenshot(String name) async {
         await tester.runAsync(() async {

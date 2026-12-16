@@ -3,6 +3,7 @@
 #include <flutter/standard_method_codec.h>
 #include <windows.h>
 #include <shellapi.h>
+#include <netlistmgr.h>
 #include <pdh.h>
 #include <algorithm>
 #include <map>
@@ -57,7 +58,20 @@ class DesktopBridge {
     }
     MEMORYSTATUSEX mem{};
     mem.dwLength = sizeof(mem);
-    if (GlobalMemoryStatusEx(&mem)) stats[Value("RAM")] = Value(static_cast<int>(mem.dwMemoryLoad));
+    if (GlobalMemoryStatusEx(&mem)) {
+      stats[Value("RAM")] = Value(static_cast<int>(mem.dwMemoryLoad));
+      stats[Value("GB")] = Value(static_cast<int>((mem.ullTotalPhys + (1ULL << 29)) >> 30));
+    }
+    // Use Windows' existing connectivity status without probing a cloud endpoint.
+    INetworkListManager* network = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_NetworkListManager, nullptr,
+                                   CLSCTX_ALL, IID_PPV_ARGS(&network)))) {
+      VARIANT_BOOL online = VARIANT_FALSE;
+      if (SUCCEEDED(network->get_IsConnectedToInternet(&online))) {
+        stats[Value("Internet")] = Value(online == VARIANT_TRUE ? 1 : 0);
+      }
+      network->Release();
+    }
     return Value(stats);
   }
 

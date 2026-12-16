@@ -13,6 +13,9 @@ export function normalizeTeam(value) {
     ids.add(member.id);
     names.add(member.name.trim());
     return { id: member.id, name: member.name.trim(), prompt: member.prompt.trim(),
+      ...(['edge','cloud'].includes(member.route)?{route:member.route}:{}),
+      ...(Array.isArray(member.dependsOn)?{dependsOn:[...new Set(member.dependsOn)].filter(id=>value.members.some(m=>m?.id===id)&&id!==member.id)}:{}),
+      ...Object.fromEntries(['color','category','bio'].filter(k=>typeof member[k]==='string').map(k=>[k,member[k].slice(0,120)])),
       ...(['document', 'chart', 'check', 'contract', 'shield', 'idea', 'person'].includes(member.icon) ? { icon: member.icon } : {}) };
   });
   const speakingMode = value.speakingMode ?? 'sequential';

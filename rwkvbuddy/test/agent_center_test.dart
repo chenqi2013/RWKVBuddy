@@ -116,7 +116,11 @@ void main() {
       expect(agent.availableExperts.length, 4);
       await tester.tap(find.text('外部工具'));
       await tester.pumpAndSettle();
-      expect(find.text('MCP 服务'), findsOneWidget);
+      expect(find.text('MCP 服务（仅本地模式已禁用）'), findsOneWidget);
+      final mcp = tester.widget<SwitchListTile>(
+        find.widgetWithText(SwitchListTile, 'MCP 服务（仅本地模式已禁用）'),
+      );
+      expect(mcp.onChanged, isNull);
       expect(find.text('选择授权文件夹'), findsOneWidget);
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
@@ -132,6 +136,13 @@ void main() {
         ..useMcp = true
         ..toolUrl = 'https://example.org/mcp';
       addTearDown(agent.dispose);
+      agent.start('提交');
+      expect(agent.command, isNull);
+      expect(agent.error, contains('仅本地'));
+      agent.inferenceRoute = 'hybrid';
+      agent.connections = [
+        {'id': agent.cloudConnectionId, 'apiKey': 'test'},
+      ];
       agent.start('提交');
       expect(agent.command?['extensions']['url'], agent.toolUrl);
       final request = {

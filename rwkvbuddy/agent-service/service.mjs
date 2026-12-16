@@ -1,3 +1,5 @@
+import {artifact,attachImage} from './src/artifact-preview.mjs';
+import { inspectAttachment } from './src/attachments.mjs';
 import readline from 'node:readline';
 import { mkdirSync, existsSync, readFileSync, copyFileSync, writeFileSync, renameSync, rmSync, lstatSync } from 'node:fs';
 import { join, resolve, dirname, extname, relative, sep, isAbsolute, basename } from 'node:path';
@@ -175,6 +177,38 @@ function processCommand(command) {
         })();
         break;
       }
+      case 'artifact': {
+        const reply=result=>send({type:'artifact.result',payload:{requestId:command.requestId,...result}});
+        try {
+          const run=savedRun(command.runId);
+          if(command.action==='attachImage')reply({file:attachImage(dataRoot,run,command.path)});
+          else void artifact(dataRoot,run,command).then(reply,e=>reply({error:e.message}));
+        }
+        catch(e){reply({error:e.message});}
+        break;
+      }
+      case 'attachment.inspect': {
+        const reply=data=>send({type:'attachment.result',payload:{requestId:command.requestId,...data}});
+        void inspectAttachment(command.path).then(result=>reply(result),e=>reply({error:e.message}));
+        break;
+      }
+      case 'run.rename': {
+        const run=savedRun(command.runId);
+        if(active?.id===run.id || !command.title?.trim())throw new Error('请在任务结束后输入有效标题');
+        run.title=command.title.trim().slice(0,100);
+        const path=join(dataRoot,run.id,'run.json');
+        writeFileSync(path+'.rename',JSON.stringify(run));
+        renameSync(path+'.rename',path);
+        send({type:'history',payload:{runs:history()}});
+        break;
+      }
+      case 'takeover': {
+        if(active && active.state.routing?.mode!=='edge') {
+          active.takeover=command.reason||'转至本地处理';
+          active.cancel();
+        }
+        break;
+      }
       case 'history': send({ type: 'history', payload: { runs: history() } }); break;
       case 'run.pin': {
         savedRun(command.runId);
@@ -200,10 +234,20 @@ function processCommand(command) {
         const run = savedRun(command.runId);
         const turns = [];
         let parent = run.parentRunId;
-        while (parent && turns.length < HISTORY_DEPTH) {
+        // Keep the UI history complete even when the model context is bounded.
+        const visited=new Set([run.id]);
+        while (parent && !visited.has(parent)) {
+          visited.add(parent);
           try {
             const previous = savedRun(parent);
-            turns.unshift({ id: previous.id, question: previous.question, answer: previous.answer, report: previous.report, status: previous.status, deliverables: previous.deliverables || [], traces: previous.traces || [], events: previous.events || [], team: previous.team || null, messages: previous.messages || [], tasks: previous.tasks || {}, assignmentSummary: previous.assignmentSummary || '' });
+            if((previous.conversationId||previous.id)!==(run.conversationId||run.id) && run.conversationId && previous.conversationId)break;
+            if(turns.length>=HISTORY_DEPTH){
+              previous.events=[];
+              previous.traces=(previous.traces||[]).map(({input,output,context,...t})=>({...t,context:{route:context?.route},input:{location:input?.location}}));
+            }
+            turns.unshift({ createdAt:previous.createdAt,conversationId:previous.conversationId,workspace:previous.workspace,sourceMode:previous.sourceMode,selectedFiles:previous.selectedFiles,
+              routing:previous.routing,projectInfo:previous.projectInfo,revision:previous.revision,draft:previous.draft,persona:previous.persona,clarification:previous.clarification,
+              htmlGeneration:previous.htmlGeneration,failedFiles:previous.failedFiles,error:previous.error,privateData:previous.privateData,id: previous.id, question: previous.question, answer: previous.answer, report: previous.report, status: previous.status, deliverables: previous.deliverables || [], traces: previous.traces || [], events: previous.events || [], team: previous.team || null, messages: previous.messages || [], tasks: previous.tasks || {}, assignmentSummary: previous.assignmentSummary || '' });
             parent = previous.parentRunId;
           } catch { break; }
         }
@@ -243,18 +287,35 @@ function processCommand(command) {
         if(Boolean(command.exhibition)!==Boolean(demoRoot))throw new Error('演示会话已切换，请重试');
         if (active) throw new Error('已有任务运行中，请先取消或等待完成');
         if (typeof command.question !== 'string' || !command.question.trim() || command.question.length > 8000) throw new Error('请输入 1–8000 字的任务指令');
+        if (command.routing?.deviceOnly && command.team?.members?.length<2)throw new Error('请选择 2–6 位专家');
+        if(command.revision){
+          const original=savedRun(command.revision);
+          if(!command.parentRunId || (original.conversationId||original.id)!==(savedRun(command.parentRunId).conversationId||command.parentRunId)) throw new Error('无效历史版本');
+          if(original.privateData)command.privateData=true;
+          const path=join(dataRoot,original.id,'inputs.snapshot.json');
+          if(existsSync(path))command.reuseSnapshot=path;
+          command.reuseInputs=false;
+        }
         if (command.parentRunId) {
           const parent = savedRun(command.parentRunId);
+          if(command.takeover || command.pageOnly || command.retryRole || (command.routing?.deviceOnly && command.team && /(?:^|\s)@/.test(command.question))) {
+            if(parent.team && command.team && parent.team.members.map(m=>m.id).join(',')===command.team.members.map(m=>m.id).join(',')){
+              command.resumeTeam=parent;
+              if(command.retryRole && !parent.team.members.some(m=>m.id===command.retryRole))throw new Error('专家已变更');
+            }
+            if((command.takeover||command.pageOnly) && parent.answer)command.pageSourceAnswer=parent.answer;
+          }
           if(parent.privateData)command.privateData=true;
           command.context = conversationContext(parent, savedRun, command);
+          if(command.revision && command.team && command.retryRole)command.context={...command.context,discussion:[]};
           command.conversationId = parent.conversationId || parent.id;
           if (command.reuseInputs) {
             if (!command.team && command.htmlConfig && command.outputMode !== 'files' && reusePageAnswer(command.question, parent))
               command.pageSourceAnswer = parent.answer;
             const outputSnapshot = join(dataRoot, parent.id, 'outputs.snapshot.json');
             const previousSnapshot = existsSync(outputSnapshot) ? outputSnapshot : join(dataRoot, parent.id, 'inputs.snapshot.json');
-            if (!existsSync(previousSnapshot)) throw new Error('该历史任务缺少可复用资料，请重新添加文件');
-            command.reuseSnapshot = previousSnapshot;
+            if (!existsSync(previousSnapshot)&&!command.takeover&&!command.revision) throw new Error('该历史任务缺少可复用资料，请重新添加文件');
+            if(existsSync(previousSnapshot))command.reuseSnapshot = previousSnapshot;
             command.sourceMode = parent.sourceMode || 'directory';
             command.selectedFiles = parent.selectedFiles || [];
             command.workspace = parent.workspace || '';
@@ -265,8 +326,8 @@ function processCommand(command) {
           command.sourceMode = 'text';
         }
         if (command.sourceMode === 'files') {
-          if (!Array.isArray(command.selectedFiles) || !command.selectedFiles.length || command.selectedFiles.length > 20 ||
-              command.selectedFiles.some((path) => typeof path !== 'string' || !path.trim() || path.length > 32767)) throw new Error('请选择 1–20 个有效文件');
+          if (!Array.isArray(command.selectedFiles) || !command.selectedFiles.length || command.selectedFiles.length > 10 ||
+              command.selectedFiles.some((path) => typeof path !== 'string' || !path.trim() || path.length > 32767)) throw new Error('请选择 1–10 个有效文件');
         } else if (command.sourceMode !== 'text' && (typeof command.workspace !== 'string' || !command.workspace.trim())) throw new Error('请选择工作目录');
         if (!['local', 'rwkv'].includes(command.mode)) throw new Error('请选择有效执行模式');
         if (command.mode === 'rwkv') {

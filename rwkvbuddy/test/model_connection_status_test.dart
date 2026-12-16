@@ -13,7 +13,7 @@ void main() {
       final root = await Directory.systemTemp.createTemp('buddy-model-status-');
       final data = await Directory('${root.path}/runs').create();
       final config = <String, dynamic>{
-        'baseUrl': 'http://available/v1',
+        'baseUrl': 'http://127.0.0.1/available/v1',
         'model': 'm1',
         'protocol': 'chat',
       };
@@ -79,10 +79,10 @@ readline.createInterface({input:process.stdin}).on('line', line => {
       agent.update();
       await until(() => agent.modelApiState == 'failed');
       expect(agent.modelApiDetail, contains('模型列表未包含所选模型'));
-      agent.config = {...config, 'baseUrl': 'http://slow/v1'};
+      agent.config = {...config, 'baseUrl': 'http://127.0.0.1/slow/v1'};
       agent.update();
       await Future<void>.delayed(const Duration(milliseconds: 50));
-      agent.config = {...config, 'baseUrl': 'http://offline/v1'};
+      agent.config = {...config, 'baseUrl': 'http://127.0.0.1/offline/v1'};
       agent.update();
       await until(() => agent.modelApiState == 'failed');
       await Future<void>.delayed(const Duration(milliseconds: 350));

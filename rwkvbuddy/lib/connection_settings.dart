@@ -5,6 +5,7 @@ import 'workspace_language.dart';
 import 'windows_text_editing.dart';
 import 'local_model_panel.dart';
 import 'usage_summary.dart';
+import 'workspace_options.dart';
 import 'backend_deployment.dart';
 import 'worker_routing_panel.dart';
 import 'inference_routing.dart';
@@ -356,6 +357,11 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
                 );
                 if (mounted) setState(() {});
               },
+            ),
+            TextButton.icon(
+              onPressed: () => workspaceOptions(context, widget.agent),
+              icon: const Icon(Icons.policy_outlined),
+              label: Text(ui(widget.agent.uiLanguage, '隐私与路由规则')),
             ),
             TextButton.icon(
               key: const Key('settings-usage-prices'),

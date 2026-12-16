@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'agent_controller.dart';
+import 'cost_center.dart';
 
 String tokenCount(num count) => count.toInt().toString().replaceAllMapped(
   RegExp(r'(\d)(?=(\d{3})+(?!\d))'),
@@ -57,6 +58,14 @@ class UsageSummary extends StatelessWidget {
       records,
       ocr: turn['ocrProgress']?['usage'] as Map?,
     );
+    final ledger = Ledger();
+    for (final r in [
+      ...agent.turns,
+      {...turn, 'traces': records},
+    ])
+      ledger.add(r);
+    final tracked =
+        turn['routing'] != null || agent.turns.any((r) => r['routing'] != null);
     final prices = agent.usageComparison;
     final configured =
         prices['inputPerMillion'] is num && prices['outputPerMillion'] is num;
@@ -84,38 +93,64 @@ class UsageSummary extends StatelessWidget {
       child: Row(
         children: [
           Expanded(
-            child: Tooltip(
-              key: ValueKey('usage-details-${turn['id']}'),
-              message: details,
-              child: Align(
-                alignment: Alignment.centerLeft,
-                heightFactor: 1,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
+            child: InkWell(
+              onTap: () => showDialog<void>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: const Text('会话累计 · 按调用时参考价估算'),
+                  content: SizedBox(
+                    width: 570,
+                    child: SingleChildScrollView(
+                      child: SelectableText(
+                        '${ledger.label}\n${ledger.calls.join("\n\n")}',
+                      ),
+                    ),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('关闭'),
+                    ),
+                  ],
+                ),
+              ),
+              child: Tooltip(
+                key: ValueKey('usage-details-${turn['id']}'),
+                message: tracked ? '会话累计 · ${ledger.label}\n点击展开每轮明细' : details,
+                child: Align(
                   alignment: Alignment.centerLeft,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '${usage.estimated ? '≈ ' : ''}${tokenCount(usage.total)} tokens',
-                        key: ValueKey('usage-total-${turn['id']}'),
-                        maxLines: 1,
-                        style: const TextStyle(fontSize: 13),
-                      ),
-                      const SizedBox(width: 10),
-                      Text(
-                        configured
-                            ? '· ${selfHosted ? '预计节省' : '参考费用'} $formattedAmount'
-                            : '· 费用待设置',
-                        key: ValueKey('usage-cost-${turn['id']}'),
-                        maxLines: 1,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          color: Color(0xFF277650),
-                          fontWeight: FontWeight.w600,
+                  heightFactor: 1,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          tracked
+                              ? '本地 ${ledger.local.tokens} tokens · 云端 ${ledger.cloud.tokens} tokens'
+                              : '${usage.estimated ? '≈ ' : ''}${tokenCount(usage.total)} tokens',
+                          key: ValueKey('usage-total-${turn['id']}'),
+                          maxLines: 1,
+                          style: const TextStyle(fontSize: 13),
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 10),
+                        Text(
+                          tracked
+                              ? '· 估算节省 ${ledger.saved}'
+                              : configured
+                              ? '· ${selfHosted ? '预计节省' : '参考费用'} $formattedAmount'
+                              : '· 费用待设置',
+                          key: ValueKey('usage-cost-${turn['id']}'),
+                          maxLines: 1,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: Color(0xFF277650),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -146,7 +181,7 @@ Future<void> showUsagePriceDialog(
 ) async {
   final result = await showDialog<Json>(
     context: context,
-    builder: (context) => _UsagePriceDialog(initial: agent.usageComparison),
+    builder: (context) => _UsagePriceDialog(initial: agent.referencePrice),
   );
   if (result != null) agent.setUsageComparison(result);
 }
@@ -189,7 +224,9 @@ class _UsagePriceDialogState extends State<_UsagePriceDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('填写用来对比的云端模型单价。金额按已记录 token 估算，不代表账单。'),
+            const Text(
+              '输入与输出按当前云端连接分别保存。恢复默认使用 DeepSeek Flash 非高峰、未缓存参考价（2026-12-02），估算结果不代表账单。',
+            ),
             const SizedBox(height: 16),
             TextField(
               controller: name,

@@ -55,7 +55,7 @@ void main() {
       ];
       await tester.pumpWidget(MyApp(controller: agent));
       expect(find.text('今天'), findsOneWidget);
-      expect(find.text('已完成'), findsNothing);
+      expect(find.text('已完成'), findsNWidgets(2));
       final first = find.byKey(const ValueKey('history-item-first'));
       final menu = find.byKey(const ValueKey('history-more-first'));
       expect(menu, findsNothing);

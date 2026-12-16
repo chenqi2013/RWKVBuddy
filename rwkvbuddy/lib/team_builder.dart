@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:file_selector/file_selector.dart';
 import 'agent_controller.dart';
 import 'workspace_language.dart';
 import 'team_presets.dart';
@@ -30,6 +31,7 @@ Future<Json?> showTeamBuilder(
   context: context,
   barrierColor: Colors.black.withValues(alpha: .25),
   builder: (_) => TeamBuilder(
+    agent: agent,
     language: agent.uiLanguage,
     initialTeam: create ? null : agent.team,
     library: agent.availableExperts,
@@ -43,12 +45,14 @@ Future<Json?> showTeamBuilder(
 class TeamBuilder extends StatefulWidget {
   const TeamBuilder({
     super.key,
+    this.agent,
     this.language = 'zh',
     this.initialTeam,
     this.library = const [],
     this.workflows = const [],
   });
   final String language;
+  final AgentController? agent;
   final List<Json> workflows;
   final Json? initialTeam;
   final List<Json> library;
@@ -59,6 +63,7 @@ class TeamBuilder extends StatefulWidget {
 class _TeamBuilderState extends State<TeamBuilder> {
   String tr(String s) => ui(widget.language, s);
   final name = TextEditingController();
+  final files = <String>[];
   final search = TextEditingController();
   final memberName = TextEditingController();
   final memberPrompt = TextEditingController();
@@ -146,10 +151,12 @@ class _TeamBuilderState extends State<TeamBuilder> {
     }
     setState(() {
       final member = <String, dynamic>{
+        if (editingId != null)
+          ...roster.firstWhere((m) => m['id'] == editingId),
         'id': editingId ?? 'expert_${DateTime.now().microsecondsSinceEpoch}',
         'name': title,
         'prompt': memberPrompt.text.trim(),
-        'icon': 'person',
+        if (editingId == null) 'icon': 'person',
       };
       final index = roster.indexWhere((item) => item['id'] == member['id']);
       if (index < 0) {
@@ -173,14 +180,22 @@ class _TeamBuilderState extends State<TeamBuilder> {
       setState(() => error = '请填写群名称');
       return;
     }
-    if (selected.isEmpty) {
-      setState(() => error = '至少选择一位专家');
+    if (selected.length < 2 || selected.length > 6) {
+      setState(() => error = '请选择 2–6 位专家');
       return;
     }
     Navigator.pop(context, <String, dynamic>{
-      'name': name.text.trim(),
+      'name': name.text.trim() == '新群聊'
+          ? selected
+                .map((r) => r['name'])
+                .join(' · ')
+                .characters
+                .take(40)
+                .toString()
+          : name.text.trim(),
       'speakingMode': mode,
       'members': selected,
+      if (files.isNotEmpty) 'initialFiles': files,
     });
   }
 
@@ -255,7 +270,7 @@ class _TeamBuilderState extends State<TeamBuilder> {
                 else
                   Expanded(
                     child: Text(
-                      tr(widget.initialTeam == null ? '新建群聊' : '编辑群聊'),
+                      tr(widget.initialTeam == null ? '新建专家团' : '编辑群聊'),
                       style: const TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.w600,
@@ -289,6 +304,66 @@ class _TeamBuilderState extends State<TeamBuilder> {
                 ? _configuration()
                 : _presets(),
           ),
+          if (widget.initialTeam == null && widget.agent != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Row(
+                children: [
+                  TextButton.icon(
+                    icon: const Icon(Icons.attach_file, size: 16),
+                    label: Text(tr('添加附件')),
+                    onPressed: files.length >= 10
+                        ? null
+                        : () async {
+                            final picked = await openFiles();
+                            if (!mounted) return;
+                            if ({
+                                  ...files,
+                                  ...picked.map((f) => f.path),
+                                }.length >
+                                10) {
+                              setState(() => error = '最多添加 10 个文件');
+                              return;
+                            }
+                            for (final f in picked) {
+                              if (!files.contains(f.path)) {
+                                files.add(f.path);
+                                widget.agent!.inspectFile(f.path);
+                              }
+                            }
+                            setState(() => error = '');
+                          },
+                  ),
+                  Expanded(
+                    child: AnimatedBuilder(
+                      animation: widget.agent!,
+                      builder: (_, child) => files.isEmpty
+                          ? Text(
+                              widget.agent!.projectRoot.isEmpty
+                                  ? tr('无项目')
+                                  : '${widget.agent!.projectRoot} · ${tr("发送时解析")}',
+                              overflow: TextOverflow.ellipsis,
+                            )
+                          : SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: [
+                                  for (final p in files)
+                                    InputChip(
+                                      label: Text(
+                                        '${p.split(RegExp(r"[/\\]")).last} · ${tr(widget.agent!.inspections[p]?["state"] ?? "待解析")}',
+                                      ),
+                                      onDeleted: () =>
+                                          setState(() => files.remove(p)),
+                                    ),
+                                ],
+                              ),
+                            ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           const Divider(height: 1, color: _border),
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 14, 24, 14),
@@ -338,7 +413,7 @@ class _TeamBuilderState extends State<TeamBuilder> {
                           error = '';
                           custom = false;
                         })
-                      : tab == 1 || selected.isEmpty
+                      : tab == 1 || selected.length < 2
                       ? null
                       : _save,
                   style: FilledButton.styleFrom(
@@ -652,7 +727,7 @@ class _TeamBuilderState extends State<TeamBuilder> {
         borderRadius: BorderRadius.circular(12),
         child: InkWell(
           key: Key('select-${member['id']}'),
-          onTap: () => _toggle(member),
+          onTap: selected.length >= 6 && !chosen ? null : () => _toggle(member),
           borderRadius: BorderRadius.circular(12),
           child: Padding(
             padding: const EdgeInsets.all(11),
@@ -719,8 +794,8 @@ class _TeamBuilderState extends State<TeamBuilder> {
                 ),
               ),
               const Spacer(),
-              const Text(
-                '最多 6 人',
+              Text(
+                selected.length >= 6 ? '最多选择 6 位专家' : '2–6 位专家',
                 style: TextStyle(fontSize: 10, color: _muted),
               ),
             ],
@@ -850,6 +925,31 @@ class _TeamBuilderState extends State<TeamBuilder> {
               spacing: 14,
               runSpacing: 14,
               children: [
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    for (final entry in const {
+                      '财务审核组': ['finance', 'reviewer', 'risk'],
+                      'OPC 经营组': ['strategy', 'sales', 'analyst'],
+                      '内容创作组': ['copywriter', 'designer', 'writer'],
+                    }.entries)
+                      ActionChip(
+                        label: Text(tr(entry.key)),
+                        onPressed: () => setState(() {
+                          name.text = entry.key;
+                          mode = 'parallel';
+                          tab = 0;
+                          selected.clear();
+                          for (final id in entry.value)
+                            selected.add(
+                              Json.from(
+                                roster.firstWhere((m) => m['id'] == id),
+                              ),
+                            );
+                        }),
+                      ),
+                  ],
+                ),
                 for (final preset in [...widget.workflows, ...teamPresets])
                   SizedBox(
                     width: width,

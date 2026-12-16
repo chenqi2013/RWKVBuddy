@@ -6,6 +6,7 @@ import 'agent_controller.dart';
 import 'workspace_language.dart';
 import 'agent_templates.dart';
 import 'team_builder.dart';
+import 'workspace_options.dart';
 
 class AgentCenter extends StatefulWidget {
   const AgentCenter({super.key, required this.agent});
@@ -361,6 +362,11 @@ class _AgentCenterState extends State<AgentCenter> {
                       ),
                     ),
                   ),
+                  TextButton.icon(
+                    onPressed: () => employees(context, agent),
+                    icon: const Icon(Icons.badge_outlined),
+                    label: Text(ui(agent.uiLanguage, '数字员工库')),
+                  ),
                   IconButton(
                     tooltip: '关闭',
                     onPressed: () => Navigator.pop(context),
@@ -436,7 +442,7 @@ class _AgentCenterState extends State<AgentCenter> {
                     label: Text(ui(agent.uiLanguage, '导入本地模板')),
                   ),
                   TextButton.icon(
-                    onPressed: working
+                    onPressed: working || agent.inferenceRoute == 'edge'
                         ? null
                         : () => _perform(() => _import(true)),
                     icon: const Icon(Icons.cloud_download_outlined),

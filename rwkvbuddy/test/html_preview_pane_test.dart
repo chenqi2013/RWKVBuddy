@@ -176,6 +176,10 @@ void main() {
       };
       await tester.pumpWidget(MyApp(controller: agent));
       await tester.pump();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('open-html-live-1')),
+      );
+      await tester.pump();
       await tester.tap(find.byKey(const ValueKey('open-html-live-1')));
       await tester.pump();
       final pane = find.byType(HtmlPreviewPane);

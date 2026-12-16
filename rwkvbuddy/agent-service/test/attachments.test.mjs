@@ -62,7 +62,7 @@ test('all invalid or missing attachments fail explicitly without using built-in 
 });
 test('attachment count, UTF-16 decoding, file size and cancellation are enforced', async (t) => {
   const root = await scratch(t);
-  await assert.rejects(readAttachments(Array(21).fill('x'), root), /1–20/);
+  await assert.rejects(readAttachments(Array(11).fill('x'), root), /1–10/);
   const utf16 = join(root, '记事本.txt');
   await writeFile(utf16, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('中文金额 123', 'utf16le')]));
   const big = join(root, '超限.txt'); await writeFile(big, Buffer.alloc(10 * 1024 * 1024 + 1, 65));

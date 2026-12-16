@@ -9,7 +9,7 @@ import { MAX_SNAPSHOT_TEXT_BYTES, MAX_DOCUMENT_TEXT_BYTES } from './document-lim
 import { contentCoverage } from './content-coverage.mjs';
 import { sourceContext,readTextPage,addTextRange,textLineCount } from './source-context.mjs';
 
-const documents = new Set(['.pdf', '.doc', '.docx', '.xlsx', ...imageExtensions]);
+const documents = new Set(['.pdf', '.doc', '.docx', '.pptx', '.xlsx', ...imageExtensions]);
 const prose = new Set(['.txt', '.md', '.csv', '.tsv', ...documents]);
 const pendingReads = new WeakMap();
 // Image results, including failures, belong to this snapshot only. Later copies
@@ -296,7 +296,7 @@ export async function projectTool(name, args, snapshot, evidence, signal, provid
     return { path: dir, pattern, ...page(paths.filter((p) => snapshot.index[p].type === 'file' && regex.test(p)).sort().map((path) => ({ path, ...snapshot.index[path] })), args) };
   }
   if (name === 'search_text') {
-    if (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 200) throw new Error('搜索词须为 1–200 个字符');
+    if (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 200) throw new Error('搜索词须为 1–100 个字符');
     const files = paths.filter((p) => snapshot.index[p].readable).sort();
     const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
     const matches = []; const errors = [];

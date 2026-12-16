@@ -89,7 +89,7 @@ class LanguagePanel extends StatelessWidget {
       isExpanded: true,
       decoration: InputDecoration(labelText: tr(response ? '回答语言' : '界面语言')),
       items: [
-        if (response) DropdownMenuItem(value: 'auto', child: Text(tr('跟随问题'))),
+        if (response) DropdownMenuItem(value: 'auto', child: Text(tr('跟随界面'))),
         for (final e in languages.entries)
           DropdownMenuItem(value: e.key, child: Text(e.value)),
       ],
@@ -155,10 +155,15 @@ class _ControlsState extends State<WorkspaceControls> {
 
   Future<void> sample() async {
     if (polling) return;
+    unawaited(a.probeNetwork());
     polling = true;
     try {
       final stats = await desktopChannel.invokeMapMethod<String, int>('load');
-      if (mounted && stats != null) setState(() => load = stats);
+      if (mounted && stats != null) {
+        if (a.offline && load['Internet'] == 0 && stats['Internet'] == 1)
+          a.networkChange('local');
+        setState(() => load = stats);
+      }
     } on MissingPluginException {
       timer?.cancel();
     } on PlatformException {
@@ -193,6 +198,7 @@ class _ControlsState extends State<WorkspaceControls> {
             : '未就绪',
       );
       final usage = load.entries
+          .where((e) => e.key != 'GB' && e.key != 'Internet')
           .map((e) => '${e.key} ${e.value < 0 ? '—' : '${e.value}%'}')
           .join(' · ');
       final private = a.privateData || a.run?['privateData'] == true;
@@ -212,15 +218,18 @@ class _ControlsState extends State<WorkspaceControls> {
         return PopupMenuButton<String>(
           key: ValueKey(id),
           tooltip: label,
-          enabled: enabled,
+          enabled: id == 'quick-route' ? !a.switchingExhibition : enabled,
           initialValue: current,
           onSelected: select,
           itemBuilder: (_) => [
             for (final e in choices.entries)
               CheckedPopupMenuItem<String>(
                 value: e.key,
+                enabled: !(e.key == 'cloud' && a.offline),
                 checked: current == e.key,
-                child: Text(tr(e.value)),
+                child: e.key == 'cloud' && a.offline
+                    ? Tooltip(message: tr('当前处于离线状态'), child: Text(tr(e.value)))
+                    : Text(tr(e.value)),
               ),
           ],
           child: Container(
@@ -249,11 +258,33 @@ class _ControlsState extends State<WorkspaceControls> {
           fit: BoxFit.scaleDown,
           alignment: Alignment.centerRight,
           child: SizedBox(
-            width: width.clamp(335.0, double.infinity),
+            width: width.clamp(390.0, double.infinity),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
+                Tooltip(
+                  message: tr(switch (a.network) {
+                    'weak' => '弱网，云端延迟较高',
+                    'online' => '云端可达',
+                    'offline' => '当前处于离线状态',
+                    _ => '未探测外网',
+                  }),
+                  child: Icon(
+                    Icons.circle,
+                    size: 10,
+                    color: switch (a.network) {
+                      'weak' => Colors.amber,
+                      'online' => Colors.green,
+                      _ => Colors.grey,
+                    },
+                  ),
+                ),
+                if (a.inferenceRoute == 'edge')
+                  Tooltip(
+                    message: tr('本应用仅在本机处理数据，禁止云端及外部插件请求'),
+                    child: const Icon(Icons.lock_outline, size: 16),
+                  ),
                 if (width >= (a.exhibition ? 400 : 330))
                   Flexible(
                     child: Tooltip(
@@ -262,7 +293,7 @@ class _ControlsState extends State<WorkspaceControls> {
                       child: TextButton(
                         onPressed: enabled ? widget.settings : null,
                         child: Text(
-                          '● $status${width >= 815 && usage.isNotEmpty ? '   $usage' : ''}',
+                          '${load['GB'] == null ? '' : '${load['GB']} GB · '}${a.mode == 'rwkv' ? (a.config['model'] ?? '') : ''} ● ${a.inferenceRoute == 'cloud' ? tr('本地状态未检测') : status}${width >= 815 && usage.isNotEmpty ? '   $usage' : ''}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: labelStyle.copyWith(
@@ -293,7 +324,7 @@ class _ControlsState extends State<WorkspaceControls> {
                       widget.settings();
                       return;
                     }
-                    if (a.mode == 'local' && v != 'cloud') {
+                    if (a.mode == 'local' && v == 'hybrid') {
                       widget.settings();
                       return;
                     }

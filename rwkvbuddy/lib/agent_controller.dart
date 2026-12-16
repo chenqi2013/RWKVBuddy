@@ -52,12 +52,13 @@ String statusLabel(String? status) =>
       'submitted': '已提交',
       'verified': '已复核',
       'failed': '失败',
-      'cancelled': '已取消',
+      'cancelled': '已停止',
+      'pending': '待确认',
+      'queued': '排队中',
       'blocked': '无法继续',
       'completed': '已完成',
       'partial': '部分完成',
       'interrupted': '已中断',
-      'queued': '待开始',
     }[status] ??
     '待开始';
 
@@ -196,7 +197,8 @@ class AgentController extends ChangeNotifier {
 
   Future<void> refreshModelConnection() async {
     if (inferenceRoute != 'cloud' &&
-        connectionExecutionLocation(config) != 'edge') {
+        (connectionExecutionLocation(config) != 'edge' ||
+            (inferenceRoute == 'edge' && !localProfile(config)))) {
       _setModelFailure('请先为端侧选择本机或局域网的模型连接');
       update();
       return;
@@ -233,6 +235,134 @@ class AgentController extends ChangeNotifier {
   String uiLanguage = 'zh', responseLanguage = 'auto';
   bool privateData = false, exhibition = false, switchingExhibition = false;
   bool autoLoadLocal = true;
+  Json policies = {}, prices = {}, projects = {}, inspections = {};
+  String projectRoot = '', network = 'unknown', banner = '';
+  bool recovered = false,
+      takingOver = false,
+      probing = false,
+      _lostInterface = false;
+  String? retryRole, revision;
+  bool pageOnly = false;
+  Json get projectSettings => Json.from(projects[projectRoot] ?? {});
+  Json get referencePrice =>
+      Json.from(prices[cloudConnectionId] ?? usageComparison);
+  bool get showBanner => policies['banner'] != false;
+  bool get isolatedPreview =>
+      inferenceRoute == 'edge' ||
+      offline ||
+      privateData ||
+      run?['privateData'] == true ||
+      protectedReason.isNotEmpty ||
+      [
+        ...turns,
+        if (run != null) run!,
+      ].any((r) => r['routing']?['mode'] == 'edge' || r['privateData'] == true);
+  bool get offline => network == 'offline';
+  bool localProfile(Json p) =>
+      p['localModelId'] != null ||
+      [
+        'localhost',
+        '127.0.0.1',
+        '::1',
+      ].contains(Uri.tryParse('${p['baseUrl']}')?.host);
+  String get protectedReason {
+    final paths = [
+      workspace,
+      ...selectedFiles,
+      projectRoot,
+      if (useFolder) toolFolder,
+    ];
+    String norm(String s) =>
+        s.replaceAll('\\', '/').toLowerCase().replaceFirst(RegExp(r'/+$'), '');
+    for (final root in (policies['folders'] as List? ?? []).cast<String>()) {
+      if (paths.any(
+        (p) => norm(p) == norm(root) || norm(p).startsWith('${norm(root)}/'),
+      ))
+        return '隐私目录，仅本机处理';
+    }
+    if (projectRoot.isNotEmpty && projectSettings['authorized'] != true)
+      return '项目尚未授权外发';
+    return '';
+  }
+
+  void networkChange(String next) {
+    if (_disposed || next == network) return;
+    final wasOffline = offline;
+    network = next;
+    if (offline) {
+      recovered = false;
+      banner = '网络不可用，已由本机接管。未就绪的步骤将保留待处理。';
+      setInferenceRoute('edge');
+    } else if (wasOffline) {
+      recovered = true;
+      banner = '网络已恢复，仍在本机处理。';
+    }
+    update();
+  }
+
+  Future<void> probeNetwork() async {
+    if (probing || _disposed || !connected) return;
+    probing = true;
+    final route = inferenceRoute;
+    try {
+      final interfaces = await NetworkInterface.list(includeLinkLocal: false);
+      if (interfaces.isEmpty) {
+        _lostInterface = true;
+        networkChange('offline');
+        return;
+      }
+      final url = Uri.tryParse('${cloudConnection?['baseUrl']}');
+      if (route == 'edge' || url == null || url.host.isEmpty) {
+        if (!offline || _lostInterface) networkChange('local');
+        _lostInterface = false;
+        return;
+      }
+      final sw = Stopwatch()..start();
+      final socket = await Socket.connect(
+        url.host,
+        url.port,
+        timeout: const Duration(seconds: 2),
+      );
+      socket.destroy();
+      if (inferenceRoute == route)
+        networkChange(sw.elapsedMilliseconds > 650 ? 'weak' : 'online');
+    } on SocketException {
+      if (inferenceRoute == route) networkChange('offline');
+    } finally {
+      probing = false;
+    }
+  }
+
+  // OCR requires the selected model and only starts after the user sends.
+  bool _readyToSend(String path) =>
+      const {'待 OCR', '已就绪'}.contains(inspections[path]?['state']);
+  void inspectFile(String path) {
+    if (_process == null || !connected) return;
+    final id = 'file-${DateTime.now().microsecondsSinceEpoch}-$path';
+    inspections[path] = {'requestId': id, 'state': '解析中'};
+    send({'type': 'attachment.inspect', 'requestId': id, 'path': path});
+    update();
+  }
+
+  void replay(Json turn, {String? role}) {
+    if (busy) return;
+    retryRole = role;
+    revision = turn['id'];
+    if (turn['team'] is Map) {
+      team = Json.from(turn['team']);
+      groupChat = true;
+    } else {
+      groupChat = false;
+    }
+    persona = turn['persona'] as Json?;
+    selectedFiles = List<String>.from(turn['selectedFiles'] ?? []);
+    sourceMode = turn['sourceMode'] ?? 'text';
+    workspace = turn['workspace'] ?? '';
+    inputsChanged = false;
+    start(turn['question']);
+    retryRole = revision = null;
+  }
+
   String concierge = 'off';
   void Function()? _restoreExhibition;
   void _rememberExhibitionSettings() {
@@ -258,7 +388,17 @@ class AgentController extends ChangeNotifier {
         bind = htmlBindData,
         autoload = autoLoadLocal,
         prices = Json.from(usageComparison);
+    final savedProfiles = Json.from(mcpProfiles),
+        savedProjects = Json.from(projects),
+        savedPolicies = Json.from(policies),
+        savedPrices = Json.from(this.prices),
+        savedRoot = projectRoot;
     _restoreExhibition = () {
+      mcpProfiles = exhibition ? {} : Json.from(savedProfiles);
+      projects = exhibition ? {} : Json.from(savedProjects);
+      projectRoot = exhibition ? '' : savedRoot;
+      policies = Json.from(savedPolicies);
+      this.prices = Json.from(savedPrices);
       connections = profiles.map((item) => Json.from(item)).toList();
       config = Json.from(originalConfig);
       expertLibrary = List<Json>.of(originalExperts);
@@ -351,7 +491,12 @@ class AgentController extends ChangeNotifier {
                 : null);
   Json get routingCommand => {
     'mode': inferenceRoute,
-    if (inferenceRoute == 'hybrid') ...{
+    'deviceOnly': true,
+    'privacyRoots': policies['folders'] ?? [],
+    'sensitiveWords': policies['words'] ?? [],
+    'threshold': policies['threshold'] ?? 3,
+    if (protectedReason.isNotEmpty) 'lockReason': protectedReason,
+    if (inferenceRoute != 'edge') ...{
       'checkNetwork': true,
       'privateData': privateData || run?['privateData'] == true,
       'inputNames': [workspace, ...selectedFiles],
@@ -359,11 +504,33 @@ class AgentController extends ChangeNotifier {
     'edge': config,
     if (cloudConnection != null)
       'cloud': {...cloudConnection!, 'executionLocation': 'cloud'},
+    if (inferenceRoute == 'cloud' && workerConnection != null)
+      'edgeHtml': workerConnection,
     if (inferenceRoute != 'cloud' && htmlConnection != null)
       'edgeHtml': htmlConnection,
   };
   void setInferenceRoute(String value) {
-    if (busy || !['edge', 'cloud', 'hybrid'].contains(value)) return;
+    if (!['edge', 'cloud', 'hybrid'].contains(value) ||
+        (offline && value == 'cloud'))
+      return;
+    if (value == 'edge') {
+      useMcp = false;
+      if (busy &&
+          (run?['routing']?['mode'] ?? inferenceRoute) != 'edge' &&
+          !takingOver) {
+        takingOver = true;
+        send({
+          'type': 'takeover',
+          'reason': offline ? '网络中断，保留进度，转至本地' : '已停止外部请求，转至本地',
+        });
+      }
+    } else if (busy) {
+      notice = '算力切换从下一轮生效';
+    }
+    if (value != 'edge') {
+      recovered = false;
+      banner = '';
+    }
     if (value == 'cloud' && (privateData || run?['privateData'] == true)) {
       error = '敏感会话仅允许端侧处理，请新建会话后再切换云端';
       update();
@@ -378,6 +545,7 @@ class AgentController extends ChangeNotifier {
   void setCloudConnection(String id) {
     if (busy) return;
     cloudConnectionId = id;
+    usageComparison = Json.from(prices[id] ?? defaultUsageComparison);
     update();
     unawaited(savePreferences());
   }
@@ -471,6 +639,7 @@ class AgentController extends ChangeNotifier {
 
   void setUsageComparison(Json value) {
     usageComparison = resolveUsageComparison(value);
+    prices[cloudConnectionId] = usageComparison;
     update();
     unawaited(savePreferences());
   }
@@ -478,6 +647,7 @@ class AgentController extends ChangeNotifier {
   List<Json> expertLibrary = [];
   List<Json> installedTemplates = [];
   Json? persona;
+  Json mcpProfiles = {};
   String toolFolder = '', toolUrl = '', toolToken = '';
   bool useFolder = false, useMcp = false;
   Json? pendingApproval;
@@ -528,6 +698,8 @@ class AgentController extends ChangeNotifier {
   }
 
   Future<Json> checkTools(Json options) async {
+    if (inferenceRoute == 'edge' && options['url'] != null)
+      throw StateError('仅本地模式禁止外部 MCP 请求');
     if (!connected || busy) throw StateError('请先连接服务并等待任务结束');
     final id = 'tools-${DateTime.now().microsecondsSinceEpoch}';
     final pending = Completer<Json>();
@@ -772,7 +944,7 @@ class AgentController extends ChangeNotifier {
       modelApiState = 'unknown';
       modelApiDetail = '';
       lastModelSuccess = null;
-      if (connected && _process != null)
+      if (connected && _process != null && !busy)
         scheduleMicrotask(refreshModelConnection);
     }
     notifyListeners();
@@ -939,6 +1111,20 @@ class AgentController extends ChangeNotifier {
       case 'exhibition.result':
         _requests.remove(payload['requestId'])?.complete(payload);
         return;
+      case 'attachment.result':
+        final path = inspections.keys
+            .where((k) => inspections[k]['requestId'] == payload['requestId'])
+            .firstOrNull;
+        if (path != null)
+          inspections[path] = {
+            ...payload,
+            'state': payload['error'] != null
+                ? '失败'
+                : payload['image'] == true
+                ? '待 OCR'
+                : '已就绪',
+          };
+      case 'artifact.result':
       case 'tools.result':
         _requests.remove(payload['requestId'])?.complete(payload);
       case 'tool.confirm':
@@ -1020,6 +1206,9 @@ class AgentController extends ChangeNotifier {
               notice = '云端连接未能保存，请在端云路由设置中检查系统凭据库与连接配置';
             }
             connected = true;
+            for (final path in pendingFiles) {
+              if (!_readyToSend(path)) inspectFile(path);
+            }
             if (payload['cloudBootstrap'] is Map && cloudImported) {
               send({'type': 'cloud.bootstrap.complete'});
             }
@@ -1086,9 +1275,20 @@ class AgentController extends ChangeNotifier {
         run = Map<String, dynamic>.from(payload['run'] as Map);
         events = [];
         traces = [];
+        history = [
+          {
+            'id': runId,
+            'question': run!['question'],
+            'createdAt': run!['createdAt'],
+            'status': 'running',
+            'teamName': run?['team']?['name'] ?? '',
+          },
+          ...history.where((h) => h['id'] != runId),
+        ];
         busy = true;
         error = '';
       case 'run.loaded':
+        projectRoot = payload['run']?['projectInfo']?['root'] ?? '';
         _webPreviewRevision++;
         _webPreview = null;
         htmlPagePreviews.clear();
@@ -1198,6 +1398,11 @@ class AgentController extends ChangeNotifier {
         run?['answer'] = payload['answer'];
         run?['report'] = payload['report'];
         run?['reportPath'] = payload['reportPath'];
+      case 'routing.offline':
+        if (event['runId'] == runId) {
+          takingOver = true;
+          networkChange('offline');
+        }
       case 'routing.decided':
         if (payload['strategy'] == 'edge-only' &&
             payload['reason'].toString().contains('敏感')) {
@@ -1225,6 +1430,28 @@ class AgentController extends ChangeNotifier {
         }
         busy = false;
         error = payload['error'] as String? ?? '';
+        if (takingOver) {
+          if (run?['status'] == 'pending' &&
+              run?['clarification'] == null &&
+              run?['routing']?['mode'] != 'edge') {
+            if (useFolder || run?['usedExternalTools'] == true) {
+              notice = '已保留工具结果，请确认后继续，避免重复写入';
+            } else if (localProfile(config) && mode == 'rwkv') {
+              scheduleMicrotask(() {
+                if (!_disposed &&
+                    takingOver &&
+                    !busy &&
+                    inferenceRoute == 'edge')
+                  replay(run!);
+                takingOver = false;
+              });
+              break;
+            } else {
+              notice = '本机模型未就绪，任务待处理';
+            }
+          }
+          takingOver = false;
+        }
       case 'report.exported':
         notice = '报告已保存到 ${payload['path']}';
       case 'file.exported':
@@ -1267,6 +1494,19 @@ class AgentController extends ChangeNotifier {
   void start(String question) => startManaged(question, null);
   void startManaged(String question, Json? managedTeam) {
     if (busy || switchingExhibition || question.trim().isEmpty) return;
+    if ((inferenceRoute == 'edge' ||
+            protectedReason.isNotEmpty ||
+            privateData) &&
+        useMcp) {
+      error = '仅本地模式禁止外部插件';
+      update();
+      return;
+    }
+    if (_process != null && pendingFiles.any((p) => !_readyToSend(p))) {
+      error = '请等待解析完成，失败项可重试或移除';
+      update();
+      return;
+    }
     if ((privateData || run?['privateData'] == true) &&
         inferenceRoute == 'cloud') {
       error = '敏感会话不能使用云端模型，请切换端侧';
@@ -1330,7 +1570,16 @@ class AgentController extends ChangeNotifier {
       'type': 'run',
       if (exhibition) 'exhibition': true,
       if (privateData || run?['privateData'] == true) 'privateData': true,
-      if (responseLanguage != 'auto') 'responseLanguage': responseLanguage,
+      'responseLanguage': responseLanguage == 'auto'
+          ? uiLanguage
+          : responseLanguage,
+      if (projectRoot.isNotEmpty)
+        'project': {'root': projectRoot, ...projectSettings},
+      if (retryRole != null) 'retryRole': retryRole,
+      if (revision != null) 'revision': revision,
+      if (takingOver) 'takeover': true,
+      if (pageOnly) 'pageOnly': true,
+      'price': referencePrice,
       'question': question.trim(),
       'workspace': workspace,
       'sourceMode': actualSource,
@@ -1367,6 +1616,12 @@ class AgentController extends ChangeNotifier {
 
   void retryHtml() {
     if (busy || htmlConnection == null || answer.isEmpty) return;
+    if (run?['routing']?['price'] != null && delegateToRwkv) {
+      pageOnly = true;
+      replay(run!);
+      pageOnly = false;
+      return;
+    }
     if (inferenceRoute == 'cloud' &&
         (privateData || run?['privateData'] == true)) {
       error = '敏感会话不能使用云端模型，请切换端侧';
@@ -1386,6 +1641,21 @@ class AgentController extends ChangeNotifier {
       'config': taskConfig,
     });
     update();
+  }
+
+  Future<Json> artifact(Json options) async {
+    if (_process == null || !connected) throw StateError('服务未就绪');
+    final id = 'output-${DateTime.now().microsecondsSinceEpoch}';
+    final pending = Completer<Json>();
+    _requests[id] = pending;
+    try {
+      send({...options, 'type': 'artifact', 'requestId': id});
+      final value = await pending.future.timeout(const Duration(seconds: 60));
+      if (value['error'] != null) throw StateError(value['error']);
+      return value;
+    } finally {
+      _requests.remove(id);
+    }
   }
 
   Future<Json> readHtmlDocument(String id, String fileId) async {
@@ -1439,12 +1709,16 @@ class AgentController extends ChangeNotifier {
     update();
   }
 
-  void cancel() => send({
-    'type': 'cancel',
-    if (run?['status'] == 'running' ||
-        run?['htmlGeneration']?['status'] == 'running')
-      'runId': runId,
-  });
+  void cancel() {
+    takingOver = false;
+    send({
+      'type': 'cancel',
+      if (run?['status'] == 'running' ||
+          run?['htmlGeneration']?['status'] == 'running')
+        'runId': runId,
+    });
+  }
+
   void pinRun(String id, bool pinned) =>
       send({'type': 'run.pin', 'runId': id, 'pinned': pinned});
   void deleteRun(String id) => send({'type': 'run.delete', 'runId': id});
@@ -1455,6 +1729,7 @@ class AgentController extends ChangeNotifier {
   void newTask() {
     if (busy) return;
     privateData = false;
+    inspections.clear();
     concierge = 'off';
     persona = null;
     useFolder = useMcp = false;
@@ -1468,7 +1743,7 @@ class AgentController extends ChangeNotifier {
     error = '';
     notice = '';
     sourceMode = 'directory';
-    workspace = '';
+    workspace = projectRoot;
     selectedFiles = [];
     pendingFiles = [];
     inputsChanged = false;
@@ -1507,8 +1782,8 @@ class AgentController extends ChangeNotifier {
       final key = _fileKey(path);
       if (seen.add(key)) next.add(path);
     }
-    if (next.length > 20) {
-      error = '每次最多添加 20 个文件，请移除部分文件后重试';
+    if (next.length > 10) {
+      error = '每次最多添加 10 个文件，请移除部分文件后重试';
       update();
       return;
     }
@@ -1518,6 +1793,10 @@ class AgentController extends ChangeNotifier {
         .where((path) => pendingKeys.contains(_fileKey(path)))
         .toList();
     selectedFiles = next;
+    for (final path in added) {
+      inspections[path] = {'state': '待解析'};
+      inspectFile(path);
+    }
     inputsChanged = true;
     sourceMode = 'files';
     error = '';
@@ -1526,6 +1805,7 @@ class AgentController extends ChangeNotifier {
 
   void removeFile(String path) {
     if (busy) return;
+    inspections.remove(path);
     final key = _fileKey(path);
     selectedFiles = selectedFiles
         .where((item) => _fileKey(item) != key)
@@ -1551,6 +1831,8 @@ class AgentController extends ChangeNotifier {
   }
 
   Future<Json> testConnection(Json draft, {bool generate = false}) async {
+    if (inferenceRoute == 'edge' && !localProfile(draft))
+      return {'ok': false, 'summary': '仅本地隔离中，请先切换到智能路由或仅云端再测试外部服务'};
     if (!connected) return {'ok': false, 'summary': '本地执行服务尚未连接'};
     final id = DateTime.now().microsecondsSinceEpoch.toString();
     final completer = Completer<Json>();
@@ -1712,12 +1994,18 @@ class AgentController extends ChangeNotifier {
     if (busy) return;
     final profile = connections.firstWhere((item) => item['id'] == id);
     if (profile['executionLocation'] == 'cloud') {
+      if (offline) {
+        error = '当前处于离线状态';
+        update();
+        return;
+      }
       if (privateData || run?['privateData'] == true) {
         error = '敏感会话禁止切换云端';
         update();
         return;
       }
       cloudConnectionId = id;
+      usageComparison = Json.from(prices[id] ?? defaultUsageComparison);
       inferenceRoute = 'cloud';
       mode = 'rwkv';
       update();
@@ -1751,7 +2039,8 @@ class AgentController extends ChangeNotifier {
     if (activate) {
       if (value['executionLocation'] == 'cloud') {
         cloudConnectionId = id;
-        inferenceRoute = 'cloud';
+        usageComparison = Json.from(prices[id] ?? defaultUsageComparison);
+        if (!offline) inferenceRoute = 'cloud';
       } else {
         activeConnectionId = id;
         config = {...value};
@@ -1784,6 +2073,18 @@ class AgentController extends ChangeNotifier {
   Future<void> deleteConnection(String id) async {
     if (busy || exhibition) return;
     connections.removeWhere((item) => item['id'] == id);
+    prices.remove(id);
+    if (cloudConnectionId == id) {
+      cloudConnectionId =
+          connections
+              .where((item) => item['executionLocation'] == 'cloud')
+              .firstOrNull?['id'] ??
+          '';
+      usageComparison = Json.from(
+        prices[cloudConnectionId] ?? defaultUsageComparison,
+      );
+      if (cloudConnection == null) setInferenceRoute('edge');
+    }
     try {
       await _secureStorage.delete(key: 'rwkvbuddy.connection.$id');
     } catch (_) {}
@@ -1812,6 +2113,9 @@ class AgentController extends ChangeNotifier {
         final saved = Map<String, dynamic>.from(
           jsonDecode(await _preferences!.readAsString()) as Map,
         );
+        policies = Json.from(saved['policies'] ?? {});
+        prices = Json.from(saved['prices'] ?? {});
+        projects = Json.from(saved['projects'] ?? {});
         groupChat = saved['groupChat'] == true;
         autoLoadLocal = saved['autoLoadLocal'] != false;
         if (['zh', 'en', 'es', 'fr', 'ru'].contains(saved['uiLanguage']))
@@ -1847,6 +2151,7 @@ class AgentController extends ChangeNotifier {
         }
         expertLibrary = _maps(saved['expertLibrary']);
         toolFolder = saved['toolFolder'] as String? ?? '';
+        mcpProfiles = Json.from(saved['mcpProfiles'] ?? {});
         toolUrl = saved['toolUrl'] as String? ?? '';
         installedTemplates = [];
         for (final item in _maps(saved['installedTemplates'])) {
@@ -1940,6 +2245,9 @@ class AgentController extends ChangeNotifier {
         )
         .toList();
     final content = jsonEncode({
+      'projects': projects,
+      'policies': policies,
+      'prices': prices,
       'workspace': workspace,
       'groupChat': groupChat,
       'uiLanguage': uiLanguage,
@@ -1959,6 +2267,7 @@ class AgentController extends ChangeNotifier {
       'installedTemplates': installedTemplates,
       'toolFolder': toolFolder,
       'toolUrl': toolUrl,
+      'mcpProfiles': mcpProfiles,
       'mode': mode,
       'config': safe,
       'connections': publicProfiles,

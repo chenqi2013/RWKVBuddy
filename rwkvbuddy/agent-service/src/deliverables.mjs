@@ -2,13 +2,14 @@ import { mkdir, mkdtemp, writeFile, rename, rm } from 'node:fs/promises';
 import { join, extname } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { Document, Packer, Paragraph, HeadingLevel } from 'docx';
+import {renderDocument} from './artifact-preview.mjs';
 import ExcelJS from 'exceljs';
 import { checkAbort } from './runtime.mjs';
 
 export const deliveryInstruction = `除回答外，如用户要求生成、修改、翻译或整理成文件，必须返回 files 数组（最多 6 个）。
 文件均为新副本，不能声称覆盖原件。只根据实际读取的内容生成，不虚构未读取部分已修改，也不能用省略号代替用户要求的完整正文。
 格式：{"answer":"Markdown 中文回答","files":[{"name":"成果.docx","content":"完整正文，使用换行分段"}]}。
-支持 .docx、.md、.txt、.csv、.json；这些格式使用 content 字符串，.json 必须为有效 JSON。
+支持 .pdf、.docx、.py、.dart、.js、.ts、.css、.md、.txt、.csv、.json；这些格式使用 content 字符串，.json 必须为有效 JSON。
 .xlsx 必须使用 sheets 工作表数组，完整响应示例：{"answer":"已提交 Excel 数据，程序将生成文件。","files":[{"name":"结果.xlsx","sheets":[{"name":"数据","rows":[["项目","金额"],["示例",100]]}]}]}。
 Excel 必须有 1–8 个工作表，每个工作表提供 name 和 rows 二维数组；单元格只允许文字、数字、布尔值或 null。不得使用 content 中的 Markdown 表格、CSV 或普通文字冒充 .xlsx。
 不要返回文件路径或下载链接，程序会实际生成文件并展示下载按钮。未要求文件时 files=[]。
@@ -27,7 +28,7 @@ function validate(specs) {
     if (names.has(name.toLowerCase())) throw new Error('成果文件名不能重复');
     names.add(name.toLowerCase());
     const extension = extname(name).toLowerCase();
-    if (!['.docx', '.xlsx', '.md', '.txt', '.csv', '.json'].includes(extension)) throw new Error('生成格式仅支持 DOCX、XLSX、Markdown、TXT、CSV、JSON');
+    if (!['.docx', '.xlsx', '.md', '.txt', '.csv', '.json','.pdf','.py','.dart','.js','.ts','.css','.cpp','.java','.go','.rs','.sql'].includes(extension)) throw new Error('生成格式仅支持 PDF、DOCX、XLSX、Markdown、TXT、CSV、JSON 和源码');
     if (extension !== '.xlsx') {
       if (typeof spec.content !== 'string' || !spec.content.trim() || spec.content.length > 60000 ||
           /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(spec.content)) throw new Error('成果缺少有效的完整文本内容');
@@ -68,7 +69,9 @@ export async function createDeliverables(specs, directory, signal) {
       checkAbort(signal);
       let bytes;
       let text = spec.content;
-      if (spec.extension === '.docx') {
+      if(spec.extension==='.pdf'){
+        bytes=await renderDocument(text.split(/\r?\n/).map(line=>({text:line.replace(/^#{1,3}\s+/,''),heading:line.match(/^(#{1,3})\s/)?.[1].length||0})));
+      }else if (spec.extension === '.docx') {
         const children = text.split(/\r?\n/).map((line) => {
           const heading = line.match(/^(#{1,3})\s+(.*)/);
           return new Paragraph({ text: heading ? heading[2] : line,

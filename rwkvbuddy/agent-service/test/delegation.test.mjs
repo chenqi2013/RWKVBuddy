@@ -60,7 +60,7 @@ test('analysis failure never invokes webpage generation',async t=>{
 });
 test('cancelling only HTML preserves the completed analysis and does not publish a partial file',async t=>{
  const root=await setup(t);const run=new AgentRun(command,root,()=>{}, {provider:{generate:async()=>({answer:'已完成的分析'})},htmlGenerator:{generate:async()=>{run.cancel();throw run.signal.reason;}}});
- const state=await run.execute();assert.equal(state.answer,'已完成的分析');assert.equal(state.status,'completed',state.error);assert.equal(state.htmlGeneration.status,'cancelled');assert.equal(state.deliverables.length,0);
+ const state=await run.execute();assert.equal(state.answer,'已完成的分析');assert.equal(state.status,'cancelled',state.error);assert.equal(state.htmlGeneration.status,'cancelled');assert.equal(state.deliverables.length,0);
 });
 
 test('free generation retains model CSS, scripts and markup while preserving the original report separately',async t=>{

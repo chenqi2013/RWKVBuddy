@@ -40,7 +40,7 @@ export class HistoryStore {
         if (!cached || cached.mtimeMs !== stamp.mtimeMs || cached.size !== stamp.size) {
           const run = this.readRun(directory.name);
           if (!validSummary(run) || run.id !== directory.name) continue;
-          const summary = { id: run.id, question: run.question, status: run.status, createdAt: run.createdAt,
+          const summary = { id: run.id, question: run.title || run.question, ...(run.conversationId ? {conversationId:run.conversationId}:{}), status: run.status, createdAt: run.createdAt,
             mode: run.mode || 'local', workspace: run.workspace || '', teamName: run.team?.name || '' };
           entry = { mtimeMs: stamp.mtimeMs, size: stamp.size, summary };
         }

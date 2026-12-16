@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'agent_controller.dart';
 import 'team_builder.dart';
 import 'trace_view.dart';
 import 'usage_summary.dart';
 import 'role_content.dart';
+import 'workspace_options.dart';
 
 const _memberColors = [
   Color(0xFF7667A0),
@@ -38,6 +40,8 @@ class TeamControls extends StatelessWidget {
             '${agent.team['name']} · ${(agent.team['members'] as List).length + 1}人',
           ),
         ),
+        for (final m in (agent.team['members'] as List))
+          Tooltip(message: m['name'], child: employeeIcon(m)),
         PopupMenuButton<String>(
           tooltip: '@成员',
           enabled: !agent.busy,
@@ -188,7 +192,7 @@ class TeamConversation extends StatelessWidget {
           builder: (context, constraints) {
             final roster = team['members'] as List;
             if (roster.isEmpty) return const SizedBox.shrink();
-            final capacity = (constraints.maxWidth / 280).floor();
+            final capacity = (constraints.maxWidth / 260).floor().clamp(1, 3);
             final rows = (roster.length / (capacity < 1 ? 1 : capacity)).ceil();
             final columns = (roster.length / rows).ceil();
             return Column(
@@ -423,6 +427,14 @@ class TeamConversation extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 4),
+                if (content.isNotEmpty)
+                  IconButton(
+                    tooltip: '复制结果',
+                    icon: const Icon(Icons.copy_outlined, size: 15),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () =>
+                        Clipboard.setData(ClipboardData(text: content)),
+                  ),
                 RoleStatusBadge(
                   key: ValueKey('role-status-${message['id']}'),
                   label: status,
@@ -448,6 +460,32 @@ class TeamConversation extends StatelessWidget {
                     color: Color(0xFF65716B),
                   ),
                 ),
+              ),
+            if ((latest['location'] ?? message['location']) != null)
+              Tooltip(
+                message: latest['reason'] ?? message['routeReason'] ?? '',
+                child: Text(
+                  [
+                    if (message['reusedFrom'] != null) '沿用上轮',
+                    (latest['location'] ?? message['location']) == 'cloud'
+                        ? '☁ 云端'
+                        : '● 本地',
+                    if (message['createdAt'] != null &&
+                        message['finishedAt'] != null)
+                      '${DateTime.parse(message['finishedAt']).difference(DateTime.parse(message['createdAt'])).inSeconds} 秒',
+                  ].join(' · '),
+                  style: const TextStyle(fontSize: 11),
+                ),
+              ),
+            if (message['reusedFrom'] != null) const Text('沿用上次成果'),
+            if (message['status'] == 'failed' &&
+                message['roleId'] != 'host' &&
+                agent.runId == turn['id'] &&
+                !agent.busy)
+              TextButton.icon(
+                onPressed: () => agent.replay(turn, role: message['roleId']),
+                icon: const Icon(Icons.refresh),
+                label: const Text('重试此专家并更新汇总'),
               ),
             if (message['fallbackFrom'] != null)
               Padding(
@@ -525,6 +563,11 @@ class TeamConversation extends StatelessWidget {
                           live: running,
                           maxHeight: message['roleId'] == 'host' ? 520 : 360,
                           child: MarkdownBody(
+                            sizedImageBuilder: (config) => Text(
+                              config.alt ??
+                                  config.title ??
+                                  config.uri.toString(),
+                            ),
                             data: content.isNotEmpty ? content : draft,
                             selectable: true,
                             styleSheet:

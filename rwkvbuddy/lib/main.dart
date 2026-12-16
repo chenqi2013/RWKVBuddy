@@ -9,6 +9,7 @@ import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/services.dart';
 import 'agent_controller.dart';
 import 'workspace_controls.dart';
+import 'workspace_options.dart';
 import 'workspace_language.dart';
 import 'agent_center.dart';
 import 'external_tools.dart';
@@ -20,6 +21,9 @@ import 'inference_routing_panel.dart';
 import 'team_chat.dart';
 import 'team_builder.dart';
 import 'usage_summary.dart';
+import 'cost_center.dart';
+import 'delivery_panel.dart';
+import 'dart:io';
 import 'package:flutter_markdown/flutter_markdown.dart';
 
 const ink = Color(0xFF252525);
@@ -229,10 +233,11 @@ class _WorkspacePageState extends State<WorkspacePage>
   Duration _lastFollowTick = Duration.zero;
   bool _exiting = false;
   bool _sidebarOpen = true;
-  bool _previewExpanded = false;
+  bool _previewExpanded = false, _deliveries = false;
   double _previewFraction = .5;
   String? _hoveredHistoryId;
   String? _historyMenuId;
+  final anchors = <String, GlobalKey>{};
   int _category = 0;
   final promptFocus = FocusNode();
   String tr(String value) => ui(agent.uiLanguage, value);
@@ -366,6 +371,22 @@ class _WorkspacePageState extends State<WorkspacePage>
               'doc',
               'docx',
               'xlsx',
+              'pptx',
+              'go',
+              'rs',
+              'cpp',
+              'cs',
+              'c',
+              'h',
+              'java',
+              'swift',
+              'kt',
+              'jsx',
+              'tsx',
+              'html',
+              'css',
+              'vue',
+              'sql',
               'png',
               'jpg',
               'jpeg',
@@ -634,9 +655,70 @@ class _WorkspacePageState extends State<WorkspacePage>
     ),
   );
 
+  Future<void> renameTask(Json item) async {
+    var title = (item['title'] ?? item['question']) as String;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr('重命名')),
+        content: TextFormField(
+          initialValue: title,
+          autofocus: true,
+          maxLength: 100,
+          onChanged: (v) => title = v,
+          onFieldSubmitted: (v) => Navigator.pop(ctx, v),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(tr('取消')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, title),
+            child: Text(tr('保存')),
+          ),
+        ],
+      ),
+    );
+    if (choice != null && choice.trim().isNotEmpty)
+      agent.send({'type': 'run.rename', 'runId': item['id'], 'title': choice});
+  }
+
   Widget _workspaceColumn(bool sidebar) => Column(
     children: [
       _header(sidebar),
+      if (agent.showBanner && agent.banner.isNotEmpty)
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(tr(agent.banner)),
+            if (agent.recovered || agent.offline)
+              TextButton(
+                onPressed: () {
+                  agent.setInferenceRoute('hybrid');
+                  unawaited(agent.probeNetwork());
+                },
+                child: Text(tr('切回智能路由')),
+              ),
+          ],
+        ),
+      if (agent.projectRoot.isNotEmpty)
+        TextButton.icon(
+          onPressed: agent.busy
+              ? null
+              : () => workspaceOptions(context, agent, project: true),
+          icon: Icon(
+            agent.projectSettings['authorized'] == true
+                ? Icons.folder_open
+                : Icons.folder_off_outlined,
+            size: 15,
+          ),
+          label: Text(
+            '${agent.projectRoot} · ${tr(agent.projectSettings['authorized'] == true ? '允许外发' : '本机处理')}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
       if (agent.error.isNotEmpty) _message(agent.error, true),
       if (agent.notice.isNotEmpty) _message(agent.notice, false),
       Expanded(child: agent.run == null ? _welcome() : _taskWorkspace()),
@@ -646,9 +728,27 @@ class _WorkspacePageState extends State<WorkspacePage>
   Widget _workspaceWithPreview(bool sidebar) => LayoutBuilder(
     builder: (context, constraints) {
       final document = agent.webPreview;
+      if (document == null && _deliveries && agent.run != null) {
+        final panel = DeliveryPanel(
+          agent,
+          () => setState(() => _deliveries = false),
+          key: ValueKey(agent.runId),
+        );
+        if (constraints.maxWidth < 850) return panel;
+        return Row(
+          children: [
+            Expanded(child: _workspaceColumn(sidebar)),
+            const VerticalDivider(width: 1),
+            SizedBox(
+              width: (constraints.maxWidth * .4).clamp(365, 700),
+              child: panel,
+            ),
+          ],
+        );
+      }
       if (document == null) return _workspaceColumn(sidebar);
       final pane = HtmlPreviewPane(
-        document: document,
+        document: {...document, 'isolated': agent.isolatedPreview},
         pages: agent.webPreviewPages,
         expanded: _previewExpanded,
         onExpand: () => setState(() => _previewExpanded = !_previewExpanded),
@@ -726,6 +826,7 @@ class _WorkspacePageState extends State<WorkspacePage>
   );
 
   void _newTask() {
+    _deliveries = false;
     agent.newTask();
     prompt.clear();
     promptFocus.requestFocus();
@@ -735,7 +836,9 @@ class _WorkspacePageState extends State<WorkspacePage>
     final team = await showTeamBuilder(context, agent, create: true);
     if (!mounted || team == null) return;
     _newTask();
+    final initial = team.remove('initialFiles');
     agent.configureTeam(true, team);
+    if (initial != null) agent.addFiles(List<String>.from(initial));
   }
 
   Future<void> _showCenter() async {
@@ -816,14 +919,14 @@ class _WorkspacePageState extends State<WorkspacePage>
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _createButton(
-                '新建任务',
+                '新建对话',
                 Icons.add_circle_outline_rounded,
                 !agent.groupChat,
                 _newTask,
               ),
               const SizedBox(height: 6),
               _createButton(
-                '新建群聊',
+                '新建专家团',
                 Icons.group_add_outlined,
                 agent.groupChat,
                 _newGroup,
@@ -857,9 +960,35 @@ class _WorkspacePageState extends State<WorkspacePage>
           padding: const EdgeInsets.fromLTRB(25, 15, 20, 12),
           child: Row(
             children: [
-              Text(
-                tr('最近任务'),
-                style: const TextStyle(color: muted, fontSize: 11),
+              Expanded(
+                child: Text(
+                  tr('最近任务'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: muted, fontSize: 11),
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: tr('算力与成本中心'),
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => CostCenter(agent),
+                ),
+                icon: const Icon(Icons.insights, size: 18),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: tr('项目工作区'),
+                onPressed: agent.busy
+                    ? null
+                    : () => workspaceOptions(context, agent, project: true),
+                icon: Icon(
+                  agent.projectRoot.isEmpty
+                      ? Icons.folder_outlined
+                      : Icons.folder,
+                  size: 17,
+                ),
               ),
               if (agent.historyLoading) ...[
                 const SizedBox(width: 8),
@@ -935,6 +1064,21 @@ class _WorkspacePageState extends State<WorkspacePage>
                                       crossAxisAlignment:
                                           CrossAxisAlignment.start,
                                       children: [
+                                        Text(
+                                          tr(
+                                            statusLabel(
+                                              id == agent.runId &&
+                                                      agent.pendingApproval !=
+                                                          null
+                                                  ? 'pending'
+                                                  : item['status'],
+                                            ),
+                                          ),
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            color: _statusColor(item['status']),
+                                          ),
+                                        ),
                                         if ((item['teamName'] as String? ?? '')
                                             .isNotEmpty)
                                           Text(
@@ -1477,22 +1621,42 @@ class _WorkspacePageState extends State<WorkspacePage>
                         children: agent.pendingFiles
                             .map(
                               (path) => Tooltip(
-                                message: path,
+                                message:
+                                    agent.inspections[path]?['error'] ?? path,
                                 child: InputChip(
+                                  onPressed:
+                                      agent.inspections[path]?['state'] == '失败'
+                                      ? () => agent.inspectFile(path)
+                                      : null,
                                   label: ConstrainedBox(
                                     constraints: const BoxConstraints(
-                                      maxWidth: 170,
+                                      maxWidth: 240,
                                     ),
-                                    child: Text(
-                                      path.split(RegExp(r'[/\\]')).last,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 11),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          path.split(RegExp(r'[/\\]')).last,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 11),
+                                        ),
+                                        if (agent.inspections[path] != null)
+                                          Text(
+                                            '${agent.inspections[path]['size'] == null ? '' : '${(agent.inspections[path]['size'] / 1024).toStringAsFixed(1)} KB · '}${tr(agent.inspections[path]['state'])}${agent.inspections[path]['state'] == '失败' ? ' · 重试' : ''}',
+                                            style: const TextStyle(
+                                              fontSize: 10,
+                                            ),
+                                          ),
+                                      ],
                                     ),
                                   ),
-                                  avatar: const Icon(
-                                    Icons.insert_drive_file_outlined,
+                                  avatar: Icon(
+                                    agent.inspections[path]?['state'] == '失败'
+                                        ? Icons.refresh
+                                        : Icons.insert_drive_file_outlined,
                                     size: 15,
                                   ),
+                                  deleteIcon: const Icon(Icons.close, size: 14),
                                   onDeleted: agent.busy
                                       ? null
                                       : () => agent.removeFile(path),
@@ -1814,6 +1978,37 @@ class _WorkspacePageState extends State<WorkspacePage>
             ),
             const SizedBox(width: 8),
           ],
+          IconButton(
+            tooltip: tr('交付物与工作区'),
+            icon: const Icon(Icons.folder_copy_outlined, size: 18),
+            onPressed: () {
+              agent.closeWebPreview();
+              setState(() => _deliveries = !_deliveries);
+            },
+          ),
+          if (agent.turns.isNotEmpty)
+            PopupMenuButton<String>(
+              tooltip: tr('历史轮次'),
+              icon: const Icon(Icons.history),
+              onSelected: (id) {
+                final ctx = anchors[id]?.currentContext;
+                if (ctx != null) {
+                  _followingLatest = false;
+                  Scrollable.ensureVisible(ctx);
+                }
+              },
+              itemBuilder: (_) => [
+                for (final (i, t) in [...agent.turns, agent.run!].indexed)
+                  PopupMenuItem(
+                    value: t['id'] as String,
+                    child: Text(
+                      'V${i + 1} · ${t['question']}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+            ),
           _tag(
             statusLabel(agent.run!['status'] as String?),
             _statusColor(agent.run!['status'] as String?),
@@ -1851,10 +2046,192 @@ class _WorkspacePageState extends State<WorkspacePage>
     ],
   );
 
+  Future<void> _saveAnswer(String answer) async {
+    final file = await getSaveLocation(
+      suggestedName: 'Buddy-${DateTime.now().millisecondsSinceEpoch}.md',
+      acceptedTypeGroups: const [
+        XTypeGroup(label: 'Markdown', extensions: ['md']),
+      ],
+    );
+    if (file == null) return;
+    try {
+      await File(file.path).writeAsString(answer);
+      agent.notice = '已保存 ${file.path}';
+    } on FileSystemException catch (e) {
+      agent.error = e.message;
+    }
+    agent.update();
+  }
+
+  Widget _turnEnd(Json turn) {
+    final active = turn['id'] == agent.runId;
+    final answer = turn['answer'] as String? ?? '';
+    final ledger = Ledger()..add({...turn, if (active) 'traces': agent.traces});
+    final files = (turn['deliverables'] as List? ?? []);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (ledger.calls.isNotEmpty)
+          Tooltip(
+            message: ledger.calls.take(6).join('\n'),
+            child: Text(
+              [
+                ledger.models.join(' / '),
+                if (ledger.local.missing == 0 && ledger.cloud.missing == 0)
+                  ledger.breakdown,
+                ledger.label,
+                if (ledger.cloud.count > 0) '云端参考费用 ${ledger.cloud.amount}',
+              ].join(' · '),
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+        if (turn['status'] != 'running') ...[
+          if (turn['draft'] != null && answer.isEmpty)
+            SelectableText(turn['draft']),
+          if (turn['clarification'] != null)
+            SelectableText('${tr("待确认")} · ${turn["clarification"]}'),
+          Text(
+            [
+              tr(statusLabel(turn['status'])),
+              if (answer.isNotEmpty) tr('已生成回答'),
+              ...files.map((f) => f['name']),
+              if (turn['status'] == 'partial')
+                turn['error'] ??
+                    turn['htmlGeneration']?['error'] ??
+                    '部分资料或步骤未完成',
+            ].join(' · '),
+            style: const TextStyle(fontSize: 12, color: muted),
+          ),
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (answer.isNotEmpty) ...[
+                TextButton.icon(
+                  onPressed: () =>
+                      Clipboard.setData(ClipboardData(text: answer)),
+                  icon: const Icon(Icons.copy, size: 15),
+                  label: Text(tr('复制全文')),
+                ),
+                TextButton.icon(
+                  onPressed: () => _saveAnswer(answer),
+                  icon: const Icon(Icons.download, size: 15),
+                  label: Text(tr('导出 .md')),
+                ),
+              ],
+              TextButton.icon(
+                onPressed: agent.busy ? null : () => agent.replay(turn),
+                icon: const Icon(Icons.refresh, size: 15),
+                label: Text(tr('重新生成本轮')),
+              ),
+              TextButton(
+                onPressed: agent.busy ? null : promptFocus.requestFocus,
+                child: Text(tr(turn['status'] == 'pending' ? '回答问题' : '继续修改')),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _plan(Json turn) {
+    final group = turn['team'] as Map?;
+    final members = group?['members'] as List? ?? [];
+    final seq = group?['speakingMode'] == 'sequential';
+    final traces = turn['id'] == agent.runId
+        ? agent.traces
+        : turn['traces'] as List? ?? [];
+    final tasks = turn['tasks'] as Map? ?? {};
+    final messages = turn['messages'] as List? ?? [];
+    String state(String id) => statusLabel(
+      messages.where((m) => m['roleId'] == id).lastOrNull?['status'] ??
+          (turn['status'] == 'running' ? 'queued' : 'blocked'),
+    );
+    String names(List ids) => members
+        .where((m) => ids.contains(m['id']))
+        .map((m) => m['name'])
+        .join('、');
+    return ExpansionTile(
+      dense: true,
+      tilePadding: EdgeInsets.zero,
+      childrenPadding: const EdgeInsets.only(bottom: 8),
+      title: Text(
+        [
+          tr('执行计划'),
+          if (group != null) tr(seq ? '串行协作' : '并行协作'),
+          if (traces.isNotEmpty) traces.last['name'] ?? '',
+          tr(statusLabel(turn['status'])),
+        ].join(' · '),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 12),
+      ),
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: SelectableText(
+            [
+              if (turn['workspace']?.isNotEmpty == true) turn['workspace'],
+              ...?turn['selectedFiles'] as List?,
+              if (turn['assignmentSummary'] != null) turn['assignmentSummary'],
+              if (group == null) '资料准备 → 分析与工具调用 → 交付',
+              for (final (i, m) in members.indexed)
+                if (tasks.isEmpty || tasks.containsKey(m['id']))
+                  '${i + 1}. ${m['name']} · ${state(m["id"])} · ${tasks[m["id"]]?["task"] ?? m["prompt"] ?? ""} ${seq && i > 0
+                      ? "← ${members[i - 1]["name"]}"
+                      : (tasks[m["id"]]?["dependsOn"] ?? m["dependsOn"] ?? []).isNotEmpty
+                      ? "← ${names(tasks[m["id"]]?["dependsOn"] ?? m["dependsOn"])}"
+                      : ""}',
+              if (group != null) '↳ 主持人汇总 · ${state("host")} · 依赖本轮参与专家',
+              if (messages.any(
+                (m) => m['roleId'] == 'host' && m['status'] == 'completed',
+              )) ...[
+                tr('汇总来源'),
+                for (final m in messages)
+                  if (m['roleId'] != 'host' && m['status'] == 'completed')
+                    '• ${m["name"]} · ${(m["reusedFrom"] ?? turn["id"]).toString().split("-").first} / ${m["id"].toString().split("-").first} ${(tasks[m["roleId"]]?["sourcePaths"] ?? []).join("、")}',
+              ],
+              for (final t in traces)
+                '${t["name"]} · ${statusLabel(t["status"])} ${t["error"] ?? ""}',
+            ].join('\n'),
+            style: const TextStyle(fontSize: 12),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _conversation() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       for (final turn in [...agent.turns, agent.run!]) ...[
+        Row(
+          key: anchors.putIfAbsent(turn['id'], () => GlobalKey()),
+          children: [
+            Expanded(
+              child: Text(
+                '${turn["id"] == agent.runId ? tr("最新版本") : tr("历史版本")} · ${turn["createdAt"] ?? ""}${turn["revision"] == null ? "" : " · 重新生成自 ${turn["revision"].toString().split("-").first}"}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 11, color: muted),
+              ),
+            ),
+            IconButton(
+              tooltip: tr('复制提示词'),
+              onPressed: () => Clipboard.setData(
+                ClipboardData(text: turn['question'] ?? ''),
+              ),
+              icon: const Icon(Icons.content_copy, size: 15),
+            ),
+            IconButton(
+              tooltip: tr('编辑提示词'),
+              onPressed: agent.busy
+                  ? null
+                  : () => _fillPrompt(turn['question'] ?? ''),
+              icon: const Icon(Icons.edit_outlined, size: 15),
+            ),
+          ],
+        ),
         Align(
           alignment: Alignment.centerRight,
           child: Container(
@@ -1871,6 +2248,7 @@ class _WorkspacePageState extends State<WorkspacePage>
             ),
           ),
         ),
+        _plan(turn),
         if (turn['coverage'] is Map)
           InputCoverage(
             coverage: Map<String, dynamic>.from(turn['coverage'] as Map),
@@ -1944,6 +2322,9 @@ class _WorkspacePageState extends State<WorkspacePage>
                   ),
                   const SizedBox(height: 10),
                   MarkdownBody(
+                    sizedImageBuilder: (config) => Text(
+                      config.alt ?? config.title ?? config.uri.toString(),
+                    ),
                     data: _answerText(turn),
                     selectable: true,
                     styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context))
@@ -2030,6 +2411,7 @@ class _WorkspacePageState extends State<WorkspacePage>
               'not_needed',
             ].contains(turn['htmlGeneration']['status']))
           _htmlStatus(turn),
+        _turnEnd(turn),
       ],
     ],
   );
@@ -2325,8 +2707,9 @@ class _WorkspacePageState extends State<WorkspacePage>
               const SizedBox(height: 12),
               LiveHtmlPreview(
                 key: ValueKey(
-                  'html-preview-${turn['id']}-${stage['startedAt']}-$pageIndex',
+                  'html-preview-${turn['id']}-${stage['startedAt']}-$pageIndex-${agent.isolatedPreview}',
                 ),
+                isolated: agent.isolatedPreview,
                 html: preview,
                 verified: verified,
                 sourceBound: stage['contentMode'] == 'source-bound',
@@ -2436,7 +2819,7 @@ class _WorkspacePageState extends State<WorkspacePage>
         children: [
           ListTile(
             leading: const Icon(Icons.add),
-            title: Text(tr('新建任务')),
+            title: Text(tr('新建对话')),
             onTap: () {
               Navigator.pop(context);
               _newTask();
@@ -2444,7 +2827,7 @@ class _WorkspacePageState extends State<WorkspacePage>
           ),
           ListTile(
             leading: const Icon(Icons.group_add_outlined),
-            title: Text(tr('新建群聊')),
+            title: Text(tr('新建专家团')),
             onTap: () {
               Navigator.pop(context);
               _newGroup();
@@ -2511,10 +2894,17 @@ class _WorkspacePageState extends State<WorkspacePage>
       onCanceled: () => setState(() => _historyMenuId = null),
       onSelected: (action) {
         setState(() => _historyMenuId = null);
+        if (action == 'rename') unawaited(renameTask(item));
         if (action == 'pin') agent.pinRun(id, !pinned);
         if (action == 'delete') unawaited(_deleteHistory(item));
       },
       itemBuilder: (_) => [
+        PopupMenuItem(
+          value: 'rename',
+          enabled: !running,
+          height: 36,
+          child: Text(tr('重命名')),
+        ),
         PopupMenuItem(
           value: 'pin',
           height: 36,

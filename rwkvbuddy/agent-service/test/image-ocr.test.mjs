@@ -194,6 +194,11 @@ test('directory OCR runs concurrently, deduplicates in-flight images and keeps e
   await writeFile(join(root, 'c.png'), Buffer.concat([bytes, Buffer.from('variant')]));
   await writeFile(join(root, 'd.png'), bytes);
   let active = 0, peak = 0, calls = 0;
+  // Wait for overlap explicitly. A fixed delay is sensitive to concurrent builds.
+  let release;
+  const bothStarted=new Promise(resolve=>{release=resolve;});
+  const guard=setTimeout(release,5000);
+  t.after(()=>clearTimeout(guard));
   const provider = {
     pool: new Pool(3),
     resolveModel: async () => 'vision-test',
@@ -201,7 +206,8 @@ test('directory OCR runs concurrently, deduplicates in-flight images and keeps e
       return this.pool.use(async () => {
         calls++; active++; peak = Math.max(peak, active);
         onDelta(1, '', { phase: 'streaming', generation: { completionTokens: 1, source: 'usage' } });
-        await new Promise(resolve => setTimeout(resolve, 40));
+        if(active===2)release();
+        await bothStarted;
         active--;
         return { text: '测试票据 123.45' };
       }, signal);

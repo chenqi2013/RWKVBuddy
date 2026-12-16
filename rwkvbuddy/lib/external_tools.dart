@@ -80,6 +80,12 @@ class ExternalToolsDialog extends StatefulWidget {
 
 class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
   late final agent = widget.agent;
+  late final profiles = Json.from(agent.mcpProfiles);
+  late final profile = TextEditingController(
+    text:
+        profiles.keys.where((k) => profiles[k] == agent.toolUrl).firstOrNull ??
+        '',
+  );
   late final url = TextEditingController(text: agent.toolUrl);
   late final token = TextEditingController(text: agent.toolToken);
   late String folder = agent.toolFolder;
@@ -89,6 +95,7 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
   bool ok = false;
   @override
   void dispose() {
+    profile.dispose();
     url.dispose();
     token.dispose();
     super.dispose();
@@ -131,6 +138,12 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
         ok = true;
       }
       if (save && mounted && !agent.busy) {
+        if (remote)
+          profiles[profile.text.trim().isEmpty
+              ? url.text.trim()
+              : profile.text.trim()] = url.text
+              .trim();
+        agent.mcpProfiles = profiles;
         agent.useFolder = local;
         agent.useMcp = remote;
         agent.toolFolder = folder;
@@ -196,12 +209,19 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
             const Divider(),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: Text(ui(agent.uiLanguage, 'MCP 服务')),
+              title: Text(
+                ui(
+                  agent.uiLanguage,
+                  agent.inferenceRoute == 'edge'
+                      ? 'MCP 服务（仅本地模式已禁用）'
+                      : 'MCP 服务',
+                ),
+              ),
               subtitle: Text(
                 ui(agent.uiLanguage, '使用 Streamable HTTP 连接外部数据、知识库或桌面工具。'),
               ),
               value: remote,
-              onChanged: testing
+              onChanged: testing || agent.inferenceRoute == 'edge'
                   ? null
                   : (v) => setState(() {
                       remote = v;
@@ -209,6 +229,43 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
                     }),
             ),
             if (remote) ...[
+              Wrap(
+                spacing: 5,
+                children: [
+                  for (final key in profiles.keys)
+                    InputChip(
+                      label: Text(key),
+                      selected: key == profile.text,
+                      onPressed: testing
+                          ? null
+                          : () => setState(() {
+                              profile.text = key;
+                              url.text = profiles[key];
+                              token.clear();
+                              status = '';
+                            }),
+                      onDeleted: testing
+                          ? null
+                          : () => setState(() {
+                              profiles.remove(key);
+                              if (profile.text == key) {
+                                profile.clear();
+                                url.clear();
+                                token.clear();
+                                remote = false;
+                              }
+                              status = '';
+                            }),
+                    ),
+                ],
+              ),
+              TextField(
+                controller: profile,
+                enabled: !testing,
+                decoration: InputDecoration(
+                  labelText: ui(agent.uiLanguage, '连接名称（同名更新）'),
+                ),
+              ),
               TextField(
                 controller: url,
                 enabled: !testing,

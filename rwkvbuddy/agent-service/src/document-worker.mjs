@@ -17,13 +17,30 @@ function xml(source, ordered = false) {
 function office(bytes) {
   let expanded = 0;
   return unzipSync(bytes, { filter: (file) => {
-    if (!/^(word\/document\.xml|xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|worksheets\/sheet\d+\.xml))$/.test(file.name)) return false;
+    if (!/^(ppt\/slides\/slide\d+\.xml|word\/document\.xml|xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|worksheets\/sheet\d+\.xml))$/.test(file.name)) return false;
     expanded += file.originalSize;
     if (file.originalSize > 16 * 1024 * 1024 || expanded > 32 * 1024 * 1024) throw new Error('文档解压后超过读取上限');
     return true;
   } });
 }
 const decode = (bytes) => new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+function pptx(bytes) {
+  const files = office(bytes);
+  const slides = Object.keys(files).filter(k=>k.startsWith('ppt/slides/')).sort((a,b)=>a.localeCompare(b,'en',{numeric:true}));
+  if(!slides.length) throw new Error('演示文稿中没有幻灯片');
+  const pages=slides.map((k,i)=>{
+    const parts=[];
+    function walk(nodes) {
+      for (const node of array(nodes)) for (const [key,value] of Object.entries(node)) {
+        if(key==='t') parts.push(text(value));
+        else if(Array.isArray(value)) walk(value);
+      }
+    }
+    walk(xml(decode(files[k]),true));
+    return parts.join('').trim() ? '幻灯片 '+(i+1)+'\n'+parts.join('\n') : '';
+  });
+  return {content:pages.join('\n'),warnings:['仅提取幻灯片文字，图片与备注未纳入。']};
+}
 function docx(bytes) {
   const files = office(bytes);
   if (!files['word/document.xml']) throw new Error('不是有效的 DOCX 文档');
@@ -129,6 +146,7 @@ async function legacyDoc(bytes) {
 try {
   const bytes = new Uint8Array(workerData.bytes);
   const result = workerData.extension === '.pdf' ? await pdf(bytes)
+    : workerData.extension === '.pptx' ? pptx(bytes)
     : workerData.extension === '.docx' ? docx(bytes)
     : workerData.extension === '.doc' ? await legacyDoc(bytes) : xlsx(bytes);
   if (!result.content.trim()) throw new Error('文件没有可分析的文字');

@@ -9,7 +9,7 @@ import { documentTextLimit, MAX_SNAPSHOT_TEXT_BYTES, DOCUMENT_READER_REVISION } 
 
 export { imageExtensions } from './image-ocr.mjs';
 
-export const attachmentExtensions = new Set(['.pdf', '.doc', '.docx', '.xlsx', ...imageExtensions, '.txt', '.md', '.csv', '.tsv', '.json', '.jsonl', '.yaml', '.yml', '.dart', '.ts', '.js', '.mjs', '.py', '.toml']);
+export const attachmentExtensions = new Set(['.pdf', '.doc', '.docx', '.pptx', '.xlsx', ...imageExtensions, '.txt', '.md', '.csv', '.tsv', '.json', '.jsonl', '.yaml', '.yml', '.dart', '.ts', '.js', '.mjs', '.py', '.toml', '.rs', '.css', '.html', '.jsx', '.tsx', '.go', '.java', '.cs', '.cpp', '.c', '.h', '.kt', '.swift', '.vue', '.sql']);
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 function extract(bytes, extension, signal) {
   checkAbort(signal);
@@ -47,7 +47,7 @@ function decodeText(bytes) {
 // Shared by selected attachments and secure, indexed directory reads.
 export async function parseDocument(bytes, extension, signal, provider, onDelta) {
   const parsed = imageExtensions.has(extension) ? await recognizeImage(bytes, extension, signal, provider, onDelta)
-    : ['.pdf', '.doc', '.docx', '.xlsx'].includes(extension)
+    : ['.pdf', '.doc', '.docx', '.pptx', '.xlsx'].includes(extension)
     ? await extract(bytes, extension, signal) : { content: decodeText(bytes), warnings: [] };
   checkAbort(signal);
   const content = parsed.content.replace(/^\uFEFF/, '').replaceAll('\r\n', '\n');
@@ -56,8 +56,20 @@ export async function parseDocument(bytes, extension, signal, provider, onDelta)
   if (Buffer.byteLength(content) > limit) throw new Error(`单文件提取文本超过 ${limit / 1024 / 1024} MB，请拆分后重试`);
   return { ...parsed, content };
 }
+export async function inspectAttachment(path) {
+  const extension=extname(path).toLowerCase(), stat=await lstat(path);
+  if(!stat.isFile()||stat.isSymbolicLink()||!attachmentExtensions.has(extension))throw new Error('不支持此文件类型');
+  const image=imageExtensions.has(extension);
+  if(stat.size>(image?32:10)*1024*1024)throw new Error('文件超过大小限制');
+  const bytes=await readFile(path);
+  if(image) {
+    if(bytes.length<12 || !(/^(89504e470d0a1a0a|ffd8ff|424d|49492a00|4d4d002a)/.test(bytes.subarray(0,8).toString('hex'))))throw new Error('图片格式无效');
+  }else await parseDocument(bytes,extension,new AbortController().signal);
+  return {size:stat.size,image};
+}
+
 export async function readAttachments(paths, directory, signal, send = () => {}, provider) {
-  if (!Array.isArray(paths) || !paths.length || paths.length > 20) throw new Error('请选择 1–20 个文件');
+  if (!Array.isArray(paths) || !paths.length || paths.length > 10) throw new Error('请选择 1–10 个文件');
   const progress = createOcrProgress(paths.filter(path => imageExtensions.has(extname(path).toLowerCase())).length, send);
   const files = {};
   const attachments = [];
@@ -106,7 +118,7 @@ export async function readAttachments(paths, directory, signal, send = () => {},
       const id = `${String(index + 1).padStart(2, '0')}/${name}`;
       const metadata = { content, hash: digest, textHash: hash(content), originalPath: canonical,
         ...(parsed.workbook?{workbook:parsed.workbook}:{}),
-        lines: textLineCount(content), extracted: ['.pdf', '.doc', '.docx', '.xlsx'].includes(extension) || imageExtensions.has(extension),
+        lines: textLineCount(content), extracted: ['.pdf', '.doc', '.docx', '.pptx', '.xlsx'].includes(extension) || imageExtensions.has(extension),
         ...(parsed.ocr ? { ocr: parsed.ocr, partial: parsed.partial || false } : {}) };
       await writeFile(join(inputDirectory, snapshotName), content, 'utf8');
       files[id] = metadata;

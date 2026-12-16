@@ -30,10 +30,16 @@ const css=document.createElement('script');css.src='https://cdn.tailwindcss.com'
 parent.postMessage({type:'preview.ready'},'*');
 </script></body></html>''';
 
-String livePreviewShell() {
-  final bootstrap = jsonEncode(_frameBootstrap).replaceAll('<', r'\u003c');
+String livePreviewShell({bool isolated = true}) {
+  final source = isolated
+      ? _frameBootstrap.replaceFirst(RegExp('const css=.*'), '')
+      : _frameBootstrap;
+  final policies = isolated
+      ? "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'"
+      : "script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src https: data:; font-src https: data:; connect-src https:";
+  final bootstrap = jsonEncode(source).replaceAll('<', r'\u003c');
   return '''<!doctype html><html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src https: data:; font-src https: data:; connect-src https:; frame-src about: 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; $policies; frame-src about: 'self'; base-uri 'none'; form-action 'none'">
 <style>html,body,iframe{width:100%;height:100%;margin:0;border:0;background:white;overflow:hidden}</style></head><body>
 <iframe id="preview" sandbox="allow-scripts" title="网页实时预览"></iframe><script>
 const frame=document.getElementById('preview'),bootstrap=$bootstrap;
@@ -55,12 +61,22 @@ frame.srcdoc=bootstrap;
 </script></body></html>''';
 }
 
+Future<void>? _environment;
+Future<void> ensurePreviewEnvironment() async {
+  _environment ??= WebviewController.initializeEnvironment(
+    userDataPath:
+        '${Platform.environment['LOCALAPPDATA'] ?? Directory.systemTemp.path}${Platform.pathSeparator}RWKVBuddy${Platform.pathSeparator}WebView2',
+  );
+  await _environment;
+}
+
 class LiveHtmlPreview extends StatefulWidget {
   const LiveHtmlPreview({
     super.key,
     required this.html,
     required this.verified,
     required this.status,
+    this.isolated = true,
     this.sourceBound = false,
     this.freeGeneration = false,
     this.onRendered,
@@ -69,6 +85,7 @@ class LiveHtmlPreview extends StatefulWidget {
   final String html;
   final bool verified;
   final String status;
+  final bool isolated;
   final bool sourceBound;
   final bool freeGeneration;
   final VoidCallback? onRendered;
@@ -78,7 +95,6 @@ class LiveHtmlPreview extends StatefulWidget {
 }
 
 class _LiveHtmlPreviewState extends State<LiveHtmlPreview> {
-  static Future<void>? _environment;
   WebviewController? _controller;
   StreamSubscription<dynamic>? _messages;
   Timer? _timer;
@@ -96,11 +112,7 @@ class _LiveHtmlPreviewState extends State<LiveHtmlPreview> {
       if (!Platform.isWindows) throw UnsupportedError('内置实时预览当前支持 Windows');
       if (await WebviewController.getWebViewVersion() == null)
         throw StateError('未安装 Microsoft Edge WebView2 Runtime');
-      _environment ??= WebviewController.initializeEnvironment(
-        userDataPath:
-            '${Platform.environment['LOCALAPPDATA'] ?? Directory.systemTemp.path}${Platform.pathSeparator}RWKVBuddy${Platform.pathSeparator}WebView2',
-      );
-      await _environment;
+      await ensurePreviewEnvironment();
       if (!mounted) return;
       final controller = WebviewController();
       _controller = controller;
@@ -119,7 +131,9 @@ class _LiveHtmlPreviewState extends State<LiveHtmlPreview> {
           widget.onRendered?.call();
         }
       });
-      await controller.loadStringContent(livePreviewShell());
+      await controller.loadStringContent(
+        livePreviewShell(isolated: widget.isolated),
+      );
       if (mounted) setState(() {});
     } catch (error) {
       _environment = null;

@@ -3,6 +3,8 @@ import 'agent_controller.dart';
 import 'workspace_language.dart';
 import 'inference_routing.dart';
 
+import 'usage_summary.dart';
+
 class InferenceRoutingPanel extends StatelessWidget {
   const InferenceRoutingPanel({
     super.key,
@@ -48,6 +50,8 @@ class InferenceRoutingPanel extends StatelessWidget {
                     ),
                     ButtonSegment(
                       value: 'cloud',
+                      enabled: !agent.offline,
+                      tooltip: agent.offline ? '当前处于离线状态' : null,
                       label: Text(ui(agent.uiLanguage, '全云端')),
                       icon: Icon(Icons.cloud_outlined),
                     ),
@@ -65,10 +69,10 @@ class InferenceRoutingPanel extends StatelessWidget {
                 const SizedBox(height: 12),
                 Text(
                   ui(agent.uiLanguage, switch (agent.inferenceRoute) {
-                    'cloud' => '分析、群聊角色、图片 OCR 和网页全部使用云端模型。文件解析和计算仍在本机完成。',
+                    'cloud' => '默认使用云端模型。隐私和项目授权限制优先，断网时由本机接管。',
                     'hybrid' =>
                       '先由端侧模型理解任务，再结合难度和上下文选择模型。敏感资料或云端不可达时仅使用端侧，可在顶部点击锁图标主动标记。',
-                    _ => '分析、图片 OCR 和网页仅使用本机或局域网 API，不自动切换云端。',
+                    _ => '仅使用本机模型或回环服务，禁用云端、局域网模型和外部插件。',
                   }),
                   style: const TextStyle(fontSize: 12),
                 ),
@@ -132,6 +136,14 @@ class InferenceRoutingPanel extends StatelessWidget {
                           if (id != null) agent.setCloudConnection(id);
                         },
                 ),
+                if (agent.cloudConnection != null)
+                  TextButton.icon(
+                    onPressed: () => showUsagePriceDialog(context, agent),
+                    icon: const Icon(Icons.payments_outlined, size: 16),
+                    label: Text(
+                      '${agent.cloudConnection!['model']} · ${ui(agent.uiLanguage, '参考单价')} · USD ${agent.referencePrice['inputPerMillion']} / ${agent.referencePrice['outputPerMillion']}',
+                    ),
+                  ),
                 Align(
                   alignment: Alignment.centerRight,
                   child: TextButton.icon(

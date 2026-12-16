@@ -85,6 +85,12 @@ const expertCatalog = <Json>[
     'prompt': '评估技术方案、实施步骤、成本及风险。',
     'icon': 'check',
   },
+  {
+    'id': 'sales',
+    'name': '销售顾问',
+    'prompt': '核对销售目标、客群、商机和转化率，提出分阶段跟进方案。',
+    'icon': 'chart',
+  },
 ];
 
 List<Json> get teamPresets =>

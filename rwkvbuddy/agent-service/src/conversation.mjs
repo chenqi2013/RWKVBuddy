@@ -43,8 +43,8 @@ export function conversationContext(parent, load, command) {
   const candidates = [];
   while (run && !seen.has(run.id) && seen.size < HISTORY_DEPTH) {
     seen.add(run.id);
-    const answer = run.answer || (!run.error && run.report) || '';
-    if (['completed','partial'].includes(run.status) && answer.trim() && run.question)
+    const answer = run.answer || run.clarification || (run.draft?'[中断草稿，尚未核实] '+run.draft:'') || (!run.error && run.report) || '';
+    if (['completed','partial','pending','cancelled'].includes(run.status) && answer.trim() && run.question)
       candidates.push({question: run.question, answer});
     if (!run.parentRunId || seen.size === HISTORY_DEPTH) break;
     try { run = load(run.parentRunId); } catch { break; }

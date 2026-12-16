@@ -25,6 +25,12 @@ export function sensitiveMaterial(value) {
   return Object.values(value).some(sensitiveMaterial);
 }
 
+export function onDevice(config) {
+  if (config?.localModelId || config?.protocol==='native') return true;
+  try { return ['127.0.0.1','[::1]','localhost'].includes(new URL(config.baseUrl).hostname); }
+  catch {return false;}
+}
+
 export function connectionLocation(config = {}) {
   if (config.localModelId || config.inferenceMode === 'local' || config.managedGufo) return 'edge';
   if (config.executionLocation === 'cloud') return 'cloud';
@@ -75,7 +81,14 @@ export class InferenceRouter {
     trace = (_kind,_input,operation)=>operation(()=>{}) } = {}) {
     if (!['edge', 'cloud', 'hybrid'].includes(routing.mode)) throw new Error('请选择全端侧、全云端或端云混合模式');
     this.mode = routing.mode;
+    this.deviceOnly = routing.deviceOnly === true;
+    this.words=(routing.sensitiveWords||[]).map(s=>s.trim().toLowerCase()).filter(Boolean);
+    this.threshold = Math.min(5, Math.max(1, Number(routing.threshold)||3));
+    this.preferCloud=routing.preferCloud;
+    this.offline=routing.onOffline;
     this.edgeLock=routing.privateData||sensitiveMaterial([question,routing.inputNames])?'资料敏感，限定端侧处理':'';
+    if (routing.lockReason) this.edgeLock=routing.lockReason;
+    this.protect([question,routing.inputNames]);
     this.checkNetwork=routing.checkNetwork===true;
     this.context = { question, fileCount };
     this.conversationId=conversationId;
@@ -149,13 +162,15 @@ export class InferenceRouter {
     return stage==='html'&&location==='cloud'?{...config,htmlTransport:'openai-chat'}:config;
   }
   protect(value) {
-    if(this.mode==='hybrid' && !this.edgeLock && sensitiveMaterial(value))
+    if(!this.edgeLock && (sensitiveMaterial(value) || (this.words.length && this.words.some(word=>JSON.stringify(value??'').toLowerCase().includes(word)))))
       this.edgeLock='检测到敏感内容，限定端侧处理';
   }
   async select(stage,payload={}, {signal,forceCloud=false,upgradeReason='',requiredOutputTokens}={}) {
     signal?.throwIfAborted();
     const eligible=location=>{
       const config=this.configFor(stage,location);
+      if(!config?.model)return false;
+      if(location==='edge' && ((this.mode==='edge'&&this.deviceOnly)||this.edgeLock) && !onDevice(config))return false;
       if(stage==='ocr'&&(config.supportsVision===false||config.localModelId||config.protocol==='native'))return false;
       if(stage==='html'&&(config.localModelId||config.protocol==='native'))return false;
       // Context is an estimate, and only enforced against an explicitly configured window.
@@ -166,15 +181,21 @@ export class InferenceRouter {
     let assessment={task:stage==='html'?'render':stage==='ocr'?'ocr':'unclassified',source:'fixed'};
     let location=this.mode,reason=this.mode==='cloud'?'用户选择全云端执行':'用户选择全端侧执行';
     this.protect(payload);
-    if(this.mode==='hybrid'&&!this.edgeLock&&this.checkNetwork){
+    if(this.mode!=='edge'&&!this.edgeLock&&this.checkNetwork){
       this.networkProbe??=reachable(this.cloud.baseUrl);
-      if(!await this.networkProbe)this.edgeLock='云端网络不可达，使用端侧';
+      if(!await this.networkProbe){
+        this.edgeLock='云端网络不可达，使用端侧';
+        this.offline?.();
+      }
       signal?.throwIfAborted();
     }
-    if(this.mode==='hybrid'&&this.edgeLock){
+    if(this.mode==='edge'&&this.deviceOnly&&!onDevice(this.configFor(stage,'edge'))) throw new Error('仅本地模式等待配置本机模型，请选择本地模型或 127.0.0.1 服务');
+    if(this.edgeLock){
       if(!eligible('edge'))throw new Error(this.edgeLock+'，端侧模型能力或上下文不足，未发送至云端');
       location='edge';reason=this.edgeLock;
       assessment.source='edge-only';
+    }else if(this.mode==='hybrid' && (payload.member?.route==='cloud'||this.preferCloud) && eligible('cloud')){
+      location='cloud';reason='角色偏好云端';
     }else if(this.mode==='hybrid') {
       const available=['edge','cloud'].filter(eligible);
       if(!available.length)throw new Error('候选模型不满足本步骤的模态、接口或配置的上下文窗口');
@@ -190,7 +211,7 @@ export class InferenceRouter {
       const edgeStats=this.memory.lookup(descriptor,this.configFor(stage,'edge'));
       const cloudStats=this.memory.lookup(descriptor,this.cloud);
       // Structural success is evidence of reliability, not factual correctness.
-      const semanticFit=assessment.source==='semantic'&&assessment.difficulty<=3&&!assessment.verification;
+      const semanticFit=assessment.source==='semantic'&&assessment.difficulty<=this.threshold&&!assessment.verification;
       const edgeReliable=(semanticFit||edgeStats.verifiedPassed>=3)&&(edgeStats.count<3||edgeStats.probability>=.8);
       location=forceCloud?'cloud':available.length===1?available[0]:assessment.correction||!edgeReliable?'cloud':'edge';
       reason=forceCloud?`端侧执行未通过校验，升级云端：${upgradeReason}`:
@@ -226,6 +247,7 @@ export class InferenceRouter {
       this.memory.add(selection.descriptor,selection.config,{success:true,elapsedMs:Date.now()-start,conversationId:this.conversationId});
       return result;
     }catch(error){
+      if(selection.location==='cloud'&&!selection.signal?.aborted && /连接失败|断开连接|连接中断|网络不可达|ECONN|ENETUNREACH|EHOSTUNREACH|ETIMEDOUT|fetch failed|socket hang up/i.test(error.message))this.offline?.();
       if(!selection.signal?.aborted&&!/abort|cancel/i.test(error.name+' '+error.message))this.memory.add(selection.descriptor,selection.config,
         {success:false,elapsedMs:Date.now()-start,conversationId:this.conversationId});
       throw error;
