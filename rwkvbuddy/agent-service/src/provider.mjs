@@ -154,6 +154,9 @@ export class Provider {
         }
         if (!response.ok) {
           await response.body?.cancel();
+          if (response.status === 503 && options.images?.length) {
+            throw Object.assign(new Error('视觉模型服务暂不可用（HTTP 503）。'), {code:'MODEL_UNAVAILABLE'});
+          }
           if (mode === 'chat' && jsonOutput && [400, 422].includes(response.status)) {
             throw new Error(`模型服务 HTTP ${response.status}：请检查服务是否支持 JSON 输出模式（response_format），以及模型名称、参数和上下文上限。`);
           }
@@ -174,7 +177,18 @@ export class Provider {
         const raw = line.trim().replace(/^data:\s*/, '');
         if (!raw || /^(?:event|id|retry):/.test(raw) || raw.startsWith(':') || raw === '[DONE]') return;
         const chunk = JSON.parse(raw);
-        if (chunk.error) throw new Error('模型服务返回错误');
+        if (chunk.error) {
+          // Never surface arbitrary server text: it can contain input data or credentials.
+          const detail = typeof chunk.error === 'string' ? chunk.error :
+            [chunk.error.code, chunk.error.type, chunk.error.message].filter(v=>typeof v==='string').join(' ');
+          if (/device[_ -]lost|unspecified launch failure|hipErrorLaunchFailure/i.test(detail)) {
+            throw Object.assign(new Error('模型推理的 GPU 设备失去响应，请等待服务恢复。'), {code:'MODEL_DEVICE_LOST'});
+          }
+          if (/out of memory|hipErrorOutOfMemory|insufficient (gpu )?memory/i.test(detail)) {
+            throw Object.assign(new Error('模型推理内存不足，请关闭其他占用显存的任务后重试。'), {code:'MODEL_OUT_OF_MEMORY'});
+          }
+          throw Object.assign(new Error('模型服务返回错误，请检查推理服务日志。'), {code:'MODEL_SERVER_ERROR'});
+        }
         const generation = metrics.update(chunk);
         let hasPiece = false;
         let hasReasoning = false;

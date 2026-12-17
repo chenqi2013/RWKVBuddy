@@ -807,6 +807,7 @@ class AgentController extends ChangeNotifier {
         'mode': 'rwkv',
         'persona': persona,
         'media': Json.from(mediaOptions),
+        if (pendingFiles.isNotEmpty && revision == null) 'newMediaInput': true,
         'question': question.trim(),
         'privateData': true,
         'responseLanguage': responseLanguage == 'auto'

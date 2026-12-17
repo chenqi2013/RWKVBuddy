@@ -757,7 +757,12 @@ class _WorkspacePageState extends State<WorkspacePage>
         final panel = DeliveryPanel(
           agent,
           () => setState(() => _deliveries = false),
-          key: ValueKey((agent.runId, _mediaPreview?['file']?['id'])),
+          key: ValueKey((
+            agent.run?['media'] == null
+                ? agent.runId
+                : agent.run?['conversationId'] ?? agent.runId,
+            _mediaPreview,
+          )),
           initialMedia: _mediaPreview?['owner'] == agent.runId
               ? _mediaPreview
               : null,
@@ -1597,6 +1602,7 @@ class _WorkspacePageState extends State<WorkspacePage>
       spacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
+        Text(tr('普通海报背景'), style: const TextStyle(fontSize: 12, color: muted)),
         DropdownButton<String>(
           key: const Key('poster-model'),
           isDense: true,
@@ -1626,7 +1632,7 @@ class _WorkspacePageState extends State<WorkspacePage>
         ),
         if (actual != 'qwen')
           Tooltip(
-            message: tr('仅调整背景分辨率。商品原帧与文字按 1080 × 1440 海报排版。'),
+            message: tr('提高普通海报背景或重绘主图的分辨率，海报按 1080 × 1440 排版。'),
             child: FilterChip(
               label: Text(tr('高清背景'), style: const TextStyle(fontSize: 12)),
               visualDensity: VisualDensity.compact,
@@ -1673,6 +1679,12 @@ class _WorkspacePageState extends State<WorkspacePage>
                   },
           ),
         if (agent.mediaOptions['poster'] == true) _posterSettings(),
+        if (agent.mediaOptions['poster'] == true ||
+            agent.mediaOptions['cover'] == true)
+          Text(
+            tr('改画风或背景时使用 FLUX.2 Klein 重绘主图'),
+            style: const TextStyle(fontSize: 11, color: muted),
+          ),
         if (agent.mediaOptions['clip'] == true)
           DropdownButton<int>(
             value: agent.mediaOptions['seconds'],
@@ -2917,7 +2929,7 @@ class _WorkspacePageState extends State<WorkspacePage>
           '已保存新副本，可下载或继续要求修改。',
           style: TextStyle(fontSize: 11, color: muted),
         ),
-        for (final item in turn['deliverables'] as List)
+        for (final item in deliveryFiles(turn))
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: Icon(switch (item['format']) {
@@ -2930,7 +2942,7 @@ class _WorkspacePageState extends State<WorkspacePage>
               style: const TextStyle(fontSize: 12),
             ),
             subtitle: Text(
-              '${((item['bytes'] as num) / 1024).toStringAsFixed(1)} KB',
+              "${isVideoReference(turn, item) ? '${tr('仅供对照')} · ' : ''}${((item['bytes'] as num) / 1024).toStringAsFixed(1)} KB",
               style: const TextStyle(fontSize: 10),
             ),
             trailing: Row(

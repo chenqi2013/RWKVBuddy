@@ -126,7 +126,7 @@ export class AgentRun {
     this.htmlGenerator = this.htmlConfig ? options.htmlGenerator || new RwkvHtml(this.htmlConfig) : null;
     this.forceJsonOutput = false;
     this.state = {
-      ...(command.media?{media:command.media}:{}),
+      ...(command.media?{media:command.media,mediaParentId:command.mediaParent?.id||''}:{}),
       id: this.id, question: command.question.trim(), workspace: command.workspace || '',
       documentReader: documentReaderInfo(serviceRoot),
       sourceMode: ['files', 'text'].includes(command.sourceMode) ? command.sourceMode : 'directory', selectedFiles: command.sourceMode === 'files' ? command.selectedFiles : [], attachments: [], warnings: [],

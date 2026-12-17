@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rwkvbuddy/agent_controller.dart';
 import 'package:rwkvbuddy/main.dart';
+import 'package:rwkvbuddy/delivery_panel.dart';
 
 class AttachmentController extends AgentController {
   AttachmentController() : super(autoConnect: false);
@@ -18,6 +19,9 @@ class AttachmentController extends AgentController {
     }
   }
 
+  @override
+  Future<Json> artifact(Json options) async => {'text': options['fileId']};
+
   void finish(String id) {
     run = {
       'id': id,
@@ -31,6 +35,47 @@ class AttachmentController extends AgentController {
 }
 
 void main() {
+  testWidgets(
+    'open poster follows the next edit without showing stale artwork',
+    (tester) async {
+      final a = AttachmentController();
+      addTearDown(a.dispose);
+      Json poster(String id) => {
+        'id': id,
+        'name': '产品海报.png',
+        'format': 'png',
+        'bytes': 10,
+      };
+      final first = poster('old-poster');
+      a.run = {
+        'id': 'a',
+        'media': {'poster': true},
+        'status': 'completed',
+        'deliverables': [first],
+      };
+      Widget panel([Json? initial]) => MaterialApp(
+        home: Scaffold(body: DeliveryPanel(a, () {}, initialMedia: initial)),
+      );
+      await tester.pumpWidget(panel({'turn': a.run, 'file': first}));
+      await tester.pumpAndSettle();
+      expect(find.text('old-poster'), findsOneWidget);
+      a.run = {
+        'id': 'b',
+        'parentRunId': 'a',
+        'media': {'poster': true},
+        'status': 'running',
+        'deliverables': [],
+      };
+      await tester.pumpWidget(panel());
+      expect(find.text('old-poster'), findsNothing);
+      expect(find.text('等待本轮图片'), findsOneWidget);
+      a.run!['deliverables'] = [poster('new-poster')];
+      await tester.pumpWidget(panel());
+      await tester.pumpAndSettle();
+      expect(find.text('new-poster'), findsOneWidget);
+    },
+  );
+
   testWidgets(
     'video creator uses local vision and preserves the output choices for follow-ups',
     (tester) async {
@@ -58,6 +103,7 @@ void main() {
       await tester.pump();
       expect(a.pendingFiles, isEmpty);
       final cmd = a.commands.last;
+      expect(cmd['newMediaInput'], true);
       expect(cmd['routing']['mode'], 'edge');
       expect(cmd['routing']['deviceOnly'], true);
       expect(cmd['privateData'], true);
@@ -71,6 +117,7 @@ void main() {
       a.finish('video1');
       a.start('换简约风格');
       expect(a.commands.last['parentRunId'], 'video1');
+      expect(a.commands.last.containsKey('newMediaInput'), false);
       expect(a.commands.last['reuseInputs'], false);
       expect(a.commands.last['media']['poster'], false);
       a.finish('video2');

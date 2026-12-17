@@ -781,6 +781,12 @@ const labels = <String, List<String>>{
 };
 
 const desktopEnglish = <String, String>{
+  '普通海报背景': 'Poster background',
+  '改画风或背景时使用 FLUX.2 Klein 重绘主图': 'Style and background edits use FLUX.2 Klein',
+  '提高普通海报背景或重绘主图的分辨率，海报按 1080 × 1440 排版。':
+      'Increase background or artwork resolution. Posters are rendered at 1080 × 1440.',
+  '仅供对照': 'Original for comparison',
+  '等待本轮图片': 'Waiting for this version',
   "执行模型：": "Model · ",
   "导出讨论记录": "Export discussion",
   "公共资料准备": "Shared inputs",

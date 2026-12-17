@@ -54,6 +54,19 @@ Future<Json?> resolveArtifact(
   return result;
 }
 
+bool isVideoReference(Json turn, Json file) =>
+    turn['media'] != null &&
+    file['name'] == '视频原帧.png' &&
+    file['imported'] != true;
+
+Iterable<Json> deliveryFiles(Json turn) {
+  final files = (turn['deliverables'] as List? ?? []).cast<Json>();
+  if (turn['media'] == null) return files;
+  return files
+      .where((f) => !isVideoReference(turn, f))
+      .followedBy(files.where((f) => isVideoReference(turn, f)));
+}
+
 class DeliveryPanel extends StatefulWidget {
   const DeliveryPanel(this.agent, this.onClose, {super.key, this.initialMedia});
   final Json? initialMedia;
@@ -68,9 +81,38 @@ class _PanelState extends State<DeliveryPanel> {
   @override
   void initState() {
     super.initState();
+    _turnId = a.runId;
     final media = widget.initialMedia;
     if (media != null) {
       unawaited(command(media['turn'], media['file'], 'preview'));
+    }
+  }
+
+  late String _turnId;
+  String? _followName;
+  @override
+  void didUpdateWidget(covariant DeliveryPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final turn = a.run;
+    if (turn == null) return;
+    if (a.runId != _turnId) {
+      if (turn['parentRunId'] != _turnId || turn['media'] == null) {
+        _followName = null;
+      }
+      _turnId = a.runId;
+      selected = null;
+      preview = null;
+      info = _followName == null ? '' : t('等待本轮图片');
+    }
+    if (_followName == null || selected != null) return;
+    final file = (turn['deliverables'] as List? ?? [])
+        .where((f) => f['name'] == _followName)
+        .firstOrNull;
+    if (file != null) {
+      unawaited(command(turn, Json.from(file), 'preview'));
+    } else if (turn['status'] != 'running') {
+      _followName = null;
+      info = '';
     }
   }
 
@@ -138,6 +180,13 @@ class _PanelState extends State<DeliveryPanel> {
       if (action == 'preview') {
         setState(() {
           selected = f!['id'];
+          _followName =
+              id == a.runId &&
+                  turn['media'] != null &&
+                  f['format'] == 'png' &&
+                  f['imported'] != true
+              ? f['name']
+              : null;
           preview = null;
           info = t('载入中');
         });
@@ -236,6 +285,7 @@ class _PanelState extends State<DeliveryPanel> {
                     ? () => setState(() {
                         preview = null;
                         selected = null;
+                        _followName = null;
                       })
                     : widget.onClose,
                 icon: Icon(preview == null ? Icons.close : Icons.arrow_back),
@@ -294,7 +344,7 @@ class _PanelState extends State<DeliveryPanel> {
                             ],
                           ),
                         ),
-                        for (final f in turn['deliverables'] ?? [])
+                        for (final f in deliveryFiles(turn))
                           Card(
                             child: ListTile(
                               title: Text(
@@ -303,7 +353,11 @@ class _PanelState extends State<DeliveryPanel> {
                                 overflow: TextOverflow.ellipsis,
                               ),
                               subtitle: Text(
-                                '${f["format"]} · V${i + 1} · ${t(f['imported'] == true ? '已导入' : '已生成')}',
+                                '${f["format"]} · V${i + 1} · ${t(isVideoReference(turn, f)
+                                    ? '仅供对照'
+                                    : f['imported'] == true
+                                    ? '已导入'
+                                    : '已生成')}',
                               ),
                               onTap: () => f['format'] == 'html'
                                   ? a.openHtml(turn['id'], f['id'])

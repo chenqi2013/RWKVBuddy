@@ -96,6 +96,12 @@ function checked(root,run,f){
   if(createHash('sha256').update(bytes).digest('hex')!==f.hash)throw Error('文件已更改，请使用原始版本');
   return {path,bytes};
 }
+// Reuse only the verified uncaptioned artwork from a previous run.
+export function artworkBytes(root,run,name){
+  if(!['视频原帧.png','创意主图.png'].includes(name))throw Error('无效的主图版本');
+  const f=run.deliverables.find(item=>item.name===name&&item.format==='png'&&!item.imported);
+  return checked(root,run,f).bytes;
+}
 // Only a user-chosen, completed image may be imported via the desktop file picker.
 export function attachImage(root,run,source){
   if(!/^[a-f0-9-]{36}$/.test(run.id)||run.status==='running')throw Error('请等待当前轮次结束');

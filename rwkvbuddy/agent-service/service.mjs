@@ -302,6 +302,7 @@ function processCommand(command) {
         if (active) throw new Error('已有任务运行中，请先取消或等待完成');
         if (typeof command.question !== 'string' || !command.question.trim() || command.question.length > 8000) throw new Error('请输入 1–8000 字的任务指令');
         if (command.routing?.deviceOnly && command.team?.members?.length<2)throw new Error('请选择 2–6 位专家');
+        delete command.mediaParent;
         if(command.revision){
           const original=savedRun(command.revision);
           if(!command.parentRunId || (original.conversationId||original.id)!==(savedRun(command.parentRunId).conversationId||command.parentRunId)) throw new Error('无效历史版本');
@@ -321,7 +322,19 @@ function processCommand(command) {
             if((command.takeover||command.pageOnly) && base.answer)command.pageSourceAnswer=base.answer;
           }
           if(parent.privateData)command.privateData=true;
-          command.context = conversationContext(parent, savedRun, command);
+          if(command.media){
+            // Replaying an edit starts from its input, not its already edited output.
+            const original=command.revision && savedRun(command.revision);
+            const baseId=original ? original.mediaParentId ?? original.parentRunId : parent.id;
+            const base=baseId===parent.id?parent:baseId && savedRun(baseId);
+            command.context=null;
+            if(!command.newMediaInput && base?.media && base.selectedFiles?.[0]===command.selectedFiles?.[0] &&
+                (base.conversationId||base.id)===(parent.conversationId||parent.id)){
+              command.context=conversationContext(base,savedRun,command);
+              command.mediaParent={id:base.id,artwork:base.artwork,
+                deliverables:base.deliverables?.filter(f=>!f.imported&&f.format==='png')||[]};
+            }
+          }else command.context = conversationContext(parent, savedRun, command);
           if(command.revision && command.team && command.retryRole)command.context={...command.context,discussion:[]};
           command.conversationId = parent.conversationId || parent.id;
           if (command.reuseInputs) {
