@@ -659,6 +659,7 @@ class AgentController extends ChangeNotifier {
     'seconds': 15,
   };
   Json mediaOptions = Json.from(defaultMedia);
+  List<Json> posterModels = [];
 
   Json? get mediaModel {
     final candidates = [config, ...connections].where(
@@ -1238,6 +1239,7 @@ class AgentController extends ChangeNotifier {
       case 'html.document.result':
         _requests.remove(payload['requestId'])?.complete(payload);
       case 'service.ready':
+        posterModels = _maps(payload['posterModels']);
         _historyVersion++;
         backendState = Map<String, dynamic>.from(
           payload['backend'] as Map? ?? {},

@@ -45,12 +45,22 @@ Windows / macOS 桌面文件助手。添加文件或选择资料目录，输入�
 
 从智能体中心选择“自媒体创作助手”，或在空白对话中直接添加一个 MP4、MOV、M4V、MKV 或 WebM 视频。视频仅在本机处理，原素材保持不变。发送时可以描述目标受众、风格或重点。每轮都生成画面分析与发布文案，额外成果由勾选项决定。
 
-- 智能封面从原片选帧，自动排版标题与副标题。产品海报用 Qwen-Image 生成背景，保留视频主图。预览后点击“双图对比”即可拖动查看原帧和成图。
+- 智能封面从原片选帧，自动排版标题与副标题。产品海报默认用本机的 Mage-Flow Turbo Q8 生成背景，保留视频主图。预览后点击“双图对比”即可拖动查看原帧和成图。
 - 自动剪辑根据画面排序选择不重叠的片段，按原时间顺序合成 H.264 MP4，有音轨时保留原声。可选 6、10、15、30、60 秒，原片较短时保留全片。点击“播放”调用系统播放器。
 - 画面理解等距抽取最多 10 帧，可能遗漏短暂事件。当前不转写语音，不按对白剪辑。追问时仍需原视频在原路径，点击“更换视频”可替换素材。
 - 在模型服务中配置支持多图的本机 Qwen4 聊天连接及密钥，地址需使用 127.0.0.1 或 localhost。即使选择云端路由，视频创作也只使用本机视觉模型。
 - 视频依赖 FFmpeg 和 FFprobe。将含 drawtext、libx264 和 AAC 的 Windows 版 `ffmpeg.exe` 与 `ffprobe.exe` 放到 `%USERPROFILE%\QwenImage\media-tools` 或 `agent-service\runtime`。本机验证使用 FFmpeg 9.1 和微软雅黑粗体。
-- 产品海报另需本机 Vulkan 版 `bin\sd-cli.exe`，以及 `models` 目录下的 `qwen-image-2512-Q4_K_M.gguf`、`Qwen2.5-VL-7B-Instruct.Q4_K_M.gguf`、`qwen_image_vae.safetensors`、`Qwen-Image-2512-Lightning-4steps-V1.0-bf16.safetensors`。以上路径相对于 `%USERPROFILE%\QwenImage`，可用环境变量 `RWKVBUDDY_IMAGE_DIR` 更改。模型和外部二进制文件不随源码分发。无生图环境时取消勾选“产品海报”即可。
+- 产品海报需要 Vulkan 版 `bin\sd-cli.exe`。模型根目录默认为 `%USERPROFILE%\QwenImage`，可以用 `RWKVBUDDY_IMAGE_DIR` 改为其他绝对路径。将下表对应的一整套权重放入根目录的 `models` 子目录。重启客户端后即可切换，自动模式按表中顺序选择首套文件齐全的模型。指定模型缺失时提示重选，不会自动联网。只做分析、封面或剪辑时可取消勾选产品海报。
+- 默认背景 576 × 768，勾选“高清背景”使用 768 × 1024。Qwen 保留原来的 768 × 1024 和 Lightning 参数。最终成图始终为 1080 × 1440，标题和原视频帧由 FFmpeg 单独合成。
+
+| 模型 | 主权重 | 文本编码器 | VAE / 附加权重 |
+|---|---|---|---|
+| Mage-Flow Turbo Q8 | `mage_flow_turbo_q8_0.gguf` | `Qwen3VL-4B-Instruct-Q4_K_M.gguf` | `mage_flow_vae_bf16.safetensors` |
+| Mage-Flow Turbo BF16 | `mage_flow_turbo_bf16.safetensors` | 同上 | 同上 |
+| FLUX.2 Klein 4B | `flux-2-klein-4b-Q8_0.gguf` | `Qwen3-4B-Q4_K_M.gguf` | `full_encoder_small_decoder.safetensors` |
+| Qwen-Image 2512 | `qwen-image-2512-Q4_K_M.gguf` | `Qwen2.5-VL-7B-Instruct.Q4_K_M.gguf` | `qwen_image_vae.safetensors` 和 `Qwen-Image-2512-Lightning-4steps-V1.0-bf16.safetensors` |
+
+新机器可先准备 [Windows Vulkan 版 stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp/releases/tag/master-1248-c48ce01)，在包含 pubspec.yaml 的 Flutter 工程目录运行 `powershell -File .\scripts\prepare-poster-models.ps1` 安装 Mage，附加 `-Model flux` 安装 FLUX。脚本校验下载的权重并保留已有模型。模型和外部二进制文件不随源码分发。
 
 ## 外部工具与安全确认
 

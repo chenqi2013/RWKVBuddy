@@ -82,6 +82,41 @@ void main() {
     },
   );
 
+  testWidgets(
+    'poster selection uses installed models and retains background size',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final a = AttachmentController()..connected = true;
+      addTearDown(a.dispose);
+      a.posterModels = [
+        {'id': 'mage', 'name': 'Mage-Flow Turbo Q8'},
+        {'id': 'flux', 'name': 'FLUX.2 Klein 4B'},
+        {'id': 'qwen', 'name': 'Qwen-Image 2512'},
+      ];
+      a.connections = [
+        {
+          'baseUrl': 'http://localhost:8041/v1',
+          'model': 'qwen4',
+          'protocol': 'chat',
+        },
+      ];
+      a.addFiles(['clip.mp4']);
+      await tester.pumpWidget(MyApp(controller: a));
+      expect(find.text('自动 · Mage-Flow Turbo Q8'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('poster-model')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('FLUX.2 Klein 4B').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('高清背景'));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('send-message')));
+      await tester.pump();
+      expect(a.commands.last['media']['posterModel'], 'flux');
+      expect(a.commands.last['media']['posterDetail'], true);
+    },
+  );
+
   test('video cannot go to remote endpoints or be mixed with documents', () {
     final a = AttachmentController()..connected = true;
     addTearDown(a.dispose);

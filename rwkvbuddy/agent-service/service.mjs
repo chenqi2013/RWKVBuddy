@@ -1,4 +1,5 @@
 import {artifact,attachImage} from './src/artifact-preview.mjs';
+import {posterModels} from './src/poster-models.mjs';
 import { isVideo,probeVideo } from './src/media-creator.mjs';
 import { inspectAttachment } from './src/attachments.mjs';
 import readline from 'node:readline';
@@ -463,7 +464,7 @@ process.on('SIGINT', () => { void shutdown(); });
 process.stdout.on('error', () => { void shutdown(); });
 send({ type: 'service.ready', payload: {
   protocolVersion: 1, sampleWorkspace: join(serviceRoot, 'fixtures'), dataRoot,
-  documentReader: documentReaderInfo(serviceRoot),
+  documentReader: documentReaderInfo(serviceRoot), posterModels:posterModels(),
   baseUrl: process.env.FOREMAN_BASE_URL || defaultConnection.baseUrl,
   model: process.env.FOREMAN_MODEL || defaultConnection.model,
   defaultConnection, hasEnvironmentCredentials: Boolean(process.env.FOREMAN_PASSWORD),

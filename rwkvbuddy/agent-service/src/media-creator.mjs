@@ -1,6 +1,6 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {homedir} from 'node:os';
+import {imageRoot, posterRequest, posterModels} from './poster-models.mjs';
 import {basename, extname, join, resolve} from 'node:path';
 import {existsSync} from 'node:fs';
 import {copyFile, lstat, mkdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
@@ -9,7 +9,6 @@ import {checkAbort, serviceRoot} from './runtime.mjs';
 import {onDevice} from './inference-routing.mjs';
 
 const exec = promisify(execFile);
-const imageRoot = process.env.RWKVBUDDY_IMAGE_DIR || join(homedir(),'QwenImage');
 const videoFormats = new Set(['.mp4','.mov','.m4v','.webm','.mkv']);
 export const isVideo = file => typeof file==='string' && videoFormats.has(extname(file).toLowerCase());
 
@@ -18,7 +17,7 @@ function executable(tool) {
   const paths = tool==='sd-cli' ? [join(imageRoot,'bin',binary)] :
     [join(serviceRoot,'runtime',binary), join(imageRoot,'media-tools',binary)];
   const found = paths.find(p=>existsSync(p));
-  if(!found) throw Error(tool==='sd-cli'?'未安装本机 Qwen-Image 引擎':'未安装 FFmpeg，请在 QwenImage/media-tools 中放置 ffmpeg 和 ffprobe');
+  if(!found) throw Error(tool==='sd-cli'?'未安装本机生图引擎 sd-cli':'未安装 FFmpeg，请在 QwenImage/media-tools 中放置 ffmpeg 和 ffprobe');
   return found;
 }
 
@@ -133,20 +132,16 @@ async function clip(work,signal,file,segments,audio){
   return result;
 }
 
-async function background(work,signal,plan) {
-  const models=join(imageRoot,'models');
-  const lora='Qwen-Image-2512-Lightning-4steps-V1.0-bf16';
-  const files=['qwen-image-2512-Q4_K_M.gguf','Qwen2.5-VL-7B-Instruct.Q4_K_M.gguf','qwen_image_vae.safetensors',lora+'.safetensors'];
-  if(!files.every(f=>existsSync(join(models,f))))throw Error('请先部署 Qwen-Image-2512 及 Lightning 权重');
-  const text='极简商业摄影棚场景，纯背景，'+plan.background+'。柔和自然光，干净高级，大面积留白，无商品，无字，无人。 <lora:'+lora+':1>';
-  await writeFile(join(work,'prompt.txt'),text);
+async function background(work,signal,plan,options) {
   const seed=Number.parseInt(randomUUID().slice(0,7),16);
-  const log=await invoke('sd-cli',['--diffusion-model',join(models,files[0]),'--llm',join(models,files[1]),
-    '--vae',join(models,files[2]),'--lora-model-dir',models,'--backend','vulkan0','--mmap','--attn-type','flash',
-    '--steps','4','--cfg-scale','1','--sampling-method','euler','--flow-shift','3','--prompt-file','prompt.txt',
-    '-W','768','-H','1024','-s',String(seed),'-o','background.png','-t','8'],work,signal,600000);
-  if(!existsSync(join(work,'background.png')))throw Error('Qwen-Image 未输出背景图 '+log.slice(-140));
-  return {seed,model:'Qwen-Image-2512',steps:4};
+  const {text,args,info}=posterRequest(plan.background,options,seed);
+  await writeFile(join(work,'prompt.txt'),text);
+  await invoke('sd-cli',args,work,signal,600000);
+  const png=await readFile(join(work,'background.png'));
+  if(png.length<24||png.subarray(0,8).toString('hex')!=='89504e470d0a1a0a'||
+    png.readUInt32BE(16)!==info.width||png.readUInt32BE(20)!==info.height)
+    throw Error(info.model+' 输出的背景图格式或尺寸异常');
+  return info;
 }
 
 async function compose(work,signal,plan,poster,vertical) {
@@ -236,12 +231,15 @@ export async function createMedia(run){
       await publish('clip.mp4','精彩剪辑.mp4');
       return result;
     });
-    if(options.poster&&original)await attempt('产品海报 · Qwen-Image',async()=>{
-      const generation=await background(work,signal,plan);
-      await compose(work,signal,plan,true,false);
-      await publish('poster.png','产品海报.png',original.id);
-      return generation;
-    });
+    if(options.poster&&original){
+      const selected=posterModels().find(p=>!options.posterModel||options.posterModel==='auto'||p.id===options.posterModel);
+      await attempt('产品海报 · '+(selected?.name??'检查本机模型'),async()=>{
+        const generation=await background(work,signal,plan,options);
+        await compose(work,signal,plan,true,false);
+        await publish('poster.png','产品海报.png',original.id);
+        return generation;
+      });
+    }
     checkAbort(signal);
     state.status=state.failedFiles?.length?'partial':'completed';
     if(state.failedFiles?.length)state.error=state.failedFiles.map(f=>f.name+'未完成，'+f.error).join('\n');

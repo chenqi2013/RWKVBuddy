@@ -1570,6 +1570,67 @@ class _WorkspacePageState extends State<WorkspacePage>
     ].join(' · ');
   }
 
+  Widget _posterSettings() {
+    final models = agent.posterModels;
+    if (models.isEmpty) {
+      return const Text(
+        '未检测到海报模型，可取消勾选产品海报',
+        style: TextStyle(fontSize: 12, color: muted),
+      );
+    }
+    final selected = agent.mediaOptions['posterModel'] ?? 'auto';
+    final available = models.any((model) => model['id'] == selected);
+    final actual = selected == 'auto' ? models.first['id'] : selected;
+    return Wrap(
+      spacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        DropdownButton<String>(
+          key: const Key('poster-model'),
+          isDense: true,
+          value: selected,
+          style: const TextStyle(fontSize: 12, color: ink),
+          items: [
+            DropdownMenuItem(
+              value: 'auto',
+              child: Text('自动 · ${models.first['name']}'),
+            ),
+            if (selected != 'auto' && !available)
+              DropdownMenuItem(
+                value: selected,
+                enabled: false,
+                child: const Text('模型不可用，请重选'),
+              ),
+            for (final model in models)
+              DropdownMenuItem(value: model['id'], child: Text(model['name'])),
+          ],
+          onChanged: agent.busy
+              ? null
+              : (id) {
+                  if (id == null) return;
+                  agent.mediaOptions['posterModel'] = id;
+                  agent.update();
+                },
+        ),
+        if (actual != 'qwen')
+          Tooltip(
+            message: '仅调整背景分辨率。商品原帧与文字按 1080 × 1440 海报排版。',
+            child: FilterChip(
+              label: const Text('高清背景', style: TextStyle(fontSize: 12)),
+              visualDensity: VisualDensity.compact,
+              selected: agent.mediaOptions['posterDetail'] == true,
+              onSelected: agent.busy
+                  ? null
+                  : (value) {
+                      agent.mediaOptions['posterDetail'] = value;
+                      agent.update();
+                    },
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _mediaControls() => Padding(
     padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
     child: Wrap(
@@ -1599,6 +1660,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                     agent.update();
                   },
           ),
+        if (agent.mediaOptions['poster'] == true) _posterSettings(),
         if (agent.mediaOptions['clip'] == true)
           DropdownButton<int>(
             value: agent.mediaOptions['seconds'],
