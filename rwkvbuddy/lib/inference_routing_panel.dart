@@ -141,7 +141,7 @@ class InferenceRoutingPanel extends StatelessWidget {
                     onPressed: () => showUsagePriceDialog(context, agent),
                     icon: const Icon(Icons.payments_outlined, size: 16),
                     label: Text(
-                      '${agent.cloudConnection!['model']} · ${ui(agent.uiLanguage, '参考单价')} · USD ${agent.referencePrice['inputPerMillion']} / ${agent.referencePrice['outputPerMillion']}',
+                      '${agent.cloudConnection!['model']} · ${ui(agent.uiLanguage, '参考单价')} · USD ${agent.referencePrice['inputPerMillion'] ?? '—'} / ${agent.referencePrice['outputPerMillion'] ?? '—'}',
                     ),
                   ),
                 Align(

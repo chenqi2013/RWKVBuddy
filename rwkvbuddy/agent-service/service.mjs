@@ -1,4 +1,6 @@
-import {artifact,attachImage} from './src/artifact-preview.mjs';
+import {onDevice} from './src/inference-routing.mjs';
+import {createHash} from 'node:crypto';
+import {artifact,attachImage,saveArtifact} from './src/artifact-preview.mjs';
 import {posterModels} from './src/poster-models.mjs';
 import { isVideo,probeVideo } from './src/media-creator.mjs';
 import { inspectAttachment } from './src/attachments.mjs';
@@ -107,8 +109,11 @@ function htmlDocument(state, fileId) {
   const stat = lstatSync(target);
   if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('网页文件无效');
   if (stat.size > 2 * 1024 * 1024) throw new Error('网页超过预览上限（2 MB），可下载后查看');
-  return { file, html: readFileSync(target, 'utf8') };
+  const data=readFileSync(target);
+  if(file.hash && createHash('sha256').update(data).digest('hex')!==file.hash)throw Error('文件已更改，请使用原始版本');
+  return { file, html: data.toString('utf8') };
 }
+let externalProbes=new AbortController();
 function processCommand(command) {
   if (shuttingDown) return;
   try {
@@ -119,12 +124,17 @@ function processCommand(command) {
         send({type:'exhibition.result',payload:{requestId:command.requestId,enabled:Boolean(demoRoot),runs:history(),error}});
         break;
       }
+      case 'probes.cancelExternal':
+        externalProbes.abort();
+        externalProbes=new AbortController();
+        break;
       case 'tools.test': {
         const requestId = command.requestId;
         void (async () => {
           let tools;
           try {
-            tools = new ExternalTools(command.options, AbortSignal.timeout(25000));
+            const timeout=AbortSignal.timeout(25000);
+            tools = new ExternalTools(command.options, command.options?.url ? AbortSignal.any([timeout,externalProbes.signal]) : timeout);
             const catalog = await tools.discover();
             send({type:'tools.result',payload:{requestId,ok:true,tools:catalog.map(tool=>tool.name)}});
           } catch (error) {
@@ -257,11 +267,13 @@ function processCommand(command) {
       }
       case 'connection.test': {
         const id = command.requestId;
+        const probeSignal=onDevice(command.config)&&command.config?.executionLocation!=='cloud'?new AbortController().signal:externalProbes.signal;
+        const deadline=ms=>AbortSignal.any([probeSignal,AbortSignal.timeout(ms)]);
         void (async () => {
           try {
             const start = Date.now();
             if (command.config?.workerBatch === true && command.generate) {
-              await new RwkvHtml(command.config).generate('制作连接测试页面', '连接测试成功。', AbortSignal.timeout(180000));
+              await new RwkvHtml(command.config).generate('制作连接测试页面', '连接测试成功。', deadline(180000));
               send({ type: 'connection.result', payload: { requestId: id, ok: true, generation: true, latencyMs: Date.now() - start,
                 summary: 'RWKV 网页生成测试通过，已收到完整 HTML' } });
               return;
@@ -271,14 +283,14 @@ function processCommand(command) {
             if (command.generate) {
               const provider = new Provider({ ...command.config, maxTokens: 256 }, new Pool(1), localModels);
               const answer = await provider.generate('连接测试。仅返回 {"ok":true}。', {},
-                AbortSignal.timeout(command.config?.inferenceMode === 'local' ? 120000 : 20000));
+                deadline(command.config?.inferenceMode === 'local' ? 120000 : 20000));
               if (answer.ok !== true) throw new Error('服务已响应，但生成测试未返回预期的 JSON');
               send({ type: 'connection.result', payload: { requestId: id, ok: true, generation: true,
                 latencyMs: Date.now() - start, summary: '生成测试通过，服务已返回有效回答' } });
             } else {
               const result = command.config?.localModelId
                 ? { models: [command.config.model], summary: '本地原生模型已就绪' }
-                : await listModels(command.config);
+                : await listModels(command.config,probeSignal);
               send({ type: 'connection.result', payload: { requestId: id, ok: true, ...result } });
             }
           } catch (error) { send({ type: 'connection.result', payload: { requestId: id, ok: false, summary: error.message } }); }
@@ -300,12 +312,13 @@ function processCommand(command) {
         }
         if (command.parentRunId) {
           const parent = savedRun(command.parentRunId);
-          if(command.takeover || command.pageOnly || command.retryRole || (command.routing?.deviceOnly && command.team && /(?:^|\s)@/.test(command.question))) {
-            if(parent.team && command.team && parent.team.members.map(m=>m.id).join(',')===command.team.members.map(m=>m.id).join(',')){
-              command.resumeTeam=parent;
-              if(command.retryRole && !parent.team.members.some(m=>m.id===command.retryRole))throw new Error('专家已变更');
+          if(command.takeover || command.pageOnly || command.retryRole || (command.routing?.deviceOnly && command.team && /(?:^|\s)@(?!全体(?:\s|[，。！？、:：;；]|$))/u.test(command.question))) {
+            const base = command.revision ? savedRun(command.revision) : parent;
+            if(base.team && command.team && base.team.members.map(m=>m.id).join(',')===command.team.members.map(m=>m.id).join(',')){
+              command.resumeTeam=base;
             }
-            if((command.takeover||command.pageOnly) && parent.answer)command.pageSourceAnswer=parent.answer;
+            if(command.retryRole && !command.resumeTeam?.messages?.some(m=>m.roleId===command.retryRole && m.roleId!=='host' && m.status==='failed'))throw new Error('未找到需要重试的失败专家');
+            if((command.takeover||command.pageOnly) && base.answer)command.pageSourceAnswer=base.answer;
           }
           if(parent.privateData)command.privateData=true;
           command.context = conversationContext(parent, savedRun, command);
@@ -356,7 +369,7 @@ function processCommand(command) {
         if (!state.answer?.trim() || state.status === 'running') throw new Error('分析尚未完成');
         if (!command.htmlConfig?.model) throw new Error('请先配置 RWKV 网页模型');
         workerEndpoint(command.htmlConfig);
-        active = AgentRun.resumeHtml(state, join(dataRoot, state.id), send, command.htmlConfig, { config: command.config, routing: command.routing, htmlPageCount: command.htmlPageCount,htmlMaxCharacters:command.htmlMaxCharacters,htmlBindData:command.htmlBindData, nativeModels: localModels });
+        active = AgentRun.resumeHtml(state, join(dataRoot, state.id), send, command.htmlConfig, { price: command.price, config: command.config, routing: command.routing, htmlPageCount: command.htmlPageCount,htmlMaxCharacters:command.htmlMaxCharacters,htmlBindData:command.htmlBindData, nativeModels: localModels });
         activePromise = active.retryHtml().catch(error => send({ type: 'service.error', payload: { message: error.message } })).finally(() => {
           active = null; activePromise = null; send({ type: 'history', payload: { runs: history() } });
         });
@@ -402,7 +415,6 @@ function processCommand(command) {
         const run = savedRun(command.runId);
         const file = run.deliverables?.find((item) => item.id === command.fileId);
         if (!file) throw new Error('找不到该成果文件');
-        const source = join(dataRoot, run.id, 'outputs', file.name);
         const target = resolve(command.path || '');
         if (extname(target).toLowerCase() !== extname(file.name).toLowerCase()) throw new Error('保存格式必须与成果文件一致');
         const inside = relative(resolve(dataRoot), target);
@@ -410,7 +422,8 @@ function processCommand(command) {
           throw new Error('请将文件保存到任务数据目录之外');
         }
         mkdirSync(dirname(target), { recursive: true });
-        copyFileSync(source, target);
+        const result=saveArtifact(dataRoot,run,file,{directory:dirname(target),name:basename(target)});
+        if(result.exists)throw new Error('同名文件已存在，请选择其他名称');
         send({ type: 'file.exported', payload: { path: target } });
         break;
       }

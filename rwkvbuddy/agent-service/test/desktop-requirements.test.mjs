@@ -66,6 +66,9 @@ test('failures block dependent roles and host, local retry preserves independent
  }
  const [first,calls]=await execute();
  assert.deepEqual(calls.sort(),['a','b']);assert.equal(first.status,'partial');
+ assert.deepEqual(first.messages.find(m=>m.roleId==='c').blockedBy,['b']);
+ assert.deepEqual(first.messages.find(m=>m.roleId==='host').blockedBy,['b','c']);
+ assert.equal(first.messages.at(-1).status,'blocked');
  const [next,retries]=await execute(first);
  assert.deepEqual(retries,['b','c','host']);assert.equal(next.status,'completed');
  assert.equal(next.messages[0].reusedFrom,first.id);
@@ -118,4 +121,86 @@ test('user selected images are versioned with their turn and invalid images are 
  const state=JSON.parse(await readFile(join(root,id,'run.json')));
  assert.equal((await artifact(root,state,{fileId:file.id})).image,file.path);
  assert.throws(()=>attachImage(root,state,source),/已有/);
+});
+
+test('sequential retries do not run or summarize blocked experts',async t=>{
+ const root=await setup(t);
+ async function attempt(prev){
+   const calls=[];
+   const run=new AgentRun({...command,team:{...team,speakingMode:'sequential'},resumeTeam:prev,retryRole:prev?'b':undefined},root,()=>{});
+   run.router.provider('edge').generate=async(_,p)=>{
+     calls.push(p.member.id);
+     if(!prev&&p.member.id==='b')throw Error('failed');
+     return {answer:'ok'};
+   };
+   await run.execute();
+   return [run.state,calls];
+ }
+ const [first,calls]=await attempt();
+ assert.deepEqual(calls,['a','b']);
+ assert.deepEqual(first.messages.map(m=>m.status),['completed','failed','blocked','blocked']);
+ const [next,retry]=await attempt(first);
+ assert.deepEqual(retry,['b','c','host']);
+ assert.equal(next.status,'completed');
+ first.messages[0].status='failed';
+ const [blocked,skipped]=await attempt(first);
+ assert.deepEqual(skipped,[]);
+ assert.equal(blocked.status,'partial');
+ assert.equal(blocked.messages.at(-1).status,'blocked');
+});
+
+test('A4 Word and PDF use the same page breaks and preserve headings and original version',async t=>{
+ const root=await setup(t),id=randomUUID(),dir=join(root,id);
+ const content='# Sales\nA & B\n<!-- pagebreak -->\n## Next\n'+('Row 1\n'.repeat(60))+'End';
+ const {files}=await createDeliverables([{name:'memo.docx',content},{name:'memo.pdf',content}],dir,new AbortController().signal);
+ const xml=Buffer.from(unzipSync(await readFile(files[0].path))['word/document.xml']).toString();
+ assert.match(xml,/Heading2/);
+ assert.match(xml,/w:lineRule="exact"/);
+ assert.match(xml,/A &amp; B/);
+ assert.equal((xml.match(/<w:pageBreakBefore\/>/g)||[]).length,2);
+ for(const f of files){
+   const {pdf}=await artifact(root,{id,deliverables:files},{fileId:f.id});
+   assert.equal((String((await readFile(pdf)).toString('latin1')).match(/\/Type \/Page\b/g)||[]).length,3);
+ }
+ await writeFile(files[0].path,'tampered');
+ for(const action of ['preview','save','open'])await assert.rejects(artifact(root,{id,deliverables:files},{fileId:files[0].id,action,directory:root}),/版本/);
+});
+
+test('workbook preview reads cached formula values including zero, without running formulas',async t=>{
+ const {default:ExcelJS}=await import('exceljs');
+ const {createHash}=await import('node:crypto');
+ const root=await setup(t),id=randomUUID(),dir=join(root,id,'outputs');
+ await mkdir(dir,{recursive:true});
+ const wb=new ExcelJS.Workbook(),sheet=wb.addWorksheet('Totals');
+ sheet.getCell('A1').value={formula:'1-1',result:0};
+ sheet.getCell('B1').value={formula:'1+3',result:4};
+ sheet.getCell('C1').value={formula:'NOW()'};
+ const bytes=await wb.xlsx.writeBuffer();
+ const file={name:'test.xlsx',format:'xlsx',id:'test',hash:createHash('sha256').update(bytes).digest('hex')};
+ await writeFile(join(dir,file.name),bytes);
+ const view=await artifact(root,{id,deliverables:[file]},{fileId:file.id});
+ assert.deepEqual(view.sheets[0].rows[0],['0','4','无缓存计算值']);
+});
+
+test('directed revision retains unrelated work and refreshes reverse-order downstream dependencies',async t=>{
+ const root=await setup(t);
+ const chain={...team,members:[{...members[2],dependsOn:['b']},{...members[1],dependsOn:['a']},members[0],{id:'d',name:'d',prompt:'继续'}]};
+ async function runOnce(previous){
+   const run=new AgentRun({...command,team:chain,question:previous?'@a 修改':'分析',resumeTeam:previous},root,()=>{});
+   const called=[];
+   run.router.provider('edge').generate=async(_,p)=>{
+     called.push(p.member.id);
+     return {answer:p.member.id+(previous?'v2':'v1')};
+   };
+   await run.execute();
+   assert.equal(run.state.status,'completed',run.state.error);
+   return [run.state,called];
+ }
+ const [first]=await runOnce();
+ const [next,calls]=await runOnce(first);
+ assert.deepEqual(calls,['a','b','c','host']);
+ assert.equal(next.messages.find(m=>m.roleId==='d').reusedFrom,first.id);
+ assert.equal(next.messages.find(m=>m.roleId==='d').content,'dv1');
+ assert.equal(next.answer,'hostv2');
+ assert.equal(first.answer,'hostv1');
 });

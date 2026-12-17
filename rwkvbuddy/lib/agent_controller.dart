@@ -13,7 +13,7 @@ const htmlCharacterLimits = [8000, 12000, 16000, 24000];
 const defaultHtmlMaxCharacters = 8000;
 const htmlLengthPolicyVersion = 2;
 
-// Public reference rates checked on 2026-12-02. Use the off-peak, cache-miss
+// Public reference rates checked on 2026-12-17. Use the off-peak, cache-miss
 // rates explicitly; this is a comparison baseline, not the connected API bill.
 // https://api-docs.deepseek.com/quick_start/pricing/
 const defaultUsageComparison = <String, dynamic>{
@@ -21,8 +21,37 @@ const defaultUsageComparison = <String, dynamic>{
   'inputPerMillion': 0.15,
   'outputPerMillion': 0.60,
   'selfHosted': false,
-  'pricingCheckedOn': '2026-12-02',
+  'pricingCheckedOn': '2026-12-17',
 };
+
+// Reference snapshots, USD per million. Match exact API model IDs only.
+Json? officialReferencePrice(String model) {
+  switch (model.trim().toLowerCase()) {
+    case '':
+    case 'deepseek-flash':
+    case 'deepseek-v4-flash':
+    case 'deepseek-v4-flash-vision-exp':
+      return {...defaultUsageComparison};
+    case 'deepseek-v4-pro':
+      return {
+        ...defaultUsageComparison,
+        'name': 'DeepSeek V4 Pro（非高峰、未缓存）',
+        'inputPerMillion': 0.66,
+        'outputPerMillion': 1.98,
+      };
+    // https://developers.openai.com/api/docs/models/gpt-4.1-mini
+    case 'gpt-4.1-mini':
+    case 'gpt-4.1-mini-2025-04-14':
+      return {
+        ...defaultUsageComparison,
+        'name': 'GPT-4.1 mini (standard, uncached)',
+        'inputPerMillion': 0.40,
+        'outputPerMillion': 1.60,
+      };
+    default:
+      return null;
+  }
+}
 
 Json resolveUsageComparison(Json value) {
   final input = value['inputPerMillion'];
@@ -195,7 +224,66 @@ class AgentController extends ChangeNotifier {
     }
   }
 
+  String? _standbyKey, _standbyStatus, _standbyCheck;
+  String get localStandbyStatus {
+    if (!connected || !localProfile(config)) return '未就绪';
+    if (config['localModelId'] != null) {
+      if (localModelState['modelId'] != config['localModelId']) return '未就绪';
+      return localModelState['status'] == 'ready'
+          ? '就绪'
+          : localModelState['status'] == 'loading'
+          ? '加载中'
+          : '未就绪';
+    }
+    if (config['managedGufo'] == true) {
+      return backendState['status'] == 'ready'
+          ? '就绪'
+          : backendState['status'] == 'loading'
+          ? '加载中'
+          : '未就绪';
+    }
+    return _standbyKey == _modelKey(config)
+        ? _standbyStatus ?? '未就绪'
+        : '本地状态未检测';
+  }
+
+  Future<void> _checkStandby() async {
+    if (!localProfile(config) ||
+        config['localModelId'] != null ||
+        config['managedGufo'] == true ||
+        _process == null) {
+      return;
+    }
+    final key = _modelKey(config);
+    if (_standbyCheck == key) return;
+    _standbyCheck = key;
+    try {
+      final result = await testConnection({...config});
+      if (_disposed ||
+          !connected ||
+          inferenceRoute != 'cloud' ||
+          key != _modelKey(config)) {
+        return;
+      }
+      _standbyKey = key;
+      _standbyStatus =
+          result['ok'] == true &&
+              (result['models'] as List? ?? []).contains(config['model'])
+          ? 'API 可达，推理待验证'
+          : '未就绪';
+      update();
+    } finally {
+      if (_standbyCheck == key) _standbyCheck = null;
+    }
+  }
+
   Future<void> refreshModelConnection() async {
+    if (inferenceRoute == 'cloud' &&
+        connected &&
+        mode == 'rwkv' &&
+        !_disposed) {
+      unawaited(_checkStandby());
+    }
     if (inferenceRoute != 'cloud' &&
         (connectionExecutionLocation(config) != 'edge' ||
             (inferenceRoute == 'edge' && !localProfile(config)))) {
@@ -240,12 +328,26 @@ class AgentController extends ChangeNotifier {
   bool recovered = false,
       takingOver = false,
       probing = false,
-      _lostInterface = false;
+      _lostInterface = false,
+      _recoverCloud = false;
   String? retryRole, revision;
   bool pageOnly = false;
   Json get projectSettings => Json.from(projects[projectRoot] ?? {});
-  Json get referencePrice =>
-      Json.from(prices[cloudConnectionId] ?? usageComparison);
+  String get comparisonModel => '${cloudConnection?['model'] ?? ''}'.trim();
+  String get _comparisonKey => jsonEncode([cloudConnectionId, comparisonModel]);
+  Json get referencePrice => Json.from(usageComparison);
+
+  void _loadComparison() {
+    // Migrate legacy connection-only prices once, before any model change.
+    final legacy = prices.remove(cloudConnectionId);
+    if (legacy is Map) prices.putIfAbsent(_comparisonKey, () => legacy);
+    usageComparison = Json.from(
+      prices[_comparisonKey] ??
+          officialReferencePrice(comparisonModel) ??
+          {'name': comparisonModel},
+    );
+  }
+
   bool get showBanner => policies['banner'] != false;
   bool get isolatedPreview =>
       inferenceRoute == 'edge' ||
@@ -292,8 +394,10 @@ class AgentController extends ChangeNotifier {
     if (offline) {
       recovered = false;
       banner = '网络不可用，已由本机接管。未就绪的步骤将保留待处理。';
-      setInferenceRoute('edge');
+      _recoverCloud = inferenceRoute != 'edge';
+      setInferenceRoute('edge', automatic: true);
     } else if (wasOffline) {
+      _recoverCloud = false;
       recovered = true;
       banner = '网络已恢复，仍在本机处理。';
     }
@@ -312,7 +416,12 @@ class AgentController extends ChangeNotifier {
         return;
       }
       final url = Uri.tryParse('${cloudConnection?['baseUrl']}');
-      if (route == 'edge' || url == null || url.host.isEmpty) {
+      if (route != inferenceRoute) return;
+      // Automatic fallback may test TCP reachability, never replay work or send credentials.
+      // An explicit device-only lock suppresses even these probes.
+      if ((route == 'edge' && !_recoverCloud) ||
+          url == null ||
+          url.host.isEmpty) {
         if (!offline || _lostInterface) networkChange('local');
         _lostInterface = false;
         return;
@@ -324,10 +433,12 @@ class AgentController extends ChangeNotifier {
         timeout: const Duration(seconds: 2),
       );
       socket.destroy();
-      if (inferenceRoute == route)
+      if (inferenceRoute == route && (route != 'edge' || _recoverCloud)) {
         networkChange(sw.elapsedMilliseconds > 650 ? 'weak' : 'online');
+      }
     } on SocketException {
-      if (inferenceRoute == route) networkChange('offline');
+      if (inferenceRoute == route && (route != 'edge' || _recoverCloud))
+        networkChange('offline');
     } finally {
       probing = false;
     }
@@ -510,12 +621,17 @@ class AgentController extends ChangeNotifier {
     if (inferenceRoute != 'cloud' && htmlConnection != null)
       'edgeHtml': htmlConnection,
   };
-  void setInferenceRoute(String value) {
+  void setInferenceRoute(String value, {bool automatic = false}) {
     if (!['edge', 'cloud', 'hybrid'].contains(value) ||
-        (offline && value == 'cloud'))
+        (offline && value == 'cloud')) {
       return;
+    }
+    if (!automatic) _recoverCloud = false;
     if (value == 'edge') {
       useMcp = false;
+      if (_process != null && connected) {
+        send({'type': 'probes.cancelExternal'});
+      }
       if (busy &&
           (run?['routing']?['mode'] ?? inferenceRoute) != 'edge' &&
           !takingOver) {
@@ -546,7 +662,7 @@ class AgentController extends ChangeNotifier {
   void setCloudConnection(String id) {
     if (busy) return;
     cloudConnectionId = id;
-    usageComparison = Json.from(prices[id] ?? defaultUsageComparison);
+    _loadComparison();
     update();
     unawaited(savePreferences());
   }
@@ -640,7 +756,7 @@ class AgentController extends ChangeNotifier {
 
   void setUsageComparison(Json value) {
     usageComparison = resolveUsageComparison(value);
-    prices[cloudConnectionId] = usageComparison;
+    prices[_comparisonKey] = usageComparison;
     update();
     unawaited(savePreferences());
   }
@@ -1390,8 +1506,10 @@ class AgentController extends ChangeNotifier {
         if (event['type'] == 'trace.finished' &&
             event['runId'] == runId &&
             trace['kind'] == 'model' &&
-            (inferenceRoute != 'hybrid' ||
-                trace['name'] == taskConfig['model']) &&
+            (trace['location'] == null ||
+                trace['location'] ==
+                    (inferenceRoute == 'cloud' ? 'cloud' : 'edge')) &&
+            (trace['name'] == null || trace['name'] == taskConfig['model']) &&
             mode == 'rwkv') {
           if (trace['status'] == 'completed') {
             _setModelSuccess();
@@ -1564,10 +1682,18 @@ class AgentController extends ChangeNotifier {
   void start(String question) => startManaged(question, null);
   void startManaged(String question, Json? managedTeam) {
     if (busy || switchingExhibition || question.trim().isEmpty) return;
-    if ((inferenceRoute == 'edge' ||
-            protectedReason.isNotEmpty ||
-            privateData) &&
-        useMcp) {
+    final members =
+        (managedTeam ?? (groupChat ? team : null))?['members'] as List? ?? [];
+    final localRole =
+        members.any((m) => m['route'] == 'edge') ||
+        (managedTeam == null && !groupChat && persona?['route'] == 'edge');
+    final locked =
+        protectedReason.isNotEmpty ||
+        privateData ||
+        run?['privateData'] == true ||
+        localRole;
+    final forceDevice = locked && inferenceRoute != 'edge';
+    if ((inferenceRoute == 'edge' || locked) && useMcp) {
       error = '仅本地模式禁止外部插件';
       update();
       return;
@@ -1586,18 +1712,37 @@ class AgentController extends ChangeNotifier {
       update();
       return;
     }
-    if ((privateData || run?['privateData'] == true) &&
-        inferenceRoute == 'cloud') {
-      error = '敏感会话不能使用云端模型，请切换端侧';
-      update();
-      return;
-    }
+    // Apply the stricter policy before validating cloud credentials. Keep the
+    // user's global selection unchanged for other conversations.
+    final primary = forceDevice ? config : taskConfig;
+    final render = forceDevice
+        ? (workerConnection ??
+              (config['protocol'] == 'chat' && config['localModelId'] == null
+                  ? {...config, 'htmlTransport': 'openai-chat'}
+                  : null))
+        : htmlConnection;
+    final routing = forceDevice
+        ? <String, dynamic>{
+            ...routingCommand,
+            'mode': 'edge',
+            'checkNetwork': false,
+            'privateData': true,
+            'lockReason': protectedReason.isNotEmpty
+                ? protectedReason
+                : localRole
+                ? '仅本地角色及其依赖内容'
+                : '敏感会话仅限本机处理',
+            'edgeHtml': ?render,
+          }
+        : routingCommand;
+    if (forceDevice) routing.remove('cloud');
     if ((persona != null || useFolder || useMcp) && mode != 'rwkv') {
       error = '请先在模型服务中启用推理模型';
       update();
       return;
     }
     if (mode == 'rwkv' &&
+        !forceDevice &&
         inferenceRoute != 'edge' &&
         (cloudConnection == null ||
             (cloudConnection!['apiKey'] as String? ?? '').isEmpty)) {
@@ -1606,21 +1751,21 @@ class AgentController extends ChangeNotifier {
       return;
     }
     if (mode == 'rwkv' &&
-        inferenceRoute != 'cloud' &&
+        (forceDevice || inferenceRoute != 'cloud') &&
         connectionExecutionLocation(config) != 'edge') {
       error = '全端侧或端云混合需要先选择本机或局域网的端侧主模型';
       update();
       return;
     }
-    if (delegateToRwkv && (mode != 'rwkv' || htmlConnection == null)) {
+    if (delegateToRwkv && (mode != 'rwkv' || render == null)) {
       error = '请先启用主模型，并在模型服务中配置 RWKV 网页生成连接';
       update();
       return;
     }
-    if (taskConfig['localModelId'] != null &&
+    if (primary['localModelId'] != null &&
         mode == 'rwkv' &&
         (localModelState['status'] != 'ready' ||
-            localModelState['modelId'] != taskConfig['localModelId'])) {
+            localModelState['modelId'] != primary['localModelId'])) {
       error = '请在“模型服务 → 本地模型”中加载此模型后再使用';
       update();
       return;
@@ -1648,7 +1793,7 @@ class AgentController extends ChangeNotifier {
     send({
       'type': 'run',
       if (exhibition) 'exhibition': true,
-      if (privateData || run?['privateData'] == true) 'privateData': true,
+      if (locked) 'privateData': true,
       'responseLanguage': responseLanguage == 'auto'
           ? uiLanguage
           : responseLanguage,
@@ -1679,9 +1824,9 @@ class AgentController extends ChangeNotifier {
           if (useMcp) 'url': toolUrl,
           if (useMcp && toolToken.isNotEmpty) 'token': toolToken,
         },
-      'config': taskConfig,
-      if (mode == 'rwkv') 'routing': routingCommand,
-      if (delegateToRwkv) 'htmlConfig': htmlConnection,
+      'config': primary,
+      if (mode == 'rwkv') 'routing': routing,
+      if (delegateToRwkv) 'htmlConfig': render,
       if (delegateToRwkv) 'htmlPageCount': htmlPageCount,
       if (delegateToRwkv) 'htmlMaxCharacters': htmlMaxCharacters,
       if (delegateToRwkv) 'htmlBindData': htmlBindData,
@@ -1711,6 +1856,7 @@ class AgentController extends ChangeNotifier {
     error = '';
     send({
       'type': 'html.retry',
+      'price': referencePrice,
       'runId': runId,
       'htmlConfig': htmlConnection,
       'routing': routingCommand,
@@ -1857,7 +2003,7 @@ class AgentController extends ChangeNotifier {
     unawaited(savePreferences());
   }
 
-  void addFiles(Iterable<String> paths) {
+  void addFiles(Iterable<String> paths, {Json? inspected}) {
     if (busy) return;
     final added = List<String>.from(paths);
     if (added.isEmpty) return;
@@ -1891,18 +2037,27 @@ class AgentController extends ChangeNotifier {
       final key = _fileKey(path);
       if (seen.add(key)) next.add(path);
     }
-    if (next.length > 10) {
+    final pendingKeys = [...pendingFiles, ...added].map(_fileKey).toSet();
+    if (pendingKeys.length > 10) {
       error = '每次最多添加 10 个文件，请移除部分文件后重试';
       update();
       return;
     }
     if (next.isEmpty) return;
-    final pendingKeys = [...pendingFiles, ...added].map(_fileKey).toSet();
+    if (next.length > 10) {
+      // Preserve history on disk but keep this turn's input snapshot within the parser limit.
+      next.removeWhere((p) => !pendingKeys.contains(_fileKey(p)));
+      notice = '本轮仅解析新添加的附件，之前的文件和分析保留在历史轮次中';
+    }
     pendingFiles = next
         .where((path) => pendingKeys.contains(_fileKey(path)))
         .toList();
     selectedFiles = next;
     for (final path in added) {
+      if (inspected?[path] is Map && inspected?[path]['state'] != '待解析') {
+        inspections[path] = inspected![path];
+        continue;
+      }
       inspections[path] = {'state': '待解析'};
       inspectFile(path);
     }
@@ -2114,14 +2269,14 @@ class AgentController extends ChangeNotifier {
         return;
       }
       cloudConnectionId = id;
-      usageComparison = Json.from(prices[id] ?? defaultUsageComparison);
+      _loadComparison();
       inferenceRoute = 'cloud';
       mode = 'rwkv';
       update();
       unawaited(savePreferences());
       return;
     }
-    if (inferenceRoute == 'cloud') inferenceRoute = 'edge';
+    if (inferenceRoute == 'cloud') setInferenceRoute('edge');
     activeConnectionId = id;
     config = {...profile};
     mode = 'rwkv';
@@ -2145,10 +2300,11 @@ class AgentController extends ChangeNotifier {
     } else {
       connections[index] = value;
     }
+    if (!activate && id == cloudConnectionId) _loadComparison();
     if (activate) {
       if (value['executionLocation'] == 'cloud') {
         cloudConnectionId = id;
-        usageComparison = Json.from(prices[id] ?? defaultUsageComparison);
+        _loadComparison();
         if (!offline) inferenceRoute = 'cloud';
       } else {
         activeConnectionId = id;
@@ -2183,15 +2339,14 @@ class AgentController extends ChangeNotifier {
     if (busy || exhibition) return;
     connections.removeWhere((item) => item['id'] == id);
     prices.remove(id);
+    prices.removeWhere((key, _) => key.startsWith('[${jsonEncode(id)},'));
     if (cloudConnectionId == id) {
       cloudConnectionId =
           connections
               .where((item) => item['executionLocation'] == 'cloud')
               .firstOrNull?['id'] ??
           '';
-      usageComparison = Json.from(
-        prices[cloudConnectionId] ?? defaultUsageComparison,
-      );
+      _loadComparison();
       if (cloudConnection == null) setInferenceRoute('edge');
     }
     try {
@@ -2253,9 +2408,9 @@ class AgentController extends ChangeNotifier {
           htmlMaxCharacters = defaultHtmlMaxCharacters;
         }
         workerConnectionId = saved['workerConnectionId'] as String? ?? '';
-        if (saved['usageComparison'] is Map) {
-          usageComparison = resolveUsageComparison(
-            Map<String, dynamic>.from(saved['usageComparison'] as Map),
+        if (saved['prices'] == null && saved['usageComparison'] is Map) {
+          prices[cloudConnectionId] = resolveUsageComparison(
+            Json.from(saved['usageComparison']),
           );
         }
         expertLibrary = _maps(saved['expertLibrary']);
@@ -2280,6 +2435,14 @@ class AgentController extends ChangeNotifier {
         }
         connections = _maps(saved['connections']);
         for (final profile in connections) {
+          final id = profile['id'];
+          if (prices[id] is Map) {
+            final legacy = prices.remove(id);
+            prices.putIfAbsent(
+              jsonEncode([id, '${profile['model'] ?? ''}'.trim()]),
+              () => legacy,
+            );
+          }
           if (profile['workerBatch'] == true) {
             profile['htmlRenderer'] = true;
             if (profile['name'] == 'RWKV 文字子任务') {
@@ -2305,6 +2468,7 @@ class AgentController extends ChangeNotifier {
             notice = '部分连接凭据无法从系统凭据库读取，请重新填写';
           }
         }
+        _loadComparison();
         activeConnectionId = saved['activeConnectionId'] as String? ?? '';
         if (connections.isEmpty &&
             (config['baseUrl'] as String? ?? '').isNotEmpty) {

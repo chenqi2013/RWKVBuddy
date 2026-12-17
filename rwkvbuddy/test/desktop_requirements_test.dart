@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -127,6 +130,175 @@ void main() {
       expect(a.pendingFiles.length, 9);
     },
   );
+  test('ten attachments per turn and no second inspection of group files', () {
+    final a = CaptureController()
+      ..exhibition = true
+      ..connected = true;
+    addTearDown(a.dispose);
+    final first = List.generate(10, (i) => 'first-$i.md');
+    final second = List.generate(10, (i) => 'second-$i.md');
+    a.addFiles(first);
+    a.start('第一轮');
+    expect(a.pendingFiles, isEmpty);
+    a.busy = false;
+    a.run = {'id': 'old', 'status': 'completed'};
+    a.addFiles(
+      second,
+      inspected: {
+        for (final p in second) p: {'state': '已就绪', 'size': 30},
+      },
+    );
+    expect(a.pendingFiles, second);
+    expect(a.inspections[second.first]['state'], '已就绪');
+    a.start('第二轮');
+    expect(a.commands.last['selectedFiles'], second);
+    expect(a.commands.last['parentRunId'], 'old');
+  });
+  test(
+    'missing rates preserve measured tokens, invalid rates never become savings',
+    () {
+      for (final price in [null, -1, double.nan, double.infinity]) {
+        final m = Meter()
+          ..add(
+            {'promptTokens': 6, 'completionTokens': 2},
+            {'inputPerMillion': price, 'outputPerMillion': 1},
+          );
+        expect(m.total, 8);
+        expect(m.amount, '不可计算');
+        expect(m.unknownTokens, 0);
+      }
+      expect(Ledger('en').label, contains('Estimated savings'));
+    },
+  );
+  test(
+    'cloud preference falls back before credentials for protected projects and roles',
+    () {
+      final a = CaptureController()
+        ..exhibition = true
+        ..mode = 'rwkv'
+        ..connected = true
+        ..inferenceRoute = 'cloud'
+        ..config = {
+          'model': 'local',
+          'protocol': 'chat',
+          'baseUrl': 'http://127.0.0.1:8041/v1',
+        };
+      addTearDown(a.dispose);
+      a.projectRoot = 'C:/private';
+      a.start('check project');
+      expect(a.commands.single['config']['model'], 'local');
+      expect(a.commands.single['routing']['mode'], 'edge');
+      expect(a.commands.single['routing'].containsKey('cloud'), isFalse);
+      expect(a.commands.single['routing']['lockReason'], contains('未授权'));
+      a.busy = false;
+      a.projectRoot = '';
+      a.persona = {'route': 'edge'};
+      a.start('private role');
+      expect(a.commands.last['routing']['lockReason'], contains('角色'));
+      expect(a.inferenceRoute, 'cloud');
+      expect(a.commands.last['privateData'], true);
+      a.config = {'model': 'x', 'localModelId': 'x'};
+      a.localModelState = {'status': 'ready', 'modelId': 'x'};
+      expect(a.localStandbyStatus, '就绪');
+      a.localModelState['modelId'] = 'another';
+      expect(a.localStandbyStatus, '未就绪');
+    },
+  );
+  test(
+    'automatic recovery checks TCP only and manual isolation suppresses probes',
+    () async {
+      final a = CaptureController()
+        ..exhibition = true
+        ..mode = 'rwkv'
+        ..connected = true
+        ..inferenceRoute = 'hybrid';
+      addTearDown(a.dispose);
+      final runtime = File('agent-service/runtime/node.exe');
+      final server =
+          await Process.start(await runtime.exists() ? runtime.path : 'node', [
+            '-e',
+            r'''
+const server=require('node:net').createServer(socket=>{
+  console.log('accepted');
+  socket.on('data',buffer=>console.log(buffer.length));
+  socket.on('error',()=>{});
+});
+server.listen(0,'127.0.0.1',()=>console.log(server.address().port));
+process.stdin.resume();process.stdin.on('end',()=>server.close());
+''',
+          ]);
+      addTearDown(() async {
+        await server.stdin.close();
+        await server.exitCode;
+      });
+      final port = Completer<String>();
+      final accepted = Completer<void>();
+      var accepts = 0;
+      final counts = <String>[];
+      server.stdout
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen((line) {
+            if (!port.isCompleted) {
+              port.complete(line);
+            } else if (line == 'accepted') {
+              accepts++;
+              if (!accepted.isCompleted) accepted.complete();
+            } else {
+              counts.add(line);
+            }
+          });
+      a.connections = [
+        {
+          'id': a.cloudConnectionId,
+          'model': 'test',
+          'baseUrl': 'http://127.0.0.1:${await port.future}/v1',
+        },
+      ];
+      a.networkChange('offline');
+      await a.probeNetwork();
+      expect(a.recovered, true);
+      await accepted.future.timeout(const Duration(seconds: 3));
+      expect(a.inferenceRoute, 'edge');
+      expect(accepts, 1);
+      expect(counts, isEmpty);
+      expect(a.commands, isEmpty);
+      a.setInferenceRoute('hybrid');
+      a.networkChange('offline');
+      a.setInferenceRoute('edge');
+      await a.probeNetwork();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(accepts, 1);
+    },
+  );
+  test(
+    'retry costs use each call snapshot even after reopening the cost center',
+    () {
+      final data = <String, dynamic>{
+        'id': 'run',
+        'routing': {
+          'price': {'inputPerMillion': 1, 'outputPerMillion': 1},
+        },
+        'traces': [
+          for (final i in [1, 2])
+            {
+              'id': 't$i',
+              'location': 'edge',
+              'kind': 'html',
+              'name': 'page',
+              if (i == 2)
+                'price': {'inputPerMillion': 4, 'outputPerMillion': 4},
+              'generation': {'promptTokens': 1000000, 'completionTokens': 0},
+            },
+        ],
+      };
+      final ledger = Ledger()
+        ..add(bill(data))
+        ..add(data);
+      expect(ledger.local.usd, 5);
+      expect(ledger.local.count, 2);
+    },
+  );
   testWidgets('English project and cost dialogs, preference follows language', (
     tester,
   ) async {
@@ -152,12 +324,19 @@ void main() {
     await tester.tap(find.text('Projects'));
     await tester.pumpAndSettle();
     expect(find.text('Select project folder'), findsOneWidget);
-    await tester.pumpWidget(MaterialApp(home: CostCenter(a)));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: CostCenter(a))));
     await tester.pumpAndSettle();
     expect(find.text('Usage and costs'), findsOneWidget);
     await tester.tap(find.text('Last 7 days'));
     await tester.pumpAndSettle();
     expect(find.text('No records'), findsOneWidget);
+    expect(
+      tester
+          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Last 7 days'))
+          .selected,
+      isTrue,
+    );
     a.start('Good morning');
     expect(a.commands.last['responseLanguage'], 'en');
   });

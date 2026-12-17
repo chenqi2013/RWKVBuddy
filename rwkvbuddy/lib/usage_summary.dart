@@ -58,7 +58,8 @@ class UsageSummary extends StatelessWidget {
       records,
       ocr: turn['ocrProgress']?['usage'] as Map?,
     );
-    final ledger = Ledger();
+    final ledger = Ledger(agent.uiLanguage);
+    String tx(String zh, String en) => agent.uiLanguage == 'en' ? en : zh;
     for (final r in [
       ...agent.turns,
       {...turn, 'traces': records},
@@ -97,7 +98,12 @@ class UsageSummary extends StatelessWidget {
               onTap: () => showDialog<void>(
                 context: context,
                 builder: (ctx) => AlertDialog(
-                  title: const Text('会话累计 · 按调用时参考价估算'),
+                  title: Text(
+                    tx(
+                      '会话累计 · 按调用时参考价估算',
+                      'Conversation totals at reference rates',
+                    ),
+                  ),
                   content: SizedBox(
                     width: 570,
                     child: SingleChildScrollView(
@@ -109,14 +115,19 @@ class UsageSummary extends StatelessWidget {
                   actions: [
                     TextButton(
                       onPressed: () => Navigator.pop(ctx),
-                      child: const Text('关闭'),
+                      child: Text(tx('关闭', 'Close')),
                     ),
                   ],
                 ),
               ),
               child: Tooltip(
                 key: ValueKey('usage-details-${turn['id']}'),
-                message: tracked ? '会话累计 · ${ledger.label}\n点击展开每轮明细' : details,
+                message: tracked
+                    ? tx(
+                        '会话累计 · ${ledger.label}\n点击展开每轮明细',
+                        '${ledger.label}\nOpen for details',
+                      )
+                    : details,
                 child: Align(
                   alignment: Alignment.centerLeft,
                   heightFactor: 1,
@@ -128,7 +139,7 @@ class UsageSummary extends StatelessWidget {
                       children: [
                         Text(
                           tracked
-                              ? '本地 ${ledger.local.tokens} tokens · 云端 ${ledger.cloud.tokens} tokens'
+                              ? '${ledger.t("本地")} ${ledger.tokensOf(ledger.local)} tokens · ${ledger.t("云端")} ${ledger.tokensOf(ledger.cloud)} tokens'
                               : '${usage.estimated ? '≈ ' : ''}${tokenCount(usage.total)} tokens',
                           key: ValueKey('usage-total-${turn['id']}'),
                           maxLines: 1,
@@ -137,7 +148,7 @@ class UsageSummary extends StatelessWidget {
                         const SizedBox(width: 10),
                         Text(
                           tracked
-                              ? '· 估算节省 ${ledger.saved}'
+                              ? '· ${ledger.t("估算节省")} ${ledger.saved}'
                               : configured
                               ? '· ${selfHosted ? '预计节省' : '参考费用'} $formattedAmount'
                               : '· 费用待设置',
@@ -162,7 +173,10 @@ class UsageSummary extends StatelessWidget {
             height: 28,
             child: IconButton(
               key: ValueKey('usage-edit-${turn['id']}'),
-              tooltip: configured ? '调整对比单价' : '设置费用对比',
+              tooltip: tx(
+                configured ? '调整对比单价' : '设置费用对比',
+                'Edit reference rates',
+              ),
               padding: EdgeInsets.zero,
               iconSize: 16,
               onPressed: () => showUsagePriceDialog(context, agent),
@@ -181,19 +195,31 @@ Future<void> showUsagePriceDialog(
 ) async {
   final result = await showDialog<Json>(
     context: context,
-    builder: (context) => _UsagePriceDialog(initial: agent.referencePrice),
+    builder: (context) => _UsagePriceDialog(
+      initial: agent.referencePrice,
+      model: agent.comparisonModel,
+      english: agent.uiLanguage == 'en',
+    ),
   );
   if (result != null) agent.setUsageComparison(result);
 }
 
 class _UsagePriceDialog extends StatefulWidget {
-  const _UsagePriceDialog({required this.initial});
+  const _UsagePriceDialog({
+    required this.initial,
+    required this.model,
+    required this.english,
+  });
+  final String model;
+  final bool english;
   final Json initial;
   @override
   State<_UsagePriceDialog> createState() => _UsagePriceDialogState();
 }
 
 class _UsagePriceDialogState extends State<_UsagePriceDialog> {
+  Json? get reference => officialReferencePrice(widget.model);
+  String tr(String zh, String en) => widget.english ? en : zh;
   late final name = TextEditingController(
     text: widget.initial['name'] as String? ?? '',
   );
@@ -216,7 +242,7 @@ class _UsagePriceDialogState extends State<_UsagePriceDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('费用对比单价'),
+    title: Text(tr('费用对比单价', 'Reference rates')),
     content: SizedBox(
       width: 420,
       child: SingleChildScrollView(
@@ -224,13 +250,27 @@ class _UsagePriceDialogState extends State<_UsagePriceDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              '输入与输出按当前云端连接分别保存。恢复默认使用 DeepSeek Flash 非高峰、未缓存参考价（2026-12-02），估算结果不代表账单。',
+            if (widget.model.isNotEmpty) Text(widget.model),
+            Text(
+              reference == null
+                  ? tr(
+                      '暂无此模型的官方参考价。请手动填写，未配置时金额不可计算。',
+                      'No published rate on file. Enter prices to enable estimates.',
+                    )
+                  : '${tr("官方参考价", "Reference rates")} · ${reference!["name"]} · ${reference!["pricingCheckedOn"]}',
+            ),
+            Text(
+              tr(
+                '按连接与模型分别保存，估算结果不代表账单。',
+                'Saved per connection and model. Estimates only.',
+              ),
             ),
             const SizedBox(height: 16),
             TextField(
               controller: name,
-              decoration: const InputDecoration(labelText: '对比模型名称（选填）'),
+              decoration: InputDecoration(
+                labelText: tr('对比模型名称（选填）', 'Reference model (optional)'),
+              ),
             ),
             const SizedBox(height: 12),
             TextField(
@@ -239,8 +279,11 @@ class _UsagePriceDialogState extends State<_UsagePriceDialog> {
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: true,
               ),
-              decoration: const InputDecoration(
-                labelText: '输入价格（美元 / 百万 tokens）',
+              decoration: InputDecoration(
+                labelText: tr(
+                  '输入价格（美元 / 百万 tokens）',
+                  'Input (USD / 1M tokens)',
+                ),
               ),
             ),
             const SizedBox(height: 12),
@@ -250,8 +293,11 @@ class _UsagePriceDialogState extends State<_UsagePriceDialog> {
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: true,
               ),
-              decoration: const InputDecoration(
-                labelText: '输出价格（美元 / 百万 tokens）',
+              decoration: InputDecoration(
+                labelText: tr(
+                  '输出价格（美元 / 百万 tokens）',
+                  'Output (USD / 1M tokens)',
+                ),
               ),
             ),
             const SizedBox(height: 12),
@@ -259,8 +305,18 @@ class _UsagePriceDialogState extends State<_UsagePriceDialog> {
               contentPadding: EdgeInsets.zero,
               value: selfHosted,
               onChanged: (value) => setState(() => selfHosted = value == true),
-              title: const Text('当前为自部署，展示预计节省的云端 API 费用'),
-              subtitle: const Text('不含硬件、电费等成本；收费 API 连接请保持关闭。'),
+              title: Text(
+                tr(
+                  '当前为自部署，展示预计节省的云端 API 费用',
+                  'Estimate cloud savings for self-hosted models',
+                ),
+              ),
+              subtitle: Text(
+                tr(
+                  '不含硬件、电费等成本；收费 API 连接请保持关闭。',
+                  'Excludes hardware and electricity. Disable for paid APIs.',
+                ),
+              ),
               controlAffinity: ListTileControlAffinity.leading,
             ),
             if (error != null)
@@ -271,12 +327,14 @@ class _UsagePriceDialogState extends State<_UsagePriceDialog> {
     ),
     actions: [
       TextButton(
-        onPressed: () => Navigator.pop(context, {...defaultUsageComparison}),
-        child: const Text('恢复默认'),
+        onPressed: reference == null
+            ? null
+            : () => Navigator.pop(context, reference),
+        child: Text(tr('恢复默认', 'Restore rates')),
       ),
       TextButton(
         onPressed: () => Navigator.pop(context),
-        child: const Text('取消'),
+        child: Text(tr('取消', 'Cancel')),
       ),
       FilledButton(
         onPressed: () {
@@ -288,7 +346,12 @@ class _UsagePriceDialogState extends State<_UsagePriceDialog> {
               !outputPrice.isFinite ||
               inputPrice < 0 ||
               outputPrice < 0) {
-            setState(() => error = '请输入大于或等于 0 的有效美元单价');
+            setState(
+              () => error = tr(
+                '请输入大于或等于 0 的有效美元单价',
+                'Enter a non-negative USD rate',
+              ),
+            );
             return;
           }
           Navigator.pop(context, <String, dynamic>{
@@ -298,7 +361,7 @@ class _UsagePriceDialogState extends State<_UsagePriceDialog> {
             'selfHosted': selfHosted,
           });
         },
-        child: const Text('保存单价'),
+        child: Text(tr('保存单价', 'Save rates')),
       ),
     ],
   );

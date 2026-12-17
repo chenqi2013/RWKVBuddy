@@ -20,6 +20,40 @@ Future<void> openMediaVideo(String path) async {
   );
 }
 
+Future<Json?> resolveArtifact(
+  BuildContext context,
+  AgentController a,
+  Json options,
+) async {
+  String t(String s) => ui(a.uiLanguage, s);
+  var result = await a.artifact(options);
+  if (!context.mounted) return null;
+  if (result['exists'] == true) {
+    final conflict = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(t('同名文件已存在')),
+        content: Text(result['path']),
+        actions: [
+          for (final e in const {
+            'cancel': '取消',
+            'both': '保留两份',
+            'replace': '确认覆盖',
+          }.entries)
+            TextButton(
+              onPressed: () => Navigator.pop(c, e.key),
+              child: Text(t(e.value)),
+            ),
+        ],
+      ),
+    );
+    if (conflict == null || conflict == 'cancel') return null;
+    result = await a.artifact({...options, 'conflict': conflict});
+  }
+  if (!context.mounted) return null;
+  return result;
+}
+
 class DeliveryPanel extends StatefulWidget {
   const DeliveryPanel(this.agent, this.onClose, {super.key, this.initialMedia});
   final Json? initialMedia;
@@ -100,37 +134,16 @@ class _PanelState extends State<DeliveryPanel> {
         if (directory == null) return;
         options['directory'] = directory;
       }
-      if (action == 'preview')
+      if (!mounted) return;
+      if (action == 'preview') {
         setState(() {
           selected = f!['id'];
           preview = null;
           info = t('载入中');
         });
-      var result = await a.artifact(options);
-      if (!mounted) return;
-      if (result['exists'] == true) {
-        final conflict = await showDialog<String>(
-          context: context,
-          builder: (c) => AlertDialog(
-            title: Text(t('同名文件已存在')),
-            content: Text(result['path']),
-            actions: [
-              for (final e in const {
-                'cancel': '取消',
-                'both': '保留两份',
-                'replace': '确认覆盖',
-              }.entries)
-                TextButton(
-                  onPressed: () => Navigator.pop(c, e.key),
-                  child: Text(t(e.value)),
-                ),
-            ],
-          ),
-        );
-        if (conflict == null || conflict == 'cancel') return;
-        result = await a.artifact({...options, 'conflict': conflict});
       }
-      if (!mounted) return;
+      final result = await resolveArtifact(context, a, options);
+      if (!mounted || result == null) return;
       if (action == 'preview') {
         if (selected != f!['id']) return;
         setState(() {
@@ -142,7 +155,20 @@ class _PanelState extends State<DeliveryPanel> {
         final file = File(result['path']);
         final path = action == 'folder' ? file.parent.path : file.path;
         if (Platform.isWindows) {
-          await Process.start('explorer.exe', [
+          final asText =
+              action == 'open' &&
+              !const {
+                'docx',
+                'xlsx',
+                'pdf',
+                'png',
+                'jpg',
+                'jpeg',
+                'bmp',
+                'webp',
+                'mp4',
+              }.contains(f?['format']);
+          await Process.start(asText ? 'notepad.exe' : 'explorer.exe', [
             path,
           ], mode: ProcessStartMode.detached);
         } else {
@@ -152,7 +178,9 @@ class _PanelState extends State<DeliveryPanel> {
         setState(() => info = '${t("已保存")} ${result["path"]}');
       }
     } catch (e) {
-      if (mounted) setState(() => info = e.toString());
+      if (mounted && (action != 'preview' || selected == f?['id'])) {
+        setState(() => info = e.toString());
+      }
     }
   }
 
@@ -293,22 +321,10 @@ class _PanelState extends State<DeliveryPanel> {
                                     'save': '保存到工作区',
                                     'download': '另存为',
                                   }.entries)
-                                    if (e.key != 'open' ||
-                                        [
-                                          'docx',
-                                          'xlsx',
-                                          'pdf',
-                                          'md',
-                                          'txt',
-                                          'jpeg',
-                                          'mp4',
-                                          'png',
-                                          'jpg',
-                                        ].contains(f['format']))
-                                      PopupMenuItem(
-                                        value: e.key,
-                                        child: Text(t(e.value)),
-                                      ),
+                                    PopupMenuItem(
+                                      value: e.key,
+                                      child: Text(t(e.value)),
+                                    ),
                                 ],
                               ),
                             ),

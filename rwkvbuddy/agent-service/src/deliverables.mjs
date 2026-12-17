@@ -1,14 +1,14 @@
 import { mkdir, mkdtemp, writeFile, rename, rm } from 'node:fs/promises';
 import { join, extname } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { Document, Packer, Paragraph, HeadingLevel } from 'docx';
-import {renderDocument} from './artifact-preview.mjs';
+import {renderDocument,documentLines,renderWord} from './artifact-preview.mjs';
 import ExcelJS from 'exceljs';
 import { checkAbort } from './runtime.mjs';
 
 export const deliveryInstruction = `除回答外，如用户要求生成、修改、翻译或整理成文件，必须返回 files 数组（最多 6 个）。
 文件均为新副本，不能声称覆盖原件。只根据实际读取的内容生成，不虚构未读取部分已修改，也不能用省略号代替用户要求的完整正文。
 格式：{"answer":"Markdown 中文回答","files":[{"name":"成果.docx","content":"完整正文，使用换行分段"}]}。
+Word 和 PDF 可用 # 至 ### 标题，单独一行 <!-- pagebreak --> 可强制分页。
 支持 .pdf、.docx、.py、.dart、.js、.ts、.css、.md、.txt、.csv、.json；这些格式使用 content 字符串，.json 必须为有效 JSON。
 .xlsx 必须使用 sheets 工作表数组，完整响应示例：{"answer":"已提交 Excel 数据，程序将生成文件。","files":[{"name":"结果.xlsx","sheets":[{"name":"数据","rows":[["项目","金额"],["示例",100]]}]}]}。
 Excel 必须有 1–8 个工作表，每个工作表提供 name 和 rows 二维数组；单元格只允许文字、数字、布尔值或 null。不得使用 content 中的 Markdown 表格、CSV 或普通文字冒充 .xlsx。
@@ -70,14 +70,9 @@ export async function createDeliverables(specs, directory, signal) {
       let bytes;
       let text = spec.content;
       if(spec.extension==='.pdf'){
-        bytes=await renderDocument(text.split(/\r?\n/).map(line=>({text:line.replace(/^#{1,3}\s+/,''),heading:line.match(/^(#{1,3})\s/)?.[1].length||0})));
+        bytes=await renderDocument(documentLines(text));
       }else if (spec.extension === '.docx') {
-        const children = text.split(/\r?\n/).map((line) => {
-          const heading = line.match(/^(#{1,3})\s+(.*)/);
-          return new Paragraph({ text: heading ? heading[2] : line,
-            ...(heading ? { heading: [HeadingLevel.HEADING_1, HeadingLevel.HEADING_2, HeadingLevel.HEADING_3][heading[1].length - 1] } : {}) });
-        });
-        bytes = await Packer.toBuffer(new Document({ sections: [{ children }] }));
+        bytes=await renderWord(text);
       } else if (spec.extension === '.xlsx') {
         const workbook = new ExcelJS.Workbook();
         for (const sheet of spec.sheets) {

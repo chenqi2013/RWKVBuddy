@@ -6,6 +6,40 @@ import 'package:rwkvbuddy/usage_summary.dart';
 
 void main() {
   test(
+    'pricing follows model changes within a profile and preserves historical snapshots',
+    () {
+      final agent = AgentController(autoConnect: false)..exhibition = true;
+      addTearDown(agent.dispose);
+      final profile = <String, dynamic>{
+        'id': 'one',
+        'model': 'deepseek-flash',
+        'executionLocation': 'cloud',
+      };
+      agent.connections = [
+        profile,
+        {...profile, 'id': 'two'},
+      ];
+      agent.setCloudConnection('one');
+      expect(agent.referencePrice, defaultUsageComparison);
+      agent.setUsageComparison({'inputPerMillion': 2, 'outputPerMillion': 3});
+      final snapshot = agent.referencePrice;
+      profile['model'] = 'deepseek-v4-pro';
+      agent.setCloudConnection('one');
+      expect(agent.referencePrice['outputPerMillion'], 1.98);
+      profile['model'] = 'unknown';
+      agent.setCloudConnection('one');
+      expect(agent.referencePrice['inputPerMillion'], isNull);
+      agent.setUsageComparison({'inputPerMillion': 6, 'outputPerMillion': 7});
+      profile['model'] = 'deepseek-flash';
+      agent.setCloudConnection('one');
+      expect(agent.referencePrice, snapshot);
+      agent.setCloudConnection('two');
+      expect(agent.referencePrice, defaultUsageComparison);
+      expect(snapshot['inputPerMillion'], 2);
+    },
+  );
+
+  test(
     'routing and OCR attempts are counted once without duplicating OCR progress usage',
     () {
       final usage = TokenUsage(

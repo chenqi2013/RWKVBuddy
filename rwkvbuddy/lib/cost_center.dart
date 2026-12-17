@@ -25,16 +25,18 @@ class Meter {
       return;
     }
     final x = g['promptTokens'], y = g['completionTokens'];
-    if (x is num) input += x.toInt();
-    if (y is num) output += y.toInt();
+    bool valid(Object? number) =>
+        number is num && number.isFinite && number >= 0;
+    if (valid(x)) input += (x as num).toInt();
+    if (valid(y)) output += (y as num).toInt();
     final inRate = price?['inputPerMillion'],
         outRate = price?['outputPerMillion'];
-    if (x is! num || y is! num || g['inputComplete'] == false) unknownTokens++;
-    if (x is! num ||
-        y is! num ||
-        inRate is! num ||
-        outRate is! num ||
-        g['inputComplete'] == false) {
+    if (!valid(x) || !valid(y) || g['inputComplete'] == false) {
+      unknownTokens++;
+      missing++;
+      return;
+    }
+    if (!valid(inRate) || !valid(outRate)) {
       missing++;
       return;
     }
@@ -43,14 +45,25 @@ class Meter {
 }
 
 class Ledger {
+  Ledger([this.language = 'zh']);
+  final String language;
+  String t(String key) => ui(language, key);
+  String tokensOf(Meter m) => language == 'en'
+      ? m.tokens
+            .replaceAll('未回传', 'Not reported')
+            .replaceAll('（部分）', ' (partial)')
+      : m.tokens;
+  String amountOf(Meter m) => t(m.amount);
   final local = Meter(), cloud = Meter();
   final people = <String, Meter>{};
   final days = <String, Meter>{};
   final calls = <String>[];
   final models = <String>{};
   String get breakdown => [
-    if (local.count > 0) '本地 输入 ${local.input} / 输出 ${local.output}',
-    if (cloud.count > 0) '云端 输入 ${cloud.input} / 输出 ${cloud.output}',
+    if (local.count > 0)
+      '${t("本地")} ${t("输入")} ${local.input} / ${t("输出")} ${local.output}',
+    if (cloud.count > 0)
+      '${t("云端")} ${t("输入")} ${cloud.input} / ${t("输出")} ${cloud.output}',
   ].join(' · ');
   final seen = <String>{};
   int unknown = 0;
@@ -61,15 +74,16 @@ class Ledger {
       : cloud.count > 0
       ? '纯云端'
       : '未记录';
-  String get saved => unknown > 0 ? '不可计算' : local.amount;
+  String get saved => unknown > 0 ? t('不可计算') : amountOf(local);
   String get label =>
-      '本地 ${local.tokens} tokens · 估算节省 $saved · 云端 ${cloud.tokens} tokens';
+      '${t("本地")} ${tokensOf(local)} tokens · ${t("估算节省")} $saved · ${t("云端")} ${tokensOf(cloud)} tokens';
   void add(Json run) {
     final routing = run['routing'];
-    final price = routing?['price'] as Map?;
+    final turnPrice = routing?['price'] as Map?;
     final decisions = (routing?['decisions'] as List? ?? []).cast<Map>();
     for (final r in run['traces'] as List? ?? []) {
       final kind = r['kind'];
+      final price = r['price'] as Map? ?? turnPrice;
       if (!['model', 'html', 'routing', 'ocr'].contains(kind)) continue;
       if (r['id'] != null && !seen.add('${run['id']}/${r['id']}')) continue;
       final stage = kind == 'model' ? 'analysis' : kind;
@@ -106,6 +120,16 @@ class Ledger {
         cloud.add(metrics, price);
       } else {
         unknown++;
+      }
+      if (language == 'en') {
+        calls.add(
+          '$name · ${r["name"]} · ${loc == 'cloud'
+              ? 'Cloud'
+              : loc == 'edge'
+              ? 'Local'
+              : 'Unknown'} · ${metrics?['source'] == 'estimated' ? 'Estimated ' : ''}Input ${metrics?['promptTokens'] ?? '—'} / Output ${metrics?['completionTokens'] ?? '—'} · ${r["reason"] ?? d?["reason"] ?? ""}\n${r['startedAt'] ?? ''}  ${r['id'] ?? ''}  USD / 1M ${price?['inputPerMillion'] ?? '—'} / ${price?['outputPerMillion'] ?? '—'}',
+        );
+        continue;
       }
       calls.add(
         '$name · ${r["name"]} · ${loc == 'cloud'
@@ -163,6 +187,7 @@ Json bill(Json r) => {
             'name',
             'reason',
             'startedAt',
+            'price',
             'generation',
           ])
             k: t[k],
@@ -273,10 +298,10 @@ class _Costs extends State<CostCenter> {
                       continue;
                     (groups[r['conversationId'] ?? r['id']] ??= []).add(r);
                   }
-                  final total = Ledger();
+                  final total = Ledger(a.uiLanguage);
                   final entries = <Widget>[];
                   for (final turns in groups.values.toList().reversed) {
-                    final ledger = Ledger();
+                    final ledger = Ledger(a.uiLanguage);
                     for (final r in turns) {
                       ledger.add(r);
                     }
@@ -295,19 +320,21 @@ class _Costs extends State<CostCenter> {
                     entries.add(
                       ExpansionTile(
                         title: Text(
-                          '${r['team'] == null ? '对话' : '专家团'} · ${turns.where((e) => e["title"] != null).lastOrNull?['title'] ?? r['question']}',
+                          '${tr(r['team'] == null ? '对话' : '专家团')} · ${turns.where((e) => e["title"] != null).lastOrNull?['title'] ?? r['question']}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                         subtitle: Text(
-                          '${DateTime.tryParse('${r['createdAt']}')?.toLocal().toString().split('.').first ?? ''} · ${ledger.mode} · ${ledger.label}',
+                          '${DateTime.tryParse('${r['createdAt']}')?.toLocal().toString().split('.').first ?? ''} · ${tr(ledger.mode)} · ${ledger.label}',
                         ),
                         children: [
                           for (final turn in turns)
                             ListTile(
                               title: Text(turn['question'] ?? ''),
                               subtitle: SelectableText(
-                                (Ledger()..add(turn)).calls.join('\n'),
+                                (Ledger(
+                                  a.uiLanguage,
+                                )..add(turn)).calls.join('\n'),
                               ),
                             ),
                         ],
@@ -346,7 +373,7 @@ class _Costs extends State<CostCenter> {
                                 Padding(
                                   padding: const EdgeInsets.all(6),
                                   child: Text(
-                                    '$d\n${total.days[d]!.tokens} tokens\n${total.days[d]!.amount}',
+                                    '$d\n${total.tokensOf(total.days[d]!)} tokens\n${total.amountOf(total.days[d]!)}',
                                   ),
                                 ),
                             ],
@@ -366,7 +393,7 @@ class _Costs extends State<CostCenter> {
                                   math.max(1, total.local.total),
                             ),
                             trailing: Text(
-                              '${p.value.tokens} tokens · ${p.value.amount}',
+                              '${total.tokensOf(p.value)} tokens · ${total.amountOf(p.value)}',
                             ),
                           ),
                       ],
@@ -392,7 +419,13 @@ class _Trend extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     for (final money in [false, true]) {
       final series = values
-          .map((m) => money ? (m.complete ? m.usd : null) : m.total.toDouble())
+          .map(
+            (m) => money
+                ? (m.complete ? m.usd : null)
+                : m.unknownTokens > 0
+                ? null
+                : m.total.toDouble(),
+          )
           .toList();
       final maxValue = series.whereType<double>().fold<double>(0, math.max);
       final brush = Paint()

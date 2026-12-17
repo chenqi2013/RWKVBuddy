@@ -315,7 +315,10 @@ class _TeamBuilderState extends State<TeamBuilder> {
                     onPressed: files.length >= 10
                         ? null
                         : () async {
-                            final picked = await openFiles();
+                            final root = widget.agent!.projectRoot;
+                            final picked = await openFiles(
+                              initialDirectory: root.isEmpty ? null : root,
+                            );
                             if (!mounted) return;
                             if ({
                                   ...files,
@@ -348,8 +351,33 @@ class _TeamBuilderState extends State<TeamBuilder> {
                               scrollDirection: Axis.horizontal,
                               child: Row(
                                 children: [
+                                  Text(
+                                    '${tr("仅引用所选附件")} · ${files.length}/10  ',
+                                  ),
                                   for (final p in files)
                                     InputChip(
+                                      tooltip: [
+                                        p,
+                                        if (widget
+                                                .agent!
+                                                .inspections[p]?['error'] !=
+                                            null)
+                                          widget.agent!.inspections[p]['error'],
+                                      ].join('\n'),
+                                      onPressed:
+                                          widget
+                                                  .agent!
+                                                  .inspections[p]?['state'] ==
+                                              '失败'
+                                          ? () => widget.agent!.inspectFile(p)
+                                          : null,
+                                      avatar:
+                                          widget
+                                                  .agent!
+                                                  .inspections[p]?['state'] ==
+                                              '失败'
+                                          ? const Icon(Icons.refresh, size: 16)
+                                          : null,
                                       label: Text(
                                         '${p.split(RegExp(r"[/\\]")).last} · ${tr(widget.agent!.inspections[p]?["state"] ?? "待解析")}',
                                       ),

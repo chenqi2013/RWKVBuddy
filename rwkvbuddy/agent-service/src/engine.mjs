@@ -215,6 +215,7 @@ export class AgentRun {
     const route = kind==='model'?context.route:kind==='html'?context.route||this.htmlSelection?.decision:
       kind==='routing'?{location:'edge',reason:'本机路由评估'}:kind==='ocr'?{location:input.location,reason:this.state.routing?.decisions.findLast(r=>r.stage==='ocr')?.reason}:null;
     const trace = { id: randomUUID(), roleId, ...(route?{location:route.location,reason:route.reason}:{}), ...(message ? { messageId: message.id } : {}), kind, name, status: 'running', startedAt: new Date().toISOString(), input: structuredClone(input), context: structuredClone(context) };
+    if(this.command.price && ['model','html','routing','ocr'].includes(kind))trace.price=structuredClone(this.command.price);
     this.state.traces.push(trace);
     this.event('trace.started', { trace }, roleId);
     const start = Date.now();
@@ -693,13 +694,13 @@ export class AgentRun {
     Object.assign(run, { id: state.id, directory, state, send, seq: Math.max(0, ...(state.events || []).map(e => e.seq || 0)),
       controller: new AbortController(), htmlConfig: config, htmlGenerator: options.htmlGenerator || new RwkvHtml(config) });
     run.modelPool = new Pool(1);
-    run.command = { config: options.config || {}, htmlPageCount: options.htmlPageCount,htmlMaxCharacters:options.htmlMaxCharacters??state.htmlGeneration?.maxCharacters,htmlBindData:options.htmlBindData??state.htmlGeneration?.dataBindingEnabled??true };
+    run.command = { price: options.price, routing:options.routing, responseLanguage:state.responseLanguage, config: options.config || {}, htmlPageCount: options.htmlPageCount,htmlMaxCharacters:options.htmlMaxCharacters??state.htmlGeneration?.maxCharacters,htmlBindData:options.htmlBindData??state.htmlGeneration?.dataBindingEnabled??true };
     run.provider = options.provider || new Provider(withConversation(options.config || {}, state.conversationId || state.id), run.modelPool, options.nativeModels);
     run.htmlConfig = withConversation(config, state.conversationId || state.id);
     run.htmlGenerator = options.htmlGenerator || new RwkvHtml(run.htmlConfig);
     run.customHtmlGenerator = options.htmlGenerator;
     if (options.routing) {
-      run.state.routing = { mode: options.routing.mode, decisions: [...(state.routing?.decisions || [])] };
+      run.state.routing = { mode: options.routing.mode, price:state.routing?.price, decisions: [...(state.routing?.decisions || [])] };
       if(state.privateData && options.routing.mode==='cloud')throw new Error('敏感会话不能发送至云端');
       run.router = new InferenceRouter({...options.routing,privateData:state.privateData||options.routing.privateData,inputNames:state.selectedFiles}, { conversationId: state.conversationId || state.id,
         memoryPath: join(dirname(directory),'routing-memory.json'),
@@ -776,28 +777,52 @@ export class AgentRun {
       speakers = [...workers, speakers.find(role => role.id === 'host')];
     }
     const previous=this.command.resumeTeam;
+    const desktop = this.command.routing?.deviceOnly;
+    let participants = speakers.filter(r=>r.id!=='host');
     if(previous){
-      const changed=new Set(this.command.retryRole?[this.command.retryRole]:explicitMembers?speakers.map(r=>r.id):[]);
+      const changed=new Set(this.command.retryRole?[this.command.retryRole]:explicitMembers?participants.map(r=>r.id):[]);
       const active=this.state.team.members.filter(r=>!Object.keys(previous.tasks||{}).length || previous.tasks[r.id] || changed.has(r.id));
-      for(const r of active) {
-        if(previous.tasks?.[r.id])this.state.tasks[r.id]=previous.tasks[r.id];
-        r.dependsOn=this.state.tasks[r.id]?.dependsOn||r.dependsOn||[];
-        if(mode==='sequential')r.dependsOn=active.slice(0,active.indexOf(r)).map(m=>m.id);
+      participants = active;
+      for(const [index,r] of active.entries()) {
+        const task = previous.tasks?.[r.id];
+        r.dependsOn=mode==='sequential'?active.slice(0,index).map(m=>m.id):task?.dependsOn||r.dependsOn||[];
+        this.state.tasks[r.id]={roleId:r.id,name:r.name,task:r.prompt,...task,dependsOn:r.dependsOn};
         if(!this.command.retryRole && !previous.messages.some(m=>m.roleId===r.id&&m.status==='completed')) changed.add(r.id);
       }
-      for(const r of active)for(const m of active)if(m.dependsOn.some(id=>changed.has(id)))changed.add(m.id);
+      // Walk the dependency graph to a fixed point, including reverse-ordered chains.
+      let before;
+      do {
+        before=changed.size;
+        for(const m of active)if(m.dependsOn.some(id=>changed.has(id)))changed.add(m.id);
+      } while(before!==changed.size);
       for(const r of active)if(!changed.has(r.id)){
         const old=previous.messages.findLast(m=>m.roleId===r.id);
         if(!old)continue;
-        const message={...old,reusedFrom:previous.id,final:false};
+        const message={...old,reusedFrom:old.reusedFrom||previous.id,final:false};
         this.state.messages.push(message);
         this.event('message.updated',{message},r.id);
       }
-      speakers=[...active.filter(r=>changed.has(r.id)).map(r=>({...r,prompt:r.prompt+' '+(this.state.tasks[r.id]?.task||'')})),host];
+      speakers=[...active.filter(r=>changed.has(r.id)).map(r=>({...r,prompt:[...new Set([r.prompt,this.state.tasks[r.id]?.task])].join(' ')})),host];
       this.state.assignmentSummary='保留未变更的成果，更新 '+speakers.map(r=>r.name).join('、')+'。旧汇总仅供历史参考。';
       this.event('team.assigned',{tasks:Object.values(this.state.tasks),summary:this.state.assignmentSummary});
+    } else if(desktop && !Object.keys(this.state.tasks).length && participants.length) {
+      for(const [index,r] of participants.entries()){
+        const dependsOn=mode==='sequential'?participants.slice(0,index).map(m=>m.id):r.dependsOn||[];
+        this.state.tasks[r.id]={roleId:r.id,name:r.name,task:r.prompt,dependsOn};
+      }
+      this.event('team.assigned',{tasks:Object.values(this.state.tasks),summary:mode==='sequential'?'按顺序交接，最后由主持人汇总':'独立任务并行，依赖完成后汇总'});
     }
-    if(this.command.routing?.deviceOnly&&speakers.at(-1)?.id!=='host')speakers.push(host);
+    if(desktop&&speakers.at(-1)?.id!=='host')speakers.push(host);
+    const missing = ids => ids.filter(id=>!this.state.messages.some(m=>m.roleId===id&&m.status==='completed'));
+    const block = (role,ids) => {
+      const names=ids.map(id=>this.state.team.members.find(m=>m.id===id)?.name||id);
+      const message={id:randomUUID(),roleId:role.id,name:role.name,status:'blocked',content:'',
+        task:this.state.tasks[role.id]?.task||'',blockedBy:ids,
+        error:`前置专家（${names.join('、')}）未完成，${role.id==='host'?'汇总':'本步骤'}待更新`};
+      this.state.messages.push(message);
+      this.event('message.updated',{message},role.id);
+      this.state.error='前置专家未完成，相关步骤及主持人汇总待更新';
+    };
     const speak = async (role, final, prior) => {
       checkAbort(this.signal);
       const message = { id: randomUUID(), roleId: role.id, name: role.name, prompt: role.prompt,
@@ -823,8 +848,10 @@ export class AgentRun {
     };
     if (mode === 'sequential') {
       for (const [index, role] of speakers.entries()) {
-        await speak(role, index === speakers.length - 1, discussion());
-        if(this.command.routing?.deviceOnly && this.state.messages.at(-1).status==='failed')return;
+        const deps=role.id==='host'?participants.map(m=>m.id):this.state.tasks[role.id]?.dependsOn||[];
+        const pending=missing(deps);
+        if((desktop||previous)&&pending.length)block(role,pending);
+        else await speak(role, index === speakers.length - 1, discussion());
       }
       return;
     }
@@ -837,7 +864,8 @@ export class AgentRun {
       const settled = await Promise.allSettled(ready.map(role => {
         waiting.delete(role);
         const deps=role.dependsOn||[];
-        if(deps.some(id=>!this.state.messages.some(m=>m.roleId===id&&m.status==='completed'))) return;
+        const pending=missing(deps);
+        if(pending.length)return block(role,pending);
         const names=this.state.team.members.filter(m=>deps.includes(m.id)).map(m=>m.name);
         return speak(role,false,discussion().filter(m=>names.includes(m.name)));
       }));
@@ -845,10 +873,8 @@ export class AgentRun {
     const rejected = settled.find(result => result.status === 'rejected');
     if (rejected) throw rejected.reason;
     }
-    if((previous||this.command.routing?.deviceOnly)&&(previous ? this.state.team.members.filter(r=>!Object.keys(previous.tasks||{}).length||this.state.tasks[r.id]) : workers).some(r=>!this.state.messages.some(m=>m.roleId===r.id&&m.status==='completed'))){
-      this.state.error='前置专家未完成，相关步骤及主持人汇总待更新';
-      return;
-    }
+    const pending=missing(participants.map(r=>r.id));
+    if((previous||desktop)&&pending.length)return block(host,pending);
     await speak(speakers.at(-1), true, discussion());
   }
   async runModel(snapshot, facts, finance, role = null, discussion = [], finalSpeaker = true) {

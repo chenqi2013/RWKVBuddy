@@ -453,14 +453,23 @@ class _WorkspacePageState extends State<WorkspacePage>
         XTypeGroup(label: '成果文件', extensions: [name.split('.').last]),
       ],
     );
-    if (location != null) {
-      agent.send({
-        'type': 'export.file',
+    if (location == null || !mounted) return;
+    try {
+      final target = File(location.path);
+      final result = await resolveArtifact(context, agent, {
+        'action': 'save',
         'runId': runId,
         'fileId': file['id'],
-        'path': location.path,
+        'directory': target.parent.path,
+        'name': target.uri.pathSegments.last,
       });
+      if (!mounted || result == null) return;
+      agent.notice = '${tr("已保存")} ${result["path"]}';
+    } catch (e) {
+      if (!mounted) return;
+      agent.error = e.toString();
     }
+    agent.update();
   }
 
   Future<void> exportHtmlPreview(
@@ -855,10 +864,13 @@ class _WorkspacePageState extends State<WorkspacePage>
   Future<void> _newGroup() async {
     final team = await showTeamBuilder(context, agent, create: true);
     if (!mounted || team == null) return;
+    final initial = List<String>.from(team.remove('initialFiles') ?? []);
+    final inspected = {
+      for (final path in initial) path: agent.inspections[path],
+    };
     _newTask();
-    final initial = team.remove('initialFiles');
     agent.configureTeam(true, team);
-    if (initial != null) agent.addFiles(List<String>.from(initial));
+    if (initial.isNotEmpty) agent.addFiles(initial, inspected: inspected);
   }
 
   Future<void> _showCenter() async {
@@ -1566,15 +1578,15 @@ class _WorkspacePageState extends State<WorkspacePage>
             ? '${(size / 1048576).toStringAsFixed(1)} MB'
             : '${(size / 1024).toStringAsFixed(1)} KB',
       tr(meta['state']),
-      if (meta['state'] == '失败') '重试',
+      if (meta['state'] == '失败') tr('重试'),
     ].join(' · ');
   }
 
   Widget _posterSettings() {
     final models = agent.posterModels;
     if (models.isEmpty) {
-      return const Text(
-        '未检测到海报模型，可取消勾选产品海报',
+      return Text(
+        tr('未检测到海报模型，可取消勾选产品海报'),
         style: TextStyle(fontSize: 12, color: muted),
       );
     }
@@ -1593,13 +1605,13 @@ class _WorkspacePageState extends State<WorkspacePage>
           items: [
             DropdownMenuItem(
               value: 'auto',
-              child: Text('自动 · ${models.first['name']}'),
+              child: Text('${tr("自动")} · ${models.first['name']}'),
             ),
             if (selected != 'auto' && !available)
               DropdownMenuItem(
                 value: selected,
                 enabled: false,
-                child: const Text('模型不可用，请重选'),
+                child: Text(tr('模型不可用，请重选')),
               ),
             for (final model in models)
               DropdownMenuItem(value: model['id'], child: Text(model['name'])),
@@ -1614,9 +1626,9 @@ class _WorkspacePageState extends State<WorkspacePage>
         ),
         if (actual != 'qwen')
           Tooltip(
-            message: '仅调整背景分辨率。商品原帧与文字按 1080 × 1440 海报排版。',
+            message: tr('仅调整背景分辨率。商品原帧与文字按 1080 × 1440 海报排版。'),
             child: FilterChip(
-              label: const Text('高清背景', style: TextStyle(fontSize: 12)),
+              label: Text(tr('高清背景'), style: const TextStyle(fontSize: 12)),
               visualDensity: VisualDensity.compact,
               selected: agent.mediaOptions['posterDetail'] == true,
               onSelected: agent.busy
@@ -1641,16 +1653,16 @@ class _WorkspacePageState extends State<WorkspacePage>
         TextButton.icon(
           onPressed: agent.busy ? null : chooseFiles,
           icon: const Icon(Icons.video_file_outlined, size: 18),
-          label: Text(agent.selectedFiles.isEmpty ? '添加视频' : '更换视频'),
+          label: Text(tr(agent.selectedFiles.isEmpty ? '添加视频' : '更换视频')),
         ),
-        const Text('画面分析与文案', style: TextStyle(fontSize: 12, color: muted)),
+        Text(tr('画面分析与文案'), style: const TextStyle(fontSize: 12, color: muted)),
         for (final option in const {
           'cover': '智能封面',
           'poster': '产品海报',
           'clip': '自动剪辑',
         }.entries)
           FilterChip(
-            label: Text(option.value, style: const TextStyle(fontSize: 12)),
+            label: Text(tr(option.value), style: const TextStyle(fontSize: 12)),
             visualDensity: VisualDensity.compact,
             selected: agent.mediaOptions[option.key] == true,
             onSelected: agent.busy
@@ -1669,7 +1681,10 @@ class _WorkspacePageState extends State<WorkspacePage>
               for (final s in [6, 10, 15, 30, 60])
                 DropdownMenuItem(
                   value: s,
-                  child: Text('$s 秒', style: const TextStyle(fontSize: 12)),
+                  child: Text(
+                    '$s ${tr("秒")}',
+                    style: const TextStyle(fontSize: 12),
+                  ),
                 ),
             ],
             onChanged: agent.busy
@@ -1834,7 +1849,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                   style: const TextStyle(fontSize: 14, height: 1.8),
                   decoration: InputDecoration(
                     hintText: agent.mediaMode
-                        ? '描述创作风格或重点，留空则自动分析视频…'
+                        ? tr('描述创作风格或重点，留空则自动分析视频…')
                         : agent.groupChat
                         ? tr('向专家团提问，或 @成员名 单独交流…')
                         : home
@@ -2229,7 +2244,8 @@ class _WorkspacePageState extends State<WorkspacePage>
   Widget _turnEnd(Json turn) {
     final active = turn['id'] == agent.runId;
     final answer = turn['answer'] as String? ?? '';
-    final ledger = Ledger()..add({...turn, if (active) 'traces': agent.traces});
+    final ledger = Ledger(agent.uiLanguage)
+      ..add({...turn, if (active) 'traces': agent.traces});
     final files = (turn['deliverables'] as List? ?? []);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2240,10 +2256,12 @@ class _WorkspacePageState extends State<WorkspacePage>
             child: Text(
               [
                 ledger.models.join(' / '),
-                if (ledger.local.missing == 0 && ledger.cloud.missing == 0)
+                if (ledger.local.unknownTokens == 0 &&
+                    ledger.cloud.unknownTokens == 0)
                   ledger.breakdown,
                 ledger.label,
-                if (ledger.cloud.count > 0) '云端参考费用 ${ledger.cloud.amount}',
+                if (ledger.cloud.count > 0)
+                  '${tr("云端参考费用")} ${ledger.amountOf(ledger.cloud)}',
               ].join(' · '),
               style: const TextStyle(fontSize: 12),
             ),

@@ -190,12 +190,16 @@ export async function createMedia(run){
     const plan=await understand(run,file,work,times);
     const t=times[plan.cover-1];
     const segments=cutPlan(info.duration,seconds,times,plan.ranked);
-    const answer=['## '+plan.title,plan.summary,plan.caption?'**发布文案**\n\n'+plan.caption:'',
+    const en=run.command.responseLanguage==='en';
+    const answer=['## '+plan.title,plan.summary,plan.caption?(en?'**Social copy**\n\n':'**发布文案**\n\n')+plan.caption:'',
+      en?`Video length ${info.duration.toFixed(1)} s. Analyzed ${times.length} frames sampled over time. Audio was not transcribed.`:
       '视频时长 '+info.duration.toFixed(1)+' 秒，按时间抽取 '+times.length+' 帧分析，未转写音频。'];
-    if(options.cover||options.poster)answer.push('选用第 '+t+' 秒画面作为主图。');
-    if(options.clip)answer.push('**剪辑计划** · '+Math.min(info.duration,seconds).toFixed(1)+' 秒'+
+    if(options.cover||options.poster)answer.push(en?`Selected the frame at ${t} s as the main image.`:'选用第 '+t+' 秒画面作为主图。');
+    if(options.clip)answer.push(en?'**Edit plan** · '+Math.min(info.duration,seconds).toFixed(1)+' s'+
+      (info.audio?' · Original audio':' · No audio')+(info.duration<=seconds?' · Full video retained':''):
+      '**剪辑计划** · '+Math.min(info.duration,seconds).toFixed(1)+' 秒'+
       (info.audio?' · 保留原声':' · 无音轨')+(info.duration<=seconds?' · 素材较短，保留全片':''),
-      ['| 片段 | 开始（秒） | 结束（秒） |','|---|---:|---:|',...segments.map(({start,end},i)=>'| '+(i+1)+' | '+start.toFixed(2)+' | '+end.toFixed(2)+' |')].join('\n'));
+      [en?'| Clip | Start (s) | End (s) |':'| 片段 | 开始（秒） | 结束（秒） |','|---|---:|---:|',...segments.map(({start,end},i)=>'| '+(i+1)+' | '+start.toFixed(2)+' | '+end.toFixed(2)+' |')].join('\n'));
     state.answer=answer.filter(Boolean).join('\n\n');
     run.event('analysis.completed',{answer:state.answer});
     const publish=async (source,name,originalId)=>{

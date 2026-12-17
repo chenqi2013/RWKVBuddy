@@ -7,6 +7,7 @@ import 'trace_view.dart';
 import 'usage_summary.dart';
 import 'role_content.dart';
 import 'workspace_options.dart';
+import 'workspace_language.dart';
 
 const _memberColors = [
   Color(0xFF7667A0),
@@ -75,6 +76,7 @@ class TeamControls extends StatelessWidget {
 }
 
 class TeamConversation extends StatelessWidget {
+  String tr(String key) => ui(agent.uiLanguage, key);
   const TeamConversation({
     super.key,
     required this.agent,
@@ -144,7 +146,7 @@ class TeamConversation extends StatelessWidget {
             ])
               RoleStatusBadge(
                 label:
-                    '${member['name']} · ${_memberStatus(member['id'] as String, messages, records)}',
+                    '${member['name']} · ${tr(_memberStatus(member['id'] as String, messages, records))}',
                 status: _memberStatus(
                   member['id'] as String,
                   messages,
@@ -153,7 +155,8 @@ class TeamConversation extends StatelessWidget {
               ),
           ],
         ),
-        if ((turn['tasks'] as Map? ?? {}).isNotEmpty)
+        if (team['speakingMode'] == 'assigned' &&
+            (turn['tasks'] as Map? ?? {}).isNotEmpty)
           Container(
             margin: const EdgeInsets.only(top: 12),
             padding: const EdgeInsets.all(14),
@@ -277,7 +280,7 @@ class TeamConversation extends StatelessWidget {
           ),
         ExpansionTile(
           tilePadding: EdgeInsets.zero,
-          title: const Text('公共资料准备', style: TextStyle(fontSize: 12)),
+          title: Text(tr('公共资料准备'), style: const TextStyle(fontSize: 12)),
           children: [trace],
         ),
         if (onExport != null)
@@ -286,7 +289,7 @@ class TeamConversation extends StatelessWidget {
             child: TextButton.icon(
               onPressed: onExport,
               icon: const Icon(Icons.download_outlined, size: 16),
-              label: const Text('导出讨论记录'),
+              label: Text(tr('导出讨论记录')),
             ),
           ),
       ],
@@ -429,7 +432,7 @@ class TeamConversation extends StatelessWidget {
                 const SizedBox(width: 4),
                 if (content.isNotEmpty)
                   IconButton(
-                    tooltip: '复制结果',
+                    tooltip: tr('复制结果'),
                     icon: const Icon(Icons.copy_outlined, size: 15),
                     visualDensity: VisualDensity.compact,
                     onPressed: () =>
@@ -437,7 +440,7 @@ class TeamConversation extends StatelessWidget {
                   ),
                 RoleStatusBadge(
                   key: ValueKey('role-status-${message['id']}'),
-                  label: status,
+                  label: tr(status),
                   status: status,
                 ),
               ],
@@ -454,7 +457,7 @@ class TeamConversation extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
-                  '执行模型：${message['model']}',
+                  '${tr("执行模型：")}${message['model']}',
                   style: const TextStyle(
                     fontSize: 11,
                     color: Color(0xFF65716B),
@@ -468,8 +471,8 @@ class TeamConversation extends StatelessWidget {
                   [
                     if (message['reusedFrom'] != null) '沿用上轮',
                     (latest['location'] ?? message['location']) == 'cloud'
-                        ? '☁ 云端'
-                        : '● 本地',
+                        ? '☁ ${tr("云端")}'
+                        : '● ${tr("本地")}',
                     if (message['createdAt'] != null &&
                         message['finishedAt'] != null)
                       '${DateTime.parse(message['finishedAt']).difference(DateTime.parse(message['createdAt'])).inSeconds} 秒',
@@ -477,7 +480,9 @@ class TeamConversation extends StatelessWidget {
                   style: const TextStyle(fontSize: 11),
                 ),
               ),
-            if (message['reusedFrom'] != null) const Text('沿用上次成果'),
+            if (message['reusedFrom'] != null &&
+                message['status'] == 'completed')
+              Text(tr('沿用上次成果')),
             if (message['status'] == 'failed' &&
                 message['roleId'] != 'host' &&
                 agent.runId == turn['id'] &&
@@ -485,7 +490,7 @@ class TeamConversation extends StatelessWidget {
               TextButton.icon(
                 onPressed: () => agent.replay(turn, role: message['roleId']),
                 icon: const Icon(Icons.refresh),
-                label: const Text('重试此专家并更新汇总'),
+                label: Text(tr('重试此专家并更新汇总')),
               ),
             if (message['fallbackFrom'] != null)
               Padding(

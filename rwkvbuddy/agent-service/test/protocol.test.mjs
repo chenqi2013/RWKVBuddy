@@ -572,3 +572,31 @@ test('exhibition reset only removes isolated runs and preserves real history and
  await readFile(original.payload.reportPath);
  assert.equal(await readFile(input,'utf8'),'test data');
 });
+
+test('local-only lock cancels pending cloud probes and still allows loopback model checks', {timeout:12000},async t=>{
+  let seen;
+  const started=new Promise(done=>{seen=done;});
+  const server=createServer((req,res)=>{
+    if(req.url.startsWith('/cloud/')){seen();return;}
+    res.setHeader('content-type','application/json');
+    res.end(JSON.stringify({data:[{id:'local'}]}));
+  });
+  await new Promise(done=>server.listen(0,'127.0.0.1',done));
+  const root=await mkdtemp(join(tmpdir(),'buddy-probe-'));
+  const service=launch(root);
+  t.after(async()=>{
+    server.closeAllConnections();
+    server.close();
+    service.child.kill();
+    await rm(root,{recursive:true,force:true});
+  });
+  const send=(name,location)=>service.send({type:'connection.test',requestId:name,config:{
+    protocol:'chat',model:name,executionLocation:location,baseUrl:`http://127.0.0.1:${server.address().port}/${name}/v1`}});
+  send('cloud','cloud');
+  await started;
+  service.send({type:'probes.cancelExternal'});
+  assert.equal((await service.wait('connection.result')).payload.ok,false);
+  const marker=service.events.length;
+  send('local','edge');
+  assert.equal((await service.wait('connection.result',marker)).payload.ok,true);
+});

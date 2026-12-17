@@ -185,7 +185,11 @@ class _ControlsState extends State<WorkspaceControls> {
       final width = limits.maxWidth,
           compact = width < (a.uiLanguage == 'zh' ? 600 : 930);
       final enabled = !a.busy && !a.switchingExhibition;
-      final ready = a.mode == 'rwkv' && a.modelConnectionVerified;
+      final ready =
+          a.mode == 'rwkv' &&
+          (a.inferenceRoute == 'cloud'
+              ? a.localStandbyStatus == '就绪'
+              : a.modelConnectionVerified);
       final status = tr(
         a.mode == 'local'
             ? '本地演示'
@@ -288,12 +292,13 @@ class _ControlsState extends State<WorkspaceControls> {
                 if (width >= (a.exhibition ? 400 : 330))
                   Flexible(
                     child: Tooltip(
-                      message:
-                          '${a.modelConnectionLabel}\n${a.modelConnectionDetail}\n$usage',
+                      message: a.inferenceRoute == 'cloud'
+                          ? '${a.config["model"] ?? ""} · ${tr(a.localStandbyStatus)}\n$usage'
+                          : '${a.modelConnectionLabel}\n${a.modelConnectionDetail}\n$usage',
                       child: TextButton(
                         onPressed: enabled ? widget.settings : null,
                         child: Text(
-                          '${load['GB'] == null ? '' : '${load['GB']} GB · '}${a.mode == 'rwkv' ? (a.config['model'] ?? '') : ''} ● ${a.inferenceRoute == 'cloud' ? tr('本地状态未检测') : status}${width >= 815 && usage.isNotEmpty ? '   $usage' : ''}',
+                          '${load['GB'] == null ? '' : '${load['GB']} GB · '}${a.mode == 'rwkv' ? (a.config['model'] ?? '') : ''} ● ${a.inferenceRoute == 'cloud' ? tr(a.localStandbyStatus) : status}${width >= 815 && usage.isNotEmpty ? '   $usage' : ''}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: labelStyle.copyWith(
