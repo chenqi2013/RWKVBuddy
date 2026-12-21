@@ -85,6 +85,24 @@ void main() {
       expect(find.text('下载 HTML'), findsOneWidget);
       expect(find.text('网页预览 · 已生成'), findsOneWidget);
       expect(find.text('网页预览 · 内容核对已通过'), findsNothing);
+      agent.run!['htmlGeneration'] = {
+        'status': 'completed',
+        'completedCount': 1,
+        'pages': [
+          {
+            'status': 'completed',
+            'fileId': 'page',
+            'contentMode': 'source-bound',
+            'designFallback': true,
+          },
+        ],
+      };
+      agent.update();
+      await tester.pump();
+      expect(find.text('已使用默认布局，分析原文已保留。'), findsOneWidget);
+      expect(find.text('打开网页'), findsOneWidget);
+      expect(find.text('下载'), findsOneWidget);
+      expect(find.text('分析已完成 · 网页生成失败'), findsNothing);
       agent.run!['deliverables'] = [];
       for (final status in ['deciding', 'not_needed']) {
         agent.run!['htmlGeneration'] = {'status': status};

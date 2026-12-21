@@ -872,7 +872,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
             keyboardType: TextInputType.number,
             decoration: InputDecoration(
               labelText: ui(widget.agent.uiLanguage, '上下文窗口 Token（可选）'),
-              helperText: '按服务实际配置填写；文档按 Token 预算提供全文或分段。留空时文档预算按 32K 估算。',
+              helperText: '留空时优先读取服务报告的窗口，未知时按 32K 估算。文档过长将分批分析。',
               helperMaxLines: 2,
             ),
           ),
@@ -889,6 +889,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
               : 4096,
           decoration: InputDecoration(
             labelText: ui(widget.agent.uiLanguage, '单次最大输出 Token'),
+            helperText: '分析文档时最多使用窗口的 1/4，给输入资料保留空间。',
           ),
           items: [
             1024,

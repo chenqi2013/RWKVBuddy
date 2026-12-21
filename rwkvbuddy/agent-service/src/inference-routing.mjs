@@ -165,7 +165,7 @@ export class InferenceRouter {
     if(!this.edgeLock && (sensitiveMaterial(value) || (this.words.length && this.words.some(word=>JSON.stringify(value??'').toLowerCase().includes(word)))))
       this.edgeLock='检测到敏感内容，限定端侧处理';
   }
-  async select(stage,payload={}, {signal,forceCloud=false,upgradeReason='',requiredOutputTokens}={}) {
+  async select(stage,payload={}, {signal,forceCloud=false,upgradeReason='',requiredOutputTokens,documentInput}={}) {
     signal?.throwIfAborted();
     const eligible=location=>{
       const config=this.configFor(stage,location);
@@ -173,6 +173,10 @@ export class InferenceRouter {
       if(location==='edge' && ((this.mode==='edge'&&this.deviceOnly)||this.edgeLock) && !onDevice(config))return false;
       if(stage==='ocr'&&(config.supportsVision===false||config.localModelId||config.protocol==='native'))return false;
       if(stage==='html'&&(config.localModelId||config.protocol==='native'))return false;
+      if(documentInput!==undefined){
+        const window=Number(config.contextWindowTokens)||32768;
+        return documentInput+requiredOutputTokens+Math.min(4096,Math.floor(window/4))<=window;
+      }
       // Context is an estimate, and only enforced against an explicitly configured window.
       const input={...payload};delete input.images;
       const estimated=Math.ceil(Buffer.byteLength(JSON.stringify(input))/3)+(stage==='ocr'?16384:stage==='html'?requiredOutputTokens||3200:requiredOutputTokens||config.maxTokens||4096);

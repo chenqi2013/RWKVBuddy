@@ -157,6 +157,9 @@ export class Provider {
           if (response.status === 503 && options.images?.length) {
             throw Object.assign(new Error('视觉模型服务暂不可用（HTTP 503）。'), {code:'MODEL_UNAVAILABLE'});
           }
+          if (response.status===404 && mode==='chat' && (config.id==='rwkv-subtasks'||config.htmlRenderer)) {
+            throw new Error('RWKV 网页生成服务未提供当前聊天接口（HTTP 404）。请在模型服务中选择支持聊天的主模型（如 Qwen4），RWKV 可保留在网页生成设置中。');
+          }
           if (mode === 'chat' && jsonOutput && [400, 422].includes(response.status)) {
             throw new Error(`模型服务 HTTP ${response.status}：请检查服务是否支持 JSON 输出模式（response_format），以及模型名称、参数和上下文上限。`);
           }

@@ -316,3 +316,33 @@ test('byte-identical directory failures are attempted once even when copies are 
   await prepareDocuments(await indexProject(root), undefined, () => {}, provider);
   assert.equal(calls, 2);
 });
+
+test('a nested OCR text object is decoded once for identical pictures in separate folders',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'buddy-nested-ocr-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const {mkdir}=await import('node:fs/promises');
+ for(const folder of ['F-1','F-10','F-11']){
+   await mkdir(join(root,folder));
+   await writeFile(join(root,folder,'6.png'),png);
+ }
+ const calls=[];
+ const text='发票\n金额 00123.40\n';
+ const provider=await modelProvider(t,calls,(_,response)=>{
+   response.writeHead(200,{'Content-Type':'application/json'});
+   response.end(JSON.stringify({choices:[{message:{content:JSON.stringify({text:{text}})},finish_reason:'stop'}]}));
+ });
+ const snapshot=await indexProject(root);
+ await prepareDocuments(snapshot,new AbortController().signal,()=>{},provider);
+ assert.equal(calls.length,1);
+ assert.equal(Object.keys(snapshot.files).length,3);
+ for(const file of Object.values(snapshot.files))assert.equal(file.content.trim(),text.trim());
+});
+
+test('ambiguous, empty and recursive OCR payloads are not turned into evidence',async()=>{
+ const {recognizeImage}=await import('../src/image-ocr.mjs');
+ for(const result of [null,{text:[]},{text:{text:' '}},{text:{text:3}},{text:{text:{text:'invoice'}}},
+    {text:{text:'invoice',more:'unread'}},{text:{text:'invoice'},tool:'execute'}]){
+   await assert.rejects(recognizeImage(png,'.png',new AbortController().signal,
+     {generate:async()=>result,resolveModel:async()=>'fixture'}),{code:'OCR_INVALID_RESULT'});
+ }
+});

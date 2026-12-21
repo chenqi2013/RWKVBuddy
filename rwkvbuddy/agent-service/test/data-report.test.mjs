@@ -170,3 +170,74 @@ test('three bound reports start layouts together and a failed layout does not di
  assert.equal(state.htmlGeneration.pages.filter(p=>p.designFallback).length,1);
  for(const file of state.deliverables)assert.match(await readFile(file.path,'utf8'),/1,798,465/);
 });
+
+const nativeConfig={baseUrl:'http://127.0.0.1:7861/v1',model:'rwkv-g1n-7b-4119',htmlTransport:'completions'};
+const serverInfo={isolated_model_worker:true,dynamic_batching:true,vibe_html:{endpoint:'/v1/completions'},models:[nativeConfig.model,'rwkv-g1n-1b-6859']};
+const broken={status:500,text:JSON.stringify({error:{message:'推理失败，请查看服务日志'}})};
+test('three parallel layouts share one local worker recovery, then retry only their original model',async t=>{
+ const {RwkvHtml}=await import('../src/rwkv-html.mjs');
+ const root=await scratch(t),seen=[],events=[];
+ let calls=0,analyses=0;
+ const generator=new RwkvHtml(nativeConfig,{request:async(url,{body,onLine})=>{
+   if(!body){seen.push('config');assert.equal(new URL(url).pathname,'/api/config');return {status:200,text:JSON.stringify(serverInfo)};}
+   if(body.max_tokens===1){
+     seen.push(body.model);
+     assert.equal(body.prompt,'OK');assert.equal(body.stream,false);
+     return body.model===nativeConfig.model?broken:{status:200,text:'{"choices":[{}]}'};
+   }
+   assert.equal(body.model,nativeConfig.model);
+   if(++calls<=3){onLine('data: '+broken.text);return;}
+   const html=layout({blocks:prepareDataReport(source).shape.blocks});
+   return {status:200,text:JSON.stringify({choices:[{text:html}]})};
+ }});
+ const run=new AgentRun({mode:'rwkv',sourceMode:'text',question:'生成网页',config:{model:'main'},htmlConfig:nativeConfig,htmlPageCount:3},root,e=>events.push(e),{
+   provider:{generate:async()=>{analyses++;return {answer:source};}},htmlGenerator:generator,
+ });
+ const state=await run.execute();
+ assert.equal(analyses,1);
+ assert.deepEqual(seen,['config',nativeConfig.model,'rwkv-g1n-1b-6859']);
+ assert.equal(calls,6);
+ assert.equal(state.deliverables.length,3);
+ assert.ok(state.htmlGeneration.pages.every(p=>p.attempt===2&&p.layoutSource==='model'&&p.review.valid));
+ assert.ok(events.some(e=>e.type==='trace.delta'&&e.payload.phase==='recovering'));
+ assert.ok(state.traces.filter(t=>t.kind==='html').every(t=>t.status==='completed'&&t.recovery==='local-retry'));
+});
+
+test('persistent inference failure stops after one retry and preserves a verified downloadable report',async t=>{
+ const {RwkvHtml}=await import('../src/rwkv-html.mjs');
+ let calls=0;
+ const generator=new RwkvHtml(nativeConfig,{request:async(url,{body})=>{
+   if(!body)return {status:404,text:''};
+   calls++;return broken;
+ }});
+ const state=await new AgentRun({mode:'rwkv',sourceMode:'text',question:'生成网页',config:{model:'main'},htmlConfig:nativeConfig},await scratch(t),()=>{},{
+   provider:{generate:async()=>({answer:source})},htmlGenerator:generator,
+ }).execute();
+ assert.equal(calls,2);
+ const page=state.htmlGeneration.pages[0];
+ assert.equal(page.layoutTraceId,state.traces.find(t=>t.kind==='html').id);
+ assert.equal(page.designFallback,true);assert.equal(page.status,'completed');
+ assert.ok(verifyDataReport(await readFile(state.deliverables[0].path,'utf8'),prepareDataReport(source)).valid);
+ assert.equal(state.answer,source);
+});
+
+test('remote, unauthorized and interrupted layout calls never trigger checkpoint switching',async()=>{
+ const {RwkvHtml}=await import('../src/rwkv-html.mjs');
+ for(const scenario of ['remote','401','cancel','partial']){
+   let calls=0;
+   const controller=new AbortController();
+   const config=scenario==='remote'?{...nativeConfig,baseUrl:'https://example.org/v1'}:nativeConfig;
+   const gen=new RwkvHtml(config,{request:async(url,{onLine})=>{
+     calls++;
+     if(scenario==='401')return {...broken,status:401};
+     if(scenario==='cancel')controller.abort();
+     if(scenario==='partial'){
+       onLine('data: {"choices":[{"text":"<html>"}]}');
+       onLine('data: '+broken.text);
+     }
+     return broken;
+   }});
+   await assert.rejects(gen.generate('test','ok',controller.signal));
+   assert.equal(calls,1,scenario);
+ }
+});

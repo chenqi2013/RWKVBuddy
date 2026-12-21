@@ -168,6 +168,10 @@ class _TraceViewState extends State<TraceView> {
       : trace['kind'] == 'ocr'
       ? '图片识别'
       : switch (trace['name']) {
+          _ when trace['kind'] == 'html' =>
+            trace['input']?['purpose'] == 'data-report-layout'
+                ? '网页排版'
+                : '生成网页',
           'input.read' =>
             trace['input']?['reuse'] == true
                 ? '读取上一轮资料和成果'
@@ -186,6 +190,16 @@ class _TraceViewState extends State<TraceView> {
           'lua.ledger' => '核算经营数据',
           'lua.cash' => '核算资金流水',
           'local.analyze' => '整理资料与本地分析',
+          _
+              when trace['kind'] == 'model' &&
+                  trace['input']?['documentBatch'] is Map =>
+            trace['input']['documentBatch']['step'] == 'merge'
+                ? '合并分批摘要'
+                : '分析资料 · 第 ${trace['input']['documentBatch']['index']} 批',
+          _
+              when trace['kind'] == 'model' &&
+                  trace['input']?['batchCount'] != null =>
+            '汇总 ${trace['input']['batchCount']} 批资料',
           _ => trace['kind'] == 'model' ? '分析与整理' : '调用工具：${trace['name']}',
         };
 
@@ -383,13 +397,17 @@ class _TraceViewState extends State<TraceView> {
           child: CircularProgressIndicator(strokeWidth: 1.5),
         )
       : Icon(
-          status == 'failed'
+          status == 'warning'
+              ? Icons.warning_amber_rounded
+              : status == 'failed'
               ? Icons.error_outline
               : (status == 'cancelled' || status == 'interrupted')
               ? Icons.stop_circle_outlined
               : Icons.check_circle_outline,
           size: 14,
-          color: status == 'failed'
+          color: status == 'warning'
+              ? const Color(0xFFD39800)
+              : status == 'failed'
               ? Colors.deepOrange
               : (status == 'cancelled' || status == 'interrupted')
               ? Colors.grey
@@ -455,7 +473,9 @@ class _TraceViewState extends State<TraceView> {
         );
       }
       final project = input['project'] is Map;
-      if (input['stalledRecovery'] == true) {
+      if (input['reportRecovery'] == true) {
+        rows.add(_note('上一份报告未写完，复用已有的工具结果重新整理结论'));
+      } else if (input['stalledRecovery'] == true) {
         rows.add(_note('已停止重复输出，重新请求完整回答'));
       } else if (input['jsonRecovery'] == true) {
         rows.add(_note('返回格式不符合要求，已启用 JSON 输出模式重新请求'));
@@ -849,6 +869,30 @@ class _TraceViewState extends State<TraceView> {
 
   String? _recovery(Json trace, List<Json> traces, dynamic runStatus) {
     if (trace['status'] != 'failed') return null;
+    if (trace['kind'] == 'html' &&
+        trace['input']?['purpose'] == 'data-report-layout') {
+      final state = turn == null || turn!['id'] == agent.runId
+          ? agent.run
+          : turn;
+      final index = trace['input']['pageIndex'];
+      final pages = state?['htmlGeneration']?['pages'];
+      if (pages is List && index is int && index >= 0 && index < pages.length) {
+        final page = pages[index];
+        if (page is! Map ||
+            (page['layoutTraceId'] != null &&
+                page['layoutTraceId'] != trace['id'])) {
+          return null;
+        }
+        if (page['status'] == 'completed' &&
+            page['designFallback'] == true &&
+            page['fileId'] != null) {
+          return 'layoutFallback';
+        }
+        if (page['status'] == 'running' && runStatus == 'running') {
+          return 'savingLayout';
+        }
+      }
+    }
     final later = traces.skip(traces.indexOf(trace) + 1);
     if (trace['kind'] == 'model') {
       final id = trace['context']?['generationId'];
@@ -917,7 +961,11 @@ class _TraceViewState extends State<TraceView> {
               Padding(
                 padding: const EdgeInsets.only(top: 2),
                 child: _indicator(
-                  recovery == 'recovered'
+                  recovery == 'layoutFallback'
+                      ? 'warning'
+                      : recovery == 'savingLayout'
+                      ? 'running'
+                      : recovery == 'recovered'
                       ? 'completed'
                       : recovery == 'retrying'
                       ? 'running'
@@ -974,9 +1022,21 @@ class _TraceViewState extends State<TraceView> {
                     ),
                     Text(
                       [
-                        if (trace['kind'] == 'model' || trace['kind'] == 'tool')
+                        if (trace['kind'] == 'model' ||
+                            trace['kind'] == 'tool' ||
+                            trace['kind'] == 'html')
                           '${trace['name']}',
-                        recovery == 'recovered'
+                        recovery == 'layoutFallback'
+                            ? '已使用默认布局'
+                            : recovery == 'savingLayout'
+                            ? '正在保存网页'
+                            : trace['recovery'] == 'local-retry' &&
+                                  trace['status'] == 'completed'
+                            ? '重试成功'
+                            : trace['phase'] == 'recovering' &&
+                                  trace['status'] == 'running'
+                            ? '正在恢复本机推理'
+                            : recovery == 'recovered'
                             ? '失败后已修复'
                             : recovery == 'retrying'
                             ? '正在自动修正'
@@ -987,7 +1047,15 @@ class _TraceViewState extends State<TraceView> {
                       style: const TextStyle(fontSize: 10, color: Colors.grey),
                     ),
                     _operation(trace),
-                    if (recovery != null)
+                    if (recovery == 'layoutFallback')
+                      const Text(
+                        '网页已生成，分析原文已保留。排版错误可在调用详情查看。',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: Color(0xFF936300),
+                        ),
+                      )
+                    else if (recovery != null && recovery != 'savingLayout')
                       Text(
                         trace['kind'] == 'model'
                             ? recovery == 'recovered'

@@ -115,9 +115,14 @@ export async function recognizeImage(bytes, extension, signal, provider, onDelta
     const attempt = () => {
       const operation=async delta=>{
         const value=await transcribe(delta);
-        if(typeof value.text!=='string')throw Object.assign(new Error('模型未返回有效的 OCR text 字段'),{code:'OCR_INVALID_RESULT'});
-        if(!value.text.trim())throw Object.assign(new Error('未识别到文字，请检查图片内容和清晰度'),{code:'OCR_INVALID_RESULT'});
-        return value;
+        // Some vision models wrap the requested text object in another text field.
+        // Accept that exact shape only. Never stringify arbitrary model output.
+        const field=value?.text;
+        const text=field && typeof field==='object' && !Array.isArray(field) &&
+          Object.keys(value).length===1 && Object.keys(field).length===1 ? field.text : field;
+        if(typeof text!=='string')throw Object.assign(new Error('模型未返回有效的 OCR text 字段'),{code:'OCR_INVALID_RESULT'});
+        if(!text.trim())throw Object.assign(new Error('未识别到文字，请检查图片内容和清晰度'),{code:'OCR_INVALID_RESULT'});
+        return {text};
       };
       return routing ? routing.execute(selection,()=>routing.trace('ocr',{model:selection.config.model,location:selection.location},delta=>
         operation((n,text,status)=>{delta(n,text,status);onDelta(n,text,status);}))) : operation(onDelta);

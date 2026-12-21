@@ -2883,15 +2883,36 @@ class _WorkspacePageState extends State<WorkspacePage>
                     : '已生成 ${stage['characters'] ?? 0} 字符 · ${stage['model'] ?? 'RWKV'}',
                 style: const TextStyle(fontSize: 11, color: muted),
               ),
-            if (stage['designFallback'] == true)
-              const Text(
-                '模型排版未完成，已使用保留完整原文的默认布局。',
-                style: TextStyle(fontSize: 11, color: muted),
+            if (status == 'completed' && stage['designFallback'] == true)
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 16,
+                      color: Color(0xFFD39800),
+                    ),
+                    SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        '已使用默认布局，分析原文已保留。',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: Color(0xFF936300),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             if (status == 'running' && (stage['attempt'] as num? ?? 1) > 1)
-              const Text(
-                '网页输出异常，正在自动重试（1/1）',
-                style: TextStyle(fontSize: 11, color: Colors.deepOrange),
+              Text(
+                stage['recovery'] == 'local-retry'
+                    ? '本机推理正在恢复并重试（1/1）'
+                    : '网页输出异常，正在自动重试（1/1）',
+                style: const TextStyle(fontSize: 11, color: Color(0xFF936300)),
               ),
             Wrap(
               spacing: 4,

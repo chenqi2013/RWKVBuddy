@@ -118,13 +118,140 @@ test('the actual generation payload includes every worksheet for a workbook larg
  const state=await run.execute();assert.equal(state.status,'completed',state.error);assert.equal(calls,1);
 });
 
-test('output recovery reserves the larger answer allowance before selecting the next document fragment',async t=>{
- const root=await scratch(t),path=join(root,'long.txt');await writeFile(path,'x'.repeat(40000));const lengths=[];
+test('output recovery reuses the complete batch results and increases the final answer allowance',async t=>{
+ const root=await scratch(t),path=join(root,'long.txt');
+ const input='x'.repeat(68000)+'\n最后一行 12345';
+ await writeFile(path,input);
+ const fragments=[],answers=[];
  const run=new AgentRun({mode:'rwkv',sourceMode:'files',selectedFiles:[path],question:'总结这个文件',config:{contextWindowTokens:32768,maxTokens:4096,protocol:'chat'}},join(root,'runs'),()=>{},
-  {provider:{generate:async(_instruction,payload,_signal,_delta,options)=>{
-   lengths.push(payload.sourceTexts[0].providedCharacters);
-   if(lengths.length===1)throw Object.assign(new Error('truncated'),{code:'MODEL_OUTPUT_TRUNCATED'});
-   assert.equal(options.maxTokens,8192);assert.equal(payload.sourceTexts[0].textComplete,false);return {answer:'仅总结已提供片段。'};
+  {provider:{generate:async(instruction,payload,_signal,_delta,options)=>{
+   assert.ok(estimateTokens({instruction,...payload})+options.maxTokens<=32768);
+   if(payload.documentBatch){
+     fragments.push(...payload.sourceTexts.map(s=>s.excerpt));
+     return {answer:'批次'+payload.documentBatch.index};
+   }
+   assert.deepEqual(payload.documentSummaries,['批次1','批次2']);
+   answers.push(options.maxTokens);
+   if(answers.length===1)throw Object.assign(new Error('truncated'),{code:'MODEL_OUTPUT_TRUNCATED'});
+   return {answer:'已汇总两批。'};
   }}});
- const state=await run.execute();assert.equal(state.status,'completed',state.error);assert.equal(lengths.length,2);assert.ok(lengths[1]<lengths[0]);
+ const state=await run.execute();assert.equal(state.status,'completed',state.error);
+ assert.deepEqual(answers,[4096,8192]);assert.equal(fragments.join(''),input);
+ assert.equal(state.evidence[0].textComplete,true);
+});
+
+test('oversized output defaults do not leave a zero source allowance, even on the wire',async t=>{
+ const root=await scratch(t),path=join(root,'a.txt');await writeFile(path,'内容完整');
+ assert.ok(sourceTokenBudget({maxTokens:65536})>0);
+ const run=new AgentRun({mode:'rwkv',sourceMode:'files',selectedFiles:[path],question:'请总结',config:{maxTokens:65536}},join(root,'runs'),()=>{},
+  {provider:{generate:async(_instruction,payload,_signal,_delta,options)=>{
+    assert.equal(options.maxTokens,8192);
+    assert.equal(payload.sourceTexts[0].excerpt,'内容完整');
+    return {answer:'完成'};
+  }}});
+ const state=await run.execute();assert.equal(state.status,'completed',state.error);
+ assert.equal(state.documentWindows[0].estimated,true);
+});
+
+test('incomplete batches never yield a final answer or claim complete coverage',async t=>{
+ const root=await scratch(t),path=join(root,'long.txt');await writeFile(path,'正文内容'.repeat(18000));
+ const run=new AgentRun({mode:'rwkv',sourceMode:'directory',workspace:root,question:'总结这个文件',config:{maxTokens:4096}},await scratch(t),()=>{},
+  {provider:{generate:async(_instruction,payload)=>{
+    assert.ok(payload.documentBatch);
+    return payload.documentBatch.index===1?{answer:'第一批'}:{tool:'calculator'};
+  }}});
+ const state=await run.execute();
+ assert.match(state.error,/未返回有效摘要/);
+ assert.equal(state.answer,'');assert.deepEqual(state.coverage.incomplete,['long.txt']);
+});
+
+test('model discovery uses reported context only for the requested endpoint and model, explicit settings win',async t=>{
+ const {createServer}=await import('node:http');
+ const {once}=await import('node:events');
+ const {resolveDocumentWindow}=await import('../src/connection.mjs');
+ const requests=[];
+ const server=createServer((req,res)=>{
+   requests.push(req.url);
+   res.end(JSON.stringify({data:[{id:'other',context_length:98304},{id:'qwen',context_length:32768},{id:'rwkv'}]}));
+ });
+ server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>server.close());
+ const signal=new AbortController().signal;
+ const config={model:'qwen',baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',protocol:'chat'};
+ const manual={...config,contextWindowTokens:16384};
+ await resolveDocumentWindow(manual,signal);
+ assert.equal(manual.contextWindowTokens,16384);assert.equal(requests.length,0);
+ await resolveDocumentWindow(config,signal);
+ assert.equal(config.contextWindowTokens,32768);
+ const unknown={model:'rwkv',baseUrl:config.baseUrl};
+ await resolveDocumentWindow(unknown,signal);
+ assert.equal(unknown.contextWindowTokens,undefined);
+ assert.deepEqual(requests,['/v1/models']);
+});
+
+test('36 parsed paths, 14 distinct documents, oversized saved output, all delivered in one request',async t=>{
+ const root=await scratch(t);
+ const files={},index={},inputHashes={};
+ for(let i=0;i<36;i++){
+   const path='folder/'+i+'.txt',key=String(i%14);
+   files[path]={content:key+'测试'.repeat(250),hash:key,lines:1};
+   inputHashes[path]=key;index[path]={type:'file',readable:true};
+ }
+ const reuseSnapshot=join(root,'inputs.snapshot.json');
+ await writeFile(reuseSnapshot,JSON.stringify({root,project:true,workspaceKind:'documents',index,files,inputHashes,warnings:[]}));
+ const calls=[];
+ const config={model:'local',executionLocation:'edge',baseUrl:'http://127.0.0.1:7861/v1',contextWindowTokens:32768,maxTokens:65536};
+ const run=new AgentRun({mode:'rwkv',workspace:root,reuseSnapshot,config,routing:{mode:'edge',deviceOnly:true,edge:config},question:'分析表格'},join(root,'runs'),()=>{});
+ run.router.provider=()=>({config,generate:async(instruction,payload,_signal,_delta,options)=>{
+   calls.push(options.maxTokens);
+   assert.ok(estimateTokens({instruction,...payload})+options.maxTokens<32768);
+   assert.equal(payload.sourceTexts.length,14);
+   assert.ok(payload.sourceTexts.every(s=>s.textComplete&&s.excerpt===files[s.path].content));
+   assert.equal(new Set(payload.project.coverage.duplicates.flat()).size,36);
+   return {answer:'汇总成功'};
+ }});
+ const state=await run.execute();
+ assert.equal(state.status,'completed',state.error);assert.deepEqual(calls,[8192]);
+ assert.equal(state.coverage.covered,36);assert.equal(state.coverage.reused.length,22);
+ assert.equal(state.coverage.provided,14);
+});
+
+test('very large workbook inventory is paged along with all rows, without splitting unicode',async ()=>{
+ const {documentPayload}=await import('../src/document-analysis.mjs');
+ const sheets=Array.from({length:1200},(_,i)=>({name:'标签页'+i,startLine:i+1,endLine:i+1}));
+ const content='📒账单'.repeat(18000);
+ const snapshot={files:{book:{content}}};
+ const source={path:'book',id:'E1',totalLines:1,totalCharacters:content.length,workbook:{sheetCount:sheets.length,sheets}};
+ const inventory=[],texts=[];
+ const result=await documentPayload({snapshot,configs:[{contextWindowTokens:16384,maxTokens:4096}],instruction:'分析',
+   payload:{question:'分析',warnings:[],evidence:[source],sourceTexts:[source]},delivered:()=>{},
+   summarize:async part=>{
+     for(const record of part.sourceTexts){
+       if(record.sheetInventory)inventory.push(...record.sheetInventory);
+       if(record.excerpt){assert.ok(record.excerpt.isWellFormed());texts.push(record.excerpt);}
+     }
+     return '批次完成';
+   }});
+ assert.ok(result.batchCount>1);
+ assert.deepEqual(inventory,sheets);assert.equal(texts.join(''),content);
+});
+
+test('unfinished Qwen document Markdown retries only the answer, without repeating completed tools',async t=>{
+ const root=await scratch(t),path=join(root,'doc.txt');await writeFile(path,'统计记录');
+ const {unfinishedReport}=await import('../src/document-analysis.mjs');
+ const report='## 综合结论\n'+'| 值 | 123 |\n'.repeat(40);
+ assert.equal(unfinishedReport(report+'- **但备注标注'),true);
+ assert.equal(unfinishedReport(report+'- **备注**：完整。'),false);
+ assert.equal(unfinishedReport(report+'- 各行'),true);
+ assert.equal(unfinishedReport(report+'| 各行 | 已验证 |'),false);
+ assert.equal(unfinishedReport(report+'```'),false);
+ const run=new AgentRun({mode:'rwkv',sourceMode:'files',selectedFiles:[path],question:'分析',config:{model:'qwen4-35b-a3b',protocol:'chat'}},join(root,'runs'),()=>{},
+  {provider:{generate:async(instruction,payload,signal,onDelta,options)=>{
+   if(!payload.toolResults.length)return {tool:'calculator',arguments:{expression:'10*12'}};
+   if(!options.retryStalledJson)return {answer:report+'**核算验证：** 经 calculator 逐笔核算，所有 10 笔记录的'};
+   assert.match(instruction,/不要再请求工具/);assert.equal(payload.toolResults[0].result.result,120);
+   return {answer:'已核实，合计 120。'};
+  }}});
+ const state=await run.execute();
+ assert.equal(state.status,'completed',state.error);assert.equal(state.answer,'已核实，合计 120。');
+ assert.equal(state.traces.filter(t=>t.name==='calculator').length,1);
 });

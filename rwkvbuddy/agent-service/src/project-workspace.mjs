@@ -179,7 +179,7 @@ export function projectOverview(snapshot) {
 
 export function projectCoverage(snapshot) {
   const files = Object.entries(snapshot.index).filter(([, item]) => item.type === 'file');
-  const evidence = snapshot.evidence || [];
+  const evidence = (snapshot.evidence || []).filter(e=>e.providedCharacters!==0 || e.textRanges?.length);
   const unread = files.filter(([path, item]) => item.readable && !evidence.some(e => e.path === path));
   const excluded = files.filter(([, item]) => !item.readable).map(([path, item]) => ({ path, reason: item.reason || '不支持此格式' }));
   const incomplete = evidence.filter(e => {
@@ -262,12 +262,12 @@ export async function prepareDocuments(snapshot, signal, send = () => {}, provid
 }
 
 export function documentFacts(snapshot,options={}) {
-  const files=sourceContext(Object.entries(snapshot.files).slice(0,45).map(([path,file],index)=>[
+  const files=sourceContext(Object.entries(snapshot.files).map(([path,file],index)=>[
     {id:`E${index+1}`,path,hash:file.hash,label:path,extracted:file.extracted,...(file.ocr?{ocr:file.ocr}:{})},file]),options);
-  const evidence=files.filter(file=>file.providedCharacters>0).map(({excerpt,...source})=>source);
+  const evidence=files.filter(file=>options.defer||file.providedCharacters>0).map(({excerpt,...source})=>source);
   snapshot.evidence = evidence;
   const warnings = [...snapshot.warnings];
-  if(files.some(file=>!file.textComplete))warnings.push('正文超过当前模型上下文预算，已明确标记未提供部分；工作表清单来自完整解析结果，需用 read_file 继续读取，不代表已通读。');
+  if(!options.defer&&files.some(file=>!file.textComplete))warnings.push('正文超过当前模型上下文预算，已明确标记未提供部分；工作表清单来自完整解析结果，需用 read_file 继续读取，不代表已通读。');
   return { evidence, files, warnings, sourceMode: 'directory' };
 }
 export async function projectTool(name, args, snapshot, evidence, signal, provider,options={}) {

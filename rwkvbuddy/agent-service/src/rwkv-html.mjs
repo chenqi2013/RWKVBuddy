@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { directRequest } from './rwkv-worker.mjs';
 import { connection } from './connection.mjs';
 import { GenerationMetrics } from './generation-metrics.mjs';
@@ -166,12 +167,70 @@ export function htmlDraft(content) {
   return content.slice(start);
 }
 
+// The native Windows service keeps a single isolated worker alive across
+// requests. It can still list models after that worker stops generating.
+function localCompletion(target,config) {
+  const url=new URL(target.endpoint);
+  return config.executionLocation!=='cloud' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname) &&
+    url.pathname==='/v1/completions' && /^rwkv-g1n-/i.test(config.model);
+}
+
+function inferenceFailure(message) {
+  return /推理失败，请查看服务日志|无法启动推理，请查看服务日志/.test(message||'');
+}
+
 export class RwkvHtml {
   constructor(config, { request = directRequest } = {}) {
     this.config = config; this.target = connection({ ...config, protocol: 'chat' }); this.request = request;
     if (!['chat', 'openai-chat'].includes(config.htmlTransport)) this.target.endpoint = `${this.target.baseUrl}/completions`;
   }
+  async recoverWorker(signal) {
+    const {endpoint,headers}=this.target;
+    const model=this.config.model;
+    // Probe the requested model first. A transient failure should never
+    // evict a healthy model. No business data is used for these probes.
+    const probe=async id=>{
+      const reply=await this.request(endpoint,{headers,signal:AbortSignal.any([signal,AbortSignal.timeout(90000)]),
+        body:{model:id,prompt:'OK',stream:false,max_tokens:1},limit:65536});
+      const data=JSON.parse(reply.text);
+      if(reply.status===200 && data.choices?.length)return 'ready';
+      return reply.status===500 && inferenceFailure(data.error?.message)?'stalled':'unknown';
+    };
+    const info=await this.request(new URL('/api/config',endpoint).href,
+      {headers,signal:AbortSignal.any([signal,AbortSignal.timeout(2500)]),limit:65536});
+    if(info.status!==200)return;
+    const service=JSON.parse(info.text);
+    if(service.isolated_model_worker!==true || service.dynamic_batching!==true ||
+        service.vibe_html?.endpoint!=='/v1/completions' || !Array.isArray(service.models) ||
+        !service.models.includes(model))return;
+    // Only switch to a known, already installed smaller checkpoint. The
+    // original request below always reloads the user's selected model.
+    const small='rwkv-g1n-1b-6859';
+    if(service.models.includes(small) && /^rwkv-g1n-(3|7)b-/.test(model) &&
+       await probe(model)==='stalled'){
+      checkAbort(signal);
+      await probe(small);
+    }
+  }
+
   async generate(question, answer, signal, onDelta = () => {}, feedback = '',options={}) {
+    try {
+      return await this.generateOnce(question,answer,signal,onDelta,feedback,options);
+    } catch(error) {
+      checkAbort(signal);
+      if(options.allowRecovery===false || !localCompletion(this.target,this.config) || error.diagnostics?.publicCharacters ||
+        !['RWKV_INFERENCE_FAILED','ECONNRESET','ECONNREFUSED','EPIPE'].includes(error.code))throw error;
+      onDelta(0,'',{phase:'recovering',recovery:'local-retry',retryCode:error.code});
+      // The pages in one request share one generator, signal and recovery.
+      this.recovery??=(error.code==='RWKV_INFERENCE_FAILED'
+        ? this.recoverWorker(signal) : delay(600,undefined,{signal}));
+      try { await this.recovery; } catch { checkAbort(signal); }
+      checkAbort(signal);
+      return this.generateOnce(question,answer,signal,onDelta,feedback,{...options,retrying:true});
+    }
+  }
+
+  async generateOnce(question, answer, signal, onDelta, feedback,options) {
     const limits=htmlLimits(options.maxCharacters??this.config.htmlMaxCharacters);
     if(options.reportDesign){limits.maxCharacters=Math.min(limits.maxCharacters,2400);limits.maxTokens=768;}
     const nativePrefill=this.config.htmlTransport!=='openai-chat';
@@ -185,7 +244,7 @@ export class RwkvHtml {
         ] }
       : this.config.htmlTransport === 'chat' ? template : { ...settings, prompt: contents[0] };
     const controller = new AbortController();
-    const requestSignal = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(options.reportDesign?45000:30 * 60 * 1000)]);
+    const requestSignal = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(options.reportDesign?(options.retrying?180000:45000):30 * 60 * 1000)]);
     let content = '',modelContent='', completed, done = false, finish = '', generation = {}, lastPublished = 0, lastPreview = 0, reasoningCharacters = 0, sawEvent = false,localFailure;
     const started = Date.now();
     const timing = {};
@@ -206,6 +265,8 @@ export class RwkvHtml {
     onDelta(0, '', { phase: 'requesting' });
     const consumeEvent = event => {
       sawEvent = true;
+      if(event.error && !modelContent && inferenceFailure(event.error.message))
+        fail('推理失败，请查看服务日志','RWKV_INFERENCE_FAILED');
       if (event.error) throw new Error(event.error.message || 'RWKV 网页生成失败');
       for (const choice of event.choices || []) {
         if ((choice.index ?? 0) !== 0) throw new Error('网页生成只接受一个候选页面');
@@ -258,6 +319,8 @@ export class RwkvHtml {
       throw error;
     } }
     checkAbort(signal);
+    if(response?.status===500 && inferenceFailure(response.text))
+      fail('推理失败，请查看服务日志','RWKV_INFERENCE_FAILED');
     if (response && response.status !== 200) throw new Error(this.config.htmlTransport === 'openai-chat'
       ? `网页模型 HTTP ${response.status}；请检查 Chat Completions 地址、模型名称与 API Key`
       : `RWKV 网页 HTTP ${response.status}；请确认服务支持 /v1/completions、top_k 及 presence_penalty/count_penalty/penalty_decay 参数`);

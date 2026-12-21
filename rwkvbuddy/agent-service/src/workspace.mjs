@@ -201,7 +201,7 @@ export function workspaceFacts(snapshot,options={}) {
     evidence.map(source=>({...source,excerpt:snapshot.files[source.path].content.slice(0,1600)}));
   if(snapshot.attachments)evidence.splice(0,evidence.length,...facts.map(({excerpt,...source})=>source));
   const warnings = [...snapshot.warnings];
-  if(snapshot.attachments&&facts.some(file=>!file.textComplete))warnings.push('正文超过当前模型上下文预算，已明确标记未提供部分；工作表清单来自完整解析结果，需用 read_file 继续读取，不代表已通读。');
+  if(!options.defer&&snapshot.attachments&&facts.some(file=>!file.textComplete))warnings.push('正文超过当前模型上下文预算，已明确标记未提供部分；工作表清单来自完整解析结果，需用 read_file 继续读取，不代表已通读。');
   if(!snapshot.attachments&&Object.values(snapshot.files).some(file=>file.content.length>1600))warnings.push('初始分析提供每个文件的前 1600 个字符。未通读超出片段的内容。');
   if (!snapshot.attachments && facts.length > 45) warnings.push('模型仅接收前 45 个文件片段，优先 README、工程配置及入口代码；其余文件可通过资料工具按需读取。');
   return { evidence, files: facts, warnings, sourceMode: snapshot.textOnly ? 'text' : snapshot.attachments ? 'files' : 'directory' };

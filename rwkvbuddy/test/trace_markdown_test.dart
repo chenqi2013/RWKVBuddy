@@ -7,6 +7,75 @@ import 'package:rwkvbuddy/agent_controller.dart';
 import 'package:rwkvbuddy/trace_view.dart';
 
 void main() {
+  testWidgets(
+    'only the page saved with default layout shows a warning, with raw diagnostics in details',
+    (tester) async {
+      final agent = AgentController(autoConnect: false);
+      addTearDown(agent.dispose);
+      final page = <String, dynamic>{
+        'status': 'completed',
+        'fileId': 'saved',
+        'layoutTraceId': 'design',
+        'designFallback': true,
+      };
+      const raw = '推理失败，请查看服务日志';
+      final trace = <String, dynamic>{
+        'id': 'design',
+        'kind': 'html',
+        'name': 'rwkv-g1n-7b-4119',
+        'status': 'failed',
+        'error': raw,
+        'input': {'purpose': 'data-report-layout', 'pageIndex': 0},
+      };
+      agent.run = {
+        'id': 'current',
+        'status': 'partial',
+        'htmlGeneration': {
+          'pages': [
+            page,
+            {'status': 'failed'},
+          ],
+        },
+      };
+      agent.traces = [
+        trace,
+        {
+          ...trace,
+          'id': 'other',
+          'error': '其他网页未能保存',
+          'input': {'purpose': 'data-report-layout', 'pageIndex': 1},
+        },
+      ];
+      Future<void> render() => tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ListView(
+              children: [TraceView(agent: agent, onExport: () {})],
+            ),
+          ),
+        ),
+      );
+      await render();
+      expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
+      expect(find.textContaining('已使用默认布局'), findsOneWidget);
+      expect(find.text(raw), findsNothing);
+      expect(find.text('其他网页未能保存'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('details-design')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(raw, findRichText: true), findsWidgets);
+      await tester.tap(find.byKey(const ValueKey('details-design')));
+      await tester.pumpAndSettle();
+      page['status'] = 'failed';
+      await render();
+      expect(find.byIcon(Icons.warning_amber_rounded), findsNothing);
+      expect(find.text(raw), findsOneWidget);
+      page['status'] = 'completed';
+      page.remove('layoutTraceId');
+      await render();
+      expect(find.textContaining('已使用默认布局'), findsOneWidget);
+    },
+  );
+
   testWidgets('only retries of the same generation resolve a model error', (
     tester,
   ) async {

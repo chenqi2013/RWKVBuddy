@@ -39,6 +39,24 @@ export function connection(config = {}) {
   }
   return { baseUrl, protocol, headers, apiKey, endpoint: `${baseUrl}/${protocol === 'rwkv' ? 'batch/completions' : 'chat/completions'}` };
 }
+// Use reported serving limits only for the matching endpoint and model.
+// Never infer an active context from a model's theoretical training length.
+const modelWindows=new Map();
+export async function resolveDocumentWindow(config,signal) {
+  if(!config?.model || config.contextWindowTokens>0 || !config.baseUrl || config.localModelId)return;
+  const key=connection(config).baseUrl;
+  let known=modelWindows.get(key);
+  if(!known || Date.now()-known.time>60000){
+    // External endpoints are learned from normal connection checks only.
+    if(!/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/i.test(key))return;
+    try{
+      await listModels(config,AbortSignal.any([signal,AbortSignal.timeout(1800)]));
+      known=modelWindows.get(key);
+    }catch{signal.throwIfAborted();return;}
+  }
+  const window=known?.limits.get(config.model);
+  if(window)config.contextWindowTokens=window;
+}
 export async function listModels(config, signal) {
   const target = connection(config);
   const start = Date.now();
@@ -70,6 +88,14 @@ export async function listModels(config, signal) {
   if (!Array.isArray(rows)) throw new Error('服务未返回兼容的模型列表');
   const models = [...new Set(rows.map((item) => typeof item === 'string' ? item : item.id || item.name)
     .filter((value) => typeof value === 'string' && value.length <= 300))].slice(0, 200);
-  return { models, latencyMs: Date.now() - start, baseUrl: target.baseUrl,
+  const limits=new Map();
+  for(const row of rows){
+    const id=row?.id||row?.name;
+    const window=Number(row?.context_length??row?.max_model_len??row?.context_window??row?.n_ctx);
+    if(models.includes(id)&&Number.isSafeInteger(window)&&window>=1024&&window<=16777216)limits.set(id,window);
+  }
+  if(modelWindows.size>=64)modelWindows.delete(modelWindows.keys().next().value);
+  modelWindows.set(target.baseUrl,{time:Date.now(),limits});
+  return { models, contextWindows:Object.fromEntries(limits), latencyMs: Date.now() - start, baseUrl: target.baseUrl,
     endpoint: target.endpoint, summary: `已连接，发现 ${models.length} 个模型（模型列表可达，生成能力需单独测试）` };
 }

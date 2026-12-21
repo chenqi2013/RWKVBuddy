@@ -8,15 +8,21 @@ export function textLineCount(text) {
   for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) count++;
   return count;
 }
+// Document requests need input space even when a saved profile requests a
+// completion larger than the server's whole window. Apply this to the wire too.
+export function documentOutput(config={},requested=config?.maxTokens) {
+  const window=Number(config?.contextWindowTokens)||32768;
+  return Math.max(256,Math.min(Number(requested)||4096,Math.floor(window/4),65536));
+}
 export function sourceTokenBudget(configs={},context={}) {
   const candidates=Array.isArray(configs)?configs:[configs];
   return Math.max(0,...candidates.map(config=>{
     const window=Number(config?.contextWindowTokens)||32768;
-    const output=Number(config?.maxTokens)||4096;
-    return Math.max(0,Math.floor(window-output-4096-estimateTokens(context)));
+    const output=documentOutput(config);
+    return Math.max(0,Math.floor(window-output-Math.min(4096,Math.floor(window/4))-estimateTokens(context)));
   }));
 }
-function prefix(text,budget) {
+export function prefix(text,budget) {
   if(estimateTokens(JSON.stringify(text))<=budget)return text;
   let lo=0,hi=text.length;
   while(lo<hi){const middle=Math.ceil((lo+hi)/2);if(estimateTokens(JSON.stringify(text.slice(0,middle)))<=budget)lo=middle;else hi=middle-1;}
@@ -25,7 +31,26 @@ function prefix(text,budget) {
   const newline=text.lastIndexOf('\n',lo-1);
   return text.slice(0,newline>=0?newline+1:lo);
 }
-export function sourceContext(entries,{tokenBudget=sourceTokenBudget()}={}) {
+// Keep the local catalog separate from the model request. Final packing happens
+// after the role, conversation, tools and instructions are all known.
+export function documentCatalog(entries) {
+  const unique=[],byHash=new Map();
+  for(const [source,file] of entries){
+    const first=file.hash && byHash.get(file.hash);
+    if(first && first.file.content===file.content){
+      (first.record.duplicatePaths??=[]).push(source.path);
+      continue;
+    }
+    const record={...source,id:`E${unique.length+1}`,...(file.workbook?{workbook:file.workbook}:{}),
+      totalCharacters:file.content.length,totalLines:textLineCount(file.content),
+      excerpt:'',providedCharacters:0,textComplete:false,start:1,end:0,ranges:[],textRanges:[]};
+    unique.push(record);
+    if(file.hash)byHash.set(file.hash,{file,record});
+  }
+  return unique;
+}
+export function sourceContext(entries,{tokenBudget=sourceTokenBudget(),defer=false}={}) {
+  if(defer)return documentCatalog(entries);
   if(!entries.length)return [];
   const records=entries.map(([source,file])=>{const {excerpt,textComplete,providedCharacters,nextStartLine,nextStartCharacter,textRanges,ranges,start,end,...metadata}=source;return {...metadata,
     ...(file.workbook?{workbook:file.workbook}:{}),

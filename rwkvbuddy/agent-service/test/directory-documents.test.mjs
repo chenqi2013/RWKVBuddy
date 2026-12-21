@@ -50,8 +50,11 @@ test('assigned @全体 shares real directory documents with every expert and dis
       return { assignments: [{ roleId: 'risk', task: '核对风险证据' }] };
     }
     seen.push(payload.member.id);
-    assert.equal(payload.sourceTexts.length, 4);
-    assert.match(payload.sourceTexts.find(file => file.path === 'F-3/账表.xlsx').excerpt, /B1=1200.5/);
+    assert.equal(payload.sourceTexts.length, 3);
+    assert.deepEqual(new Set(payload.project.coverage.duplicates[0]),new Set(['副本.xlsx','F-3/账表.xlsx']));
+    const sheets=payload.sourceTexts.filter(file=>file.workbook);
+    assert.equal(sheets.length,1);
+    assert.match(sheets[0].excerpt, /B1=1200.5/);
     assert.match(instruction, /备注中的“异常”只是线索/);
     assert.match(instruction, /最终 answer 必须包含至少一张 Markdown 数据表/);
     assert.doesNotMatch(instruction, /这是本地项目探索任务/);
@@ -71,7 +74,9 @@ test('assigned @全体 shares real directory documents with every expert and dis
   assert.equal(state.coverage.partial, true);
   assert.ok(state.messages.every(message => message.status === 'completed'));
   assert.equal(state.coverage.total, 6);
-  assert.equal(state.coverage.provided, 4);
+  assert.equal(state.coverage.provided, 3);
+  assert.equal(state.coverage.reused.length,1);
+  assert.equal(state.coverage.covered,4);
   assert.deepEqual(state.coverage.unread, []);
   assert.equal(state.coverage.excluded.length, 2);
   assert.deepEqual(state.coverage.byExtension['.png'], { total: 1, excluded: 1 });
