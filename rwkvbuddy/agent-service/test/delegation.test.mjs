@@ -223,3 +223,28 @@ test('a prompt document keeps the actual answer in preview and file despite a mo
   assert.doesNotMatch(page,/12,480|错误示例|<svg|ANALYSIS REPORT/);
  }
 });
+
+test('HTML retry interrupted by offline takeover preserves the answer and completed pages',async t=>{
+ const root=await setup(t);
+ const run=new AgentRun(command,root,()=>{},{
+   provider:{generate:async()=>({answer:'原始分析'})},htmlGenerator:{generate:async()=>({html})}
+ });
+ const state=await run.execute();
+ const retry=AgentRun.resumeHtml(state,run.directory,()=>{},command.htmlConfig,{
+   htmlGenerator:{generate:async()=>{retry.goOffline();throw Error('offline');}}
+ });
+ await retry.retryHtml();
+ assert.equal(state.status,'pending');
+ assert.equal(state.takeoverPending,true);
+ assert.equal(state.answer,'原始分析');
+ let generations=0;
+ const local=new AgentRun({...command,takeover:true,pageSourceAnswer:state.answer,htmlPageCount:2,
+   resumePages:[{html,from:state.id,model:'previous'},null]},root,()=>{},{
+   provider:{generate:async()=>assert.fail('unexpected repeated analysis')},
+   htmlGenerator:{generate:async()=>{generations++;return {html};}}
+ });
+ const result=await local.execute();
+ assert.equal(result.htmlGeneration.completedCount,2,result.error);
+ assert.equal(result.htmlGeneration.pages[0].reusedFrom,state.id);
+ assert.equal(generations,1);
+});

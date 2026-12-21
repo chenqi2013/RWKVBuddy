@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {lstat, realpath, readdir, readFile, writeFile, rename, unlink} from 'node:fs/promises';
 import {isAbsolute, join, dirname, parse, resolve} from 'node:path';
+import {startStatistics} from './statistics-mcp.mjs';
 import {McpClient} from './mcp-client.mjs';
 
 const local = [
@@ -83,6 +84,8 @@ export class ExternalTools {
     this.signal = signal;
     this.send = send;
     this.folder = config.folder;
+    this.statistics=config.builtin==='statistics';
+    if(this.statistics && config.url) throw Error('每次只允许一个 MCP 服务');
     this.mcp = config.url ? new McpClient(config,signal) : null;
     this.denied = false;
   }
@@ -94,6 +97,10 @@ export class ExternalTools {
       this.root = await realpath(this.folder);
       if (!(await lstat(this.root)).isDirectory()) throw new Error('授权目录不可用');
       tools.push(...local);
+    }
+    if(this.statistics && !this.mcp){
+      this.endpoint=await startStatistics(this.signal);
+      this.mcp=new McpClient(this.endpoint,this.signal);
     }
     if (this.mcp) {
       const entries = await this.mcp.discover();
@@ -148,7 +155,8 @@ export class ExternalTools {
     }
     if (name.startsWith('mcp.')) {
       // Tool annotations are untrusted. Confirm even purportedly read-only calls.
-      await this.confirm({name,action:'调用外部系统（可能写入数据）',target:this.mcp.url,args});
+      await this.confirm({name,action:this.statistics?'调用本机统计工具':'调用外部系统（可能写入数据）',
+        target:this.statistics?'TECNO Buddy · MCP · 127.0.0.1':this.mcp.url,args});
       return this.mcp.call(name,args);
     }
     if (name === 'local.search') return search(this.root,args.query,this.signal);
@@ -187,5 +195,6 @@ export class ExternalTools {
   async close() {
     this.pending?.finish(false);
     await this.mcp?.close();
+    this.endpoint?.close();
   }
 }

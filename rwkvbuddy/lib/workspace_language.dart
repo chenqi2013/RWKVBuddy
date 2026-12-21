@@ -781,6 +781,41 @@ const labels = <String, List<String>>{
 };
 
 const desktopEnglish = <String, String>{
+  '外部 MCP 服务（仅本地模式已禁用）': 'External MCP (disabled in local-only mode)',
+  'MCP 插件': 'MCP plugins',
+  '更多': 'More',
+  '置顶': 'Pin',
+  '取消置顶': 'Unpin',
+  '重命名': 'Rename',
+  '删除任务？': 'Delete conversation?',
+  '本轮汇总': 'Round summary',
+  '成员协作': 'Team collaboration',
+  '为本地资料，组建专业团队': 'Build a team for your files',
+  '选择合适的分析视角，成员与职责均可继续调整':
+      'Choose a perspective, then adjust the members and their roles.',
+  '更新 MCP 插件': 'Update MCP plugin',
+  '安装 MCP 插件': 'Install MCP plugin',
+  '已卸载': 'Uninstalled',
+  '操作失败': 'Action failed',
+  '只导入连接配置，不执行脚本。启用后请单独填写凭据。':
+      'Only the endpoint is imported. No scripts run. Enter credentials separately.',
+  '已导入，启用前请检查连接和鉴权':
+      'Imported. Check the endpoint and credentials before enabling.',
+  '本机数据统计': 'Local statistics',
+  '导入插件 JSON': 'Import plugin JSON',
+  '卸载': 'Uninstall',
+  '数量、总和、平均值、极值。随应用提供，无需密钥。':
+      'Count, sum, average, min and max. Built in, no key needed.',
+  '示例：请调用 mcp.statistics 统计 12、18、30。':
+      'Example: Use mcp.statistics for 12, 18 and 30.',
+  '已安装并验证 mcp.statistics': 'Installed and verified mcp.statistics',
+  '本机继续（不重复外部操作）': 'Resume locally without repeating external actions',
+  '调用本机统计工具': 'Run local statistics',
+  '仅在本机计算，请核对下列数字。': 'Check the numbers below. Calculation runs locally.',
+  '云端模型列表已验证，生成能力以实际调用为准': 'Cloud model listed. Generation not verified.',
+  '云端未列出所选模型，请检查模型名称和加载状态':
+      'Model missing. Check the model ID and loading status.',
+  '云端服务异常，请检查鉴权或服务配置': 'Check cloud service configuration and authentication.',
   '普通海报背景': 'Poster background',
   '改画风或背景时使用 FLUX.2 Klein 重绘主图': 'Style and background edits use FLUX.2 Klein',
   '提高普通海报背景或重绘主图的分辨率，海报按 1080 × 1440 排版。':

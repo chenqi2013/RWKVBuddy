@@ -184,10 +184,10 @@ class TeamConversation extends StatelessWidget {
           (m) => m['kind'] == 'planning',
         ))
           _message(context, message, records, 0),
-        const Padding(
-          padding: EdgeInsets.only(top: 18, bottom: 10),
+        Padding(
+          padding: const EdgeInsets.only(top: 18, bottom: 10),
           child: Text(
-            '成员协作',
+            tr('成员协作'),
             style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
           ),
         ),
@@ -446,10 +446,10 @@ class TeamConversation extends StatelessWidget {
               ],
             ),
             if (message['final'] == true)
-              const Padding(
-                padding: EdgeInsets.only(top: 8),
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
                 child: Text(
-                  '本轮汇总',
+                  tr('本轮汇总'),
                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                 ),
               ),

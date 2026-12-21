@@ -270,7 +270,9 @@ class _ControlsState extends State<WorkspaceControls> {
                 Tooltip(
                   message: tr(switch (a.network) {
                     'weak' => '弱网，云端延迟较高',
-                    'online' => '云端可达',
+                    'online' => '云端模型列表已验证，生成能力以实际调用为准',
+                    'missing' => '云端未列出所选模型，请检查模型名称和加载状态',
+                    'unavailable' => '云端服务异常，请检查鉴权或服务配置',
                     'offline' => '当前处于离线状态',
                     _ => '未探测外网',
                   }),
@@ -278,9 +280,10 @@ class _ControlsState extends State<WorkspaceControls> {
                     Icons.circle,
                     size: 10,
                     color: switch (a.network) {
-                      'weak' => Colors.amber,
+                      'weak' || 'unavailable' || 'missing' => Colors.amber,
+                      'offline' => Colors.grey,
                       'online' => Colors.green,
-                      _ => Colors.grey,
+                      _ => Colors.blueGrey.shade200,
                     },
                   ),
                 ),

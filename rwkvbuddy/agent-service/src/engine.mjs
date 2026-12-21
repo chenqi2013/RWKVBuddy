@@ -116,6 +116,7 @@ export class AgentRun {
     this.controller = new AbortController();
     this.signal = this.controller.signal;
     this.command = command;
+    this.toolCheckpoints=new Map();
     this.directory = join(dataRoot, this.id);
     mkdirSync(this.directory, { recursive: true });
     this.send = send;
@@ -463,7 +464,7 @@ export class AgentRun {
           if (this.command.extensions?.url && (this.router?.edgeLock||this.router?.mode==='edge') && this.command.routing?.deviceOnly)
             throw new Error('本地隔离已阻止外部 MCP 请求，请关闭外部插件后继续');
           if (this.command.extensions) {
-            this.state.usedExternalTools=true;
+            this.state.usedExternalTools=Boolean(this.command.extensions.folder||this.command.extensions.url);
             this.extensions = new ExternalTools(this.command.extensions, this.signal,
               (type,payload) => this.send({type,runId:this.id,payload}));
             await this.trace(null,'tool','tools.list',{},async () =>
@@ -504,6 +505,10 @@ export class AgentRun {
       }
       this.state.status = this.state.clarification || this.takeover || (this.command.routing?.deviceOnly && (this.command.takeover||this.router?.edgeLock||/等待配置|不支持图片|服务连接失败|未加载/.test(error.message)) && !this.signal.aborted) ? 'pending' : this.signal.aborted ? 'cancelled' : this.state.answer || this.state.messages.some(message => message.status === 'completed') ? 'partial' : 'failed';
       this.state.error = this.takeover || (this.timedOut ? '本角色分析达到 30 分钟上限，请缩小范围后继续' : this.signal.aborted ? '任务已取消' : error.message);
+      if(this.takeover || (this.command.takeover && this.state.status==='pending'))this.state.takeoverPending=true;
+      if(this.state.status==='pending' && this.toolCheckpoints.size){
+        this.state.completedTools=Object.fromEntries(this.toolCheckpoints);
+      }
       if(this.state.status==='cancelled'||this.state.status==='pending') {
         const partial=this.state.traces.findLast(t=>t.kind==='model'&&t.answerPreview);
         if(partial&&!this.state.team)this.state.draft=partial.answerPreview;
@@ -518,7 +523,7 @@ export class AgentRun {
       this.state.reportPath = join(this.directory, 'report.md');
       writeFileSync(this.state.reportPath, this.state.report, 'utf8');
       this.state.finishedAt = new Date().toISOString();
-      this.event('run.finished', { status: this.state.status, report: this.state.report, reportPath: this.state.reportPath, clarification:this.state.clarification,draft:this.state.draft,failedFiles:this.state.failedFiles,usedExternalTools:this.state.usedExternalTools,privateData:this.state.privateData,
+      this.event('run.finished', { status: this.state.status, report: this.state.report, reportPath: this.state.reportPath, clarification:this.state.clarification,draft:this.state.draft,failedFiles:this.state.failedFiles,takeoverPending:this.state.takeoverPending,usedExternalTools:this.state.usedExternalTools,privateData:this.state.privateData,
         answer: this.state.answer, error: this.state.error || '', deliverables: this.state.deliverables, messages: this.state.messages, htmlGeneration: this.state.htmlGeneration,
         ...(this.state.routing ? { routing: this.state.routing } : {}),
         workspace: this.state.workspace, sourceMode: this.state.sourceMode, evidence: this.state.evidence, project: this.state.project || false,
@@ -617,6 +622,16 @@ export class AgentRun {
     await Promise.all(stage.pages.map(async page => {
       const pageIndex = page.pageIndex;
       try {
+      const prior=this.command.resumePages?.[pageIndex];
+      if(prior){
+        const file=await saveHtmlPage(prior.html,this.directory,this.signal,pageIndex+1);
+        this.state.deliverables.push(file);
+        Object.assign(page,{status:'completed',model:prior.model,reusedFrom:prior.from,fileId:file.id,
+          characters:prior.html.length,documentCharacters:prior.html.length,documentComplete:true,finishedAt:new Date().toISOString()});
+        this.send({type:'html.preview',runId:this.id,payload:{pageIndex,html:prior.html,verified:true}});
+        this.event('files.created',{files:this.state.deliverables,summary:'已保留完成的网页'});
+        return;
+      }
       if(bound){await this.generateDataReportPage(dataReport,page,update);return;}
       let result;
       let selection=this.htmlSelection;
@@ -702,7 +717,7 @@ export class AgentRun {
     if (options.routing) {
       run.state.routing = { mode: options.routing.mode, price:state.routing?.price, decisions: [...(state.routing?.decisions || [])] };
       if(state.privateData && options.routing.mode==='cloud')throw new Error('敏感会话不能发送至云端');
-      run.router = new InferenceRouter({...options.routing,privateData:state.privateData||options.routing.privateData,inputNames:state.selectedFiles}, { conversationId: state.conversationId || state.id,
+      run.router = new InferenceRouter({...options.routing,onOffline:options.routing.deviceOnly?()=>run.goOffline():null,privateData:state.privateData||options.routing.privateData,inputNames:state.selectedFiles}, { conversationId: state.conversationId || state.id,
         memoryPath: join(dirname(directory),'routing-memory.json'),
         trace: (kind,input,operation)=>run.trace(null,kind,input.model||options.routing.edge?.model||'端侧语义评估',input,operation),
         question: state.question, nativeModels: options.nativeModels,
@@ -721,11 +736,15 @@ export class AgentRun {
     try { await this.generateHtml(); }
     catch (error) { if (!this.signal.aborted) throw error; }
     finally {
-      this.state.status = analysisStatus;
+      this.state.status = this.takeover ? 'pending' : analysisStatus;
+      if(this.takeover){
+        this.state.takeoverPending=true;
+        this.state.error=this.takeover;
+      }
       if (this.command.routing?.deviceOnly && ['failed','partial'].includes(this.state.htmlGeneration?.status) && this.state.status==='completed')this.state.status='partial';
       this.state.report = this.renderReport();
       writeFileSync(join(this.directory, 'report.md'), this.state.report, 'utf8');
-      this.event('run.finished', { status: this.state.status, answer: this.state.answer, error: this.state.error || '',
+      this.event('run.finished', { status: this.state.status, takeoverPending:this.state.takeoverPending, usedExternalTools:this.state.usedExternalTools, answer: this.state.answer, error: this.state.error || '',
         report: this.state.report, deliverables: this.state.deliverables, htmlGeneration: this.state.htmlGeneration,
         ...(this.state.routing ? { routing: this.state.routing } : {}) });
     }
@@ -920,10 +939,17 @@ export class AgentRun {
       ...(snapshot.project ? { project: projectOverview(snapshot) } : {}),
       ...(finance.isFinance ? { verifiedFacts: { companies: facts.companies, cash: facts.cash }, amountUnit: '金额字段为分，rate 为万分比，数值已由本机 Lua 核算' } : {}), toolResults: [] };
     let result;
+    const toolKey=role?.id||'single';
+    const completed=this.command.takeover && this.command.completedTools?.[toolKey];
+    if(Array.isArray(completed) && completed.length){
+      payload.toolResults=structuredClone(completed);
+      payload.warnings=[...payload.warnings,'本机接管：toolResults 是已经执行的步骤。直接使用这些结果继续，禁止重复执行已完成的操作。'];
+    }
+    this.toolCheckpoints.set(toolKey,payload.toolResults);
     const deadline = Date.now() + 30 * 60 * 1000;
     const taskTimer = snapshot.project ? setTimeout(() => { this.timedOut = true; this.controller.abort(); }, 30 * 60 * 1000) : null;
     try {
-    for (let step = 0; step <= toolLimit; step++) {
+    for (let step = Math.min(toolLimit,payload.toolResults.length); step <= toolLimit; step++) {
       checkAbort(this.signal);
       payload.budget = { remainingToolCalls: toolLimit - step, remainingSeconds: Math.max(0, Math.floor((deadline - Date.now()) / 1000)) };
       result = await this.generate(role?.id || null, instruction + (step === toolLimit ? '\n工具额度已用尽，必须提交最终结果，并说明未核实部分。' : ''), payload);
@@ -937,6 +963,11 @@ export class AgentRun {
       }
       if (step === toolLimit) throw new Error('超过工具调用上限，尚未提交最终结果');
       const request = toolRequest(result);
+      if(Array.isArray(completed)&&completed.some(t=>t.tool===request.name&&t.result && !t.result.error &&
+        JSON.stringify(t.arguments)===JSON.stringify(request.arguments))){
+        payload.warnings.push('该工具步骤已完成，请使用此前返回的结果。');
+        continue;
+      }
       let output;
       try {
         output = await this.trace(role?.id || null, 'tool', request.name, request.arguments ?? {},

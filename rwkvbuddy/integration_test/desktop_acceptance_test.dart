@@ -21,7 +21,14 @@ void main() {
 const http=require('node:http');
 const server=http.createServer(async(req,res)=>{
  const chunks=[];for await(const c of req)chunks.push(c);
- const vision=Buffer.concat(chunks).toString().includes('data:image/png;base64,');
+ const body=Buffer.concat(chunks).toString();
+ const vision=body.includes('data:image/png;base64,');
+ if(req.method==='POST' && body.includes('mcp.statistics')){
+   const result=body.includes('average')?{answer:'合计 60，平均 20'}:{tool:'mcp.statistics',arguments:{values:[12,18,30]}};
+   res.setHeader('content-type','application/json');
+   res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(result)}}]}));
+   return;
+ }
  if(req.method==='POST'&&req.url.startsWith('/cloud/')){req.socket.destroy();return;}
  res.setHeader('content-type','application/json');
  res.end(JSON.stringify(req.method==='GET'?{data:[{id:'check'}]}:{
@@ -132,6 +139,42 @@ process.stdin.resume();process.stdin.on('end',()=>server.close());
       hasLength(1),
     );
     expect((Ledger()..add({...a.run!, 'traces': a.traces})).local.total, 360);
+    a.newTask();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('外部工具').first);
+    await tester.pumpAndSettle();
+    final install = find.byKey(const Key('statistics-install'));
+    await tester.ensureVisible(install);
+    await tester.tap(install);
+    await until(() => a.statisticsInstalled);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('应用到当前对话'));
+    await until(() => a.useStatistics);
+    await tester.pumpAndSettle();
+    expect(a.inferenceRoute, 'edge');
+    a.start('请调用 mcp.statistics 统计 12、18、30');
+    await until(() => a.pendingApproval != null || !a.busy);
+    expect(a.pendingApproval?['name'], 'mcp.statistics');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('仅允许本次'));
+    await until(() => !a.busy);
+    expect(a.run?['status'], 'completed', reason: a.error);
+    final call = a.traces.singleWhere((t) => t['name'] == 'mcp.statistics');
+    expect(call['status'], 'completed');
+    expect(jsonDecode(jsonDecode(call['output'])['text'])['sum'], 60);
+    expect(a.run?['answer'], contains('平均 20'));
+    a.newTask();
+    expect(a.statisticsInstalled, true);
+    expect(a.useStatistics, false);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('外部工具').first);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(install);
+    await tester.tap(install);
+    await until(() => !a.statisticsInstalled);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消').last);
+    await tester.pumpAndSettle();
     // A loopback endpoint acts as an interrupted cloud connection. No data
     // or credentials go to a live cloud service during this exercise.
     a.newTask();
@@ -154,6 +197,18 @@ process.stdin.resume();process.stdin.on('end',()=>server.close());
     expect(a.inferenceRoute, 'edge');
     expect(a.run?['status'], 'completed', reason: a.error);
     final resumed = a.runId;
+    await until(
+      () => a.history.any((h) => h['id'] == resumed && h['turnCount'] == 2),
+    );
+    expect(a.history.any((h) => h['id'] == a.turns.last['id']), isFalse);
+    a.pinRun(resumed, true);
+    a.send({'type': 'run.rename', 'runId': resumed, 'title': '断网接管测试'});
+    await until(
+      () => a.history.any(
+        (h) =>
+            h['id'] == resumed && h['pinned'] == true && h['title'] == '断网接管测试',
+      ),
+    );
     a.networkChange('local');
     await tester.pump(const Duration(milliseconds: 400));
     expect(a.runId, resumed);

@@ -173,3 +173,31 @@ test('MCP negotiation, SSE, session, approval and result reach only the intended
     assert.ok(!JSON.stringify(state).includes('test-secret'));
   }
 });
+
+test('bundled MCP statistics negotiates over HTTP, needs confirmation, rejects invalid numbers and stops on close',async()=>{
+  for(const approve of [false,true]){
+    const controller=new AbortController();
+    let requests=0;
+    const tools=new ExternalTools({builtin:'statistics'},controller.signal,(type,p)=>{
+      if(type!=='tool.confirm')return;
+      requests++;
+      assert.equal(p.name,'mcp.statistics');
+      tools.decide(p.requestId,approve);
+    });
+    let endpoint;
+    try{
+      const catalog=await tools.discover();
+      assert.deepEqual(catalog.map(t=>t.name),['mcp.statistics']);
+      endpoint=tools.mcp.url;
+      assert.equal((await fetch(endpoint,{method:'POST'})).status,403);
+      const call=tools.call('mcp.statistics',{values:[12,18,30]});
+      if(!approve)await assert.rejects(call,/拒绝/);
+      else{
+        assert.deepEqual(JSON.parse((await call).text),{count:3,sum:60,average:20,min:12,max:30});
+        await assert.rejects(tools.call('mcp.statistics',{values:[]}),/失败/);
+      }
+      assert.equal(requests,approve?2:1);
+    }finally{await tools.close();}
+    await assert.rejects(fetch(endpoint));
+  }
+});

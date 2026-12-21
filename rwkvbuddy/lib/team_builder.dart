@@ -916,12 +916,12 @@ class _TeamBuilderState extends State<TeamBuilder> {
           ),
           child: Row(
             children: [
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '为本地资料，组建专业团队',
+                      tr('为本地资料，组建专业团队'),
                       style: TextStyle(
                         fontSize: 19,
                         fontWeight: FontWeight.w600,
@@ -929,7 +929,7 @@ class _TeamBuilderState extends State<TeamBuilder> {
                     ),
                     SizedBox(height: 8),
                     Text(
-                      '选择合适的分析视角，成员与职责均可继续调整',
+                      tr('选择合适的分析视角，成员与职责均可继续调整'),
                       style: TextStyle(fontSize: 12, color: _muted),
                     ),
                   ],

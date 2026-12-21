@@ -116,11 +116,20 @@ void main() {
       expect(agent.availableExperts.length, 4);
       await tester.tap(find.text('外部工具'));
       await tester.pumpAndSettle();
-      expect(find.text('MCP 服务（仅本地模式已禁用）'), findsOneWidget);
+      expect(find.text('外部 MCP 服务（仅本地模式已禁用）'), findsOneWidget);
       final mcp = tester.widget<SwitchListTile>(
-        find.widgetWithText(SwitchListTile, 'MCP 服务（仅本地模式已禁用）'),
+        find.widgetWithText(SwitchListTile, '外部 MCP 服务（仅本地模式已禁用）'),
       );
       expect(mcp.onChanged, isNull);
+      expect(find.text('本机数据统计'), findsOneWidget);
+      expect(
+        tester
+            .widget<ButtonStyleButton>(
+              find.byKey(const Key('statistics-install')),
+            )
+            .onPressed,
+        isNotNull,
+      );
       expect(find.text('选择授权文件夹'), findsOneWidget);
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();

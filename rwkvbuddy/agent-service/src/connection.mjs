@@ -45,7 +45,7 @@ export async function listModels(config, signal) {
   let response;
   try {
     response = await (config.inferenceMode === 'local' || config.managedGufo === true ? loopbackFetch : fetch)(`${target.baseUrl}/models`, { headers: target.headers,
-      redirect: config.inferenceMode === 'local' || config.managedGufo === true || /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/i.test(config.baseUrl) ? 'error' : 'follow',
+      redirect: config.executionLocation==='cloud' || config.inferenceMode === 'local' || config.managedGufo === true || /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/i.test(config.baseUrl) ? 'error' : 'follow',
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000) });
   } catch { throw new Error('连接失败或超过 15 秒，请检查地址、网络和代理配置'); }
   if (!response.ok) {

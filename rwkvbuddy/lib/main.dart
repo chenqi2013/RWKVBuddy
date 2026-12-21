@@ -238,6 +238,8 @@ class _WorkspacePageState extends State<WorkspacePage>
   double _previewFraction = .5;
   String? _hoveredHistoryId;
   String? _historyMenuId;
+  String? _hoveredPrompt;
+  final _pendingTarget = GlobalKey();
   final anchors = <String, GlobalKey>{};
   int _category = 0;
   final promptFocus = FocusNode();
@@ -305,6 +307,11 @@ class _WorkspacePageState extends State<WorkspacePage>
       if (_resetScrollPending) {
         _resetScrollPending = false;
         contentScroll.jumpTo(0);
+        if (!agent.busy && agent.run?['status'] == 'pending') {
+          final target = _pendingTarget.currentContext;
+          if (target != null) Scrollable.ensureVisible(target, alignment: 0.6);
+          promptFocus.requestFocus();
+        }
       }
       if (_followingLatest &&
           !_followTicker.isActive &&
@@ -984,7 +991,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                     child: _createButton(
                       '外部工具',
                       Icons.extension_outlined,
-                      agent.useMcp || agent.useFolder,
+                      agent.useStatistics || agent.useMcp || agent.useFolder,
                       _showTools,
                     ),
                   ),
@@ -1718,7 +1725,10 @@ class _WorkspacePageState extends State<WorkspacePage>
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (agent.persona != null || agent.useMcp || agent.useFolder)
+        if (agent.persona != null ||
+            agent.useStatistics ||
+            agent.useMcp ||
+            agent.useFolder)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
             child: Wrap(
@@ -1730,7 +1740,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                     icon: const Icon(Icons.person_outline, size: 16),
                     label: Text(agent.persona!['name']),
                   ),
-                if (agent.useMcp || agent.useFolder)
+                if (agent.useStatistics || agent.useMcp || agent.useFolder)
                   TextButton.icon(
                     onPressed: agent.busy ? null : _showTools,
                     icon: const Icon(Icons.extension_outlined, size: 16),
@@ -1738,6 +1748,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                       [
                         if (agent.useFolder) '本地知识库',
                         if (agent.useMcp) 'MCP',
+                        if (agent.useStatistics) tr('本机数据统计'),
                       ].join(' · '),
                     ),
                   ),
@@ -2176,18 +2187,32 @@ class _WorkspacePageState extends State<WorkspacePage>
               });
             },
           ),
-          if (agent.turns.isNotEmpty)
+          if (agent.turns.isNotEmpty || agent.otherVersions.isNotEmpty)
             PopupMenuButton<String>(
               tooltip: tr('历史轮次'),
               icon: const Icon(Icons.history),
               onSelected: (id) {
                 final ctx = anchors[id]?.currentContext;
+                if (ctx == null &&
+                    agent.otherVersions.any((v) => v['id'] == id)) {
+                  agent.load(id);
+                }
                 if (ctx != null) {
                   _followingLatest = false;
                   Scrollable.ensureVisible(ctx);
                 }
               },
               itemBuilder: (_) => [
+                for (final v in agent.otherVersions)
+                  PopupMenuItem(
+                    value: v['id'] as String,
+                    enabled: !agent.busy,
+                    child: Text(
+                      '${tr(v["id"] == agent.latestId ? "最新版本" : "历史版本")} · ${v["question"]}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 for (final (i, t) in [...agent.turns, agent.run!].indexed)
                   PopupMenuItem(
                     value: t['id'] as String,
@@ -2278,11 +2303,15 @@ class _WorkspacePageState extends State<WorkspacePage>
               style: const TextStyle(fontSize: 12),
             ),
           ),
+        if (turn['id'] == agent.runId && turn['status'] == 'pending')
+          SizedBox(key: _pendingTarget, height: 1),
         if (turn['status'] != 'running') ...[
           if (turn['draft'] != null && answer.isEmpty)
             SelectableText(turn['draft']),
           if (turn['clarification'] != null)
-            SelectableText('${tr("待确认")} · ${turn["clarification"]}'),
+            SelectableText('${tr("待确认")} · ${turn["clarification"]}')
+          else if (turn['status'] == 'pending' && turn['error'] != null)
+            SelectableText('${tr("待确认")} · ${turn["error"]}'),
           Text(
             [
               tr(statusLabel(turn['status'])),
@@ -2311,6 +2340,14 @@ class _WorkspacePageState extends State<WorkspacePage>
                   label: Text(tr('导出 .md')),
                 ),
               ],
+              if (active &&
+                  turn['takeoverPending'] == true &&
+                  turn['status'] == 'pending')
+                FilledButton.icon(
+                  onPressed: agent.busy ? null : agent.resumeOnDevice,
+                  icon: const Icon(Icons.computer, size: 16),
+                  label: Text(tr('本机继续（不重复外部操作）')),
+                ),
               TextButton.icon(
                 onPressed: agent.busy ? null : () => agent.replay(turn),
                 icon: const Icon(Icons.refresh, size: 15),
@@ -2398,47 +2435,68 @@ class _WorkspacePageState extends State<WorkspacePage>
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       for (final turn in [...agent.turns, agent.run!]) ...[
-        Row(
+        MouseRegion(
           key: anchors.putIfAbsent(turn['id'], () => GlobalKey()),
-          children: [
-            Expanded(
-              child: Text(
-                '${turn["id"] == agent.runId ? tr("最新版本") : tr("历史版本")} · ${turn["createdAt"] ?? ""}${turn["revision"] == null ? "" : " · 重新生成自 ${turn["revision"].toString().split("-").first}"}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 11, color: muted),
+          onEnter: (_) => setState(() => _hoveredPrompt = turn['id']),
+          onExit: (_) {
+            if (mounted && _hoveredPrompt == turn['id'])
+              setState(() => _hoveredPrompt = null);
+          },
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${turn["id"] == (agent.latestId.isEmpty ? agent.runId : agent.latestId) ? tr("最新版本") : tr("历史版本")} · ${turn["createdAt"] ?? ""}${turn["revision"] == null ? "" : " · 重新生成自 ${turn["revision"].toString().split("-").first}"}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11, color: muted),
+                    ),
+                  ),
+                  Visibility(
+                    visible: _hoveredPrompt == turn['id'],
+                    maintainSize: true,
+                    maintainAnimation: true,
+                    maintainState: true,
+                    child: Row(
+                      children: [
+                        IconButton(
+                          tooltip: tr('复制提示词'),
+                          onPressed: () => Clipboard.setData(
+                            ClipboardData(text: turn['question'] ?? ''),
+                          ),
+                          icon: const Icon(Icons.content_copy, size: 15),
+                        ),
+                        IconButton(
+                          tooltip: tr('编辑提示词'),
+                          onPressed: agent.busy
+                              ? null
+                              : () => _fillPrompt(turn['question'] ?? ''),
+                          icon: const Icon(Icons.edit_outlined, size: 15),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-            ),
-            IconButton(
-              tooltip: tr('复制提示词'),
-              onPressed: () => Clipboard.setData(
-                ClipboardData(text: turn['question'] ?? ''),
+              Align(
+                alignment: Alignment.centerRight,
+                child: Container(
+                  constraints: const BoxConstraints(maxWidth: 620),
+                  margin: const EdgeInsets.only(bottom: 14, top: 8),
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF2F2F2),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: SelectableText(
+                    turn['question'] as String? ?? '',
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ),
               ),
-              icon: const Icon(Icons.content_copy, size: 15),
-            ),
-            IconButton(
-              tooltip: tr('编辑提示词'),
-              onPressed: agent.busy
-                  ? null
-                  : () => _fillPrompt(turn['question'] ?? ''),
-              icon: const Icon(Icons.edit_outlined, size: 15),
-            ),
-          ],
-        ),
-        Align(
-          alignment: Alignment.centerRight,
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 620),
-            margin: const EdgeInsets.only(bottom: 14, top: 8),
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: const Color(0xFFF2F2F2),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: SelectableText(
-              turn['question'] as String? ?? '',
-              style: const TextStyle(fontSize: 13),
-            ),
+            ],
           ),
         ),
         _plan(turn),
@@ -3117,7 +3175,7 @@ class _WorkspacePageState extends State<WorkspacePage>
     return PopupMenuButton<String>(
       key: ValueKey('history-more-$id'),
       enabled: !(agent.historyLoading && !agent.connected),
-      tooltip: '更多',
+      tooltip: tr('更多'),
       constraints: const BoxConstraints.tightFor(width: 148),
       offset: const Offset(-120, 6),
       padding: EdgeInsets.zero,
@@ -3145,7 +3203,7 @@ class _WorkspacePageState extends State<WorkspacePage>
             children: [
               Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined, size: 16),
               const SizedBox(width: 10),
-              Text(pinned ? '取消置顶' : '置顶'),
+              Text(tr(pinned ? '取消置顶' : '置顶')),
             ],
           ),
         ),
@@ -3164,7 +3222,7 @@ class _WorkspacePageState extends State<WorkspacePage>
               ),
               const SizedBox(width: 10),
               Text(
-                '删除',
+                tr('删除'),
                 style: TextStyle(
                   color: running
                       ? const Color(0xFFB8B8B8)
@@ -3182,24 +3240,32 @@ class _WorkspacePageState extends State<WorkspacePage>
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('删除任务？'),
-        content: Text('将删除“${item['question']}”的本地记录和生成文件，无法恢复。原始文件不受影响。'),
+        title: Text(tr('删除任务？')),
+        content: Text(
+          agent.uiLanguage == 'en'
+              ? 'Delete all ${item["turnCount"] ?? 1} turns of “${item["question"]}” and generated files? This cannot be undone. Original files are unaffected.'
+              : '将删除“${item["question"]}”的全部 ${item["turnCount"] ?? 1} 轮记录和生成文件，无法恢复。原始文件不受影响。',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
+            child: Text(tr('取消')),
           ),
           TextButton(
             style: TextButton.styleFrom(
               foregroundColor: const Color(0xFFC84E40),
             ),
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('删除'),
+            child: Text(tr('删除')),
           ),
         ],
       ),
     );
-    if (confirmed == true && mounted) agent.deleteRun(item['id'] as String);
+    if (confirmed == true && mounted)
+      agent.deleteRun(
+        item['id'] as String,
+        turnCount: item['turnCount'] as int?,
+      );
   }
 
   Future<void> _settings() async {

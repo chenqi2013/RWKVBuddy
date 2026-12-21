@@ -4,6 +4,37 @@ import 'package:flutter/material.dart';
 import 'agent_controller.dart';
 import 'workspace_language.dart';
 
+// A plugin package only declares a connector. It cannot install code or credentials.
+Json parseMcpManifest(String contents) {
+  final m = jsonDecode(contents);
+  if (m is! Json ||
+      m['name'] is! String ||
+      m['url'] is! String ||
+      m.keys.any((k) => !['name', 'url', 'transport'].contains(k)) ||
+      (m['transport'] ?? 'streamable-http') != 'streamable-http') {
+    throw const FormatException('只支持 name、url 和可选 transport 字段，请勿导入命令或密钥');
+  }
+  final name = (m['name'] as String).trim();
+  final url = (m['url'] as String).trim();
+  final uri = Uri.tryParse(url);
+  if (name.isEmpty ||
+      name.length > 64 ||
+      name == AgentController.statisticsId ||
+      RegExp(r'[\x00-\x1f]').hasMatch(name) ||
+      url.length > 2048 ||
+      uri == null ||
+      uri.host.isEmpty ||
+      uri.hasFragment ||
+      uri.hasQuery ||
+      uri.userInfo.isNotEmpty ||
+      !(uri.scheme == 'https' ||
+          uri.scheme == 'http' &&
+              ['localhost', '127.0.0.1', '::1'].contains(uri.host))) {
+    throw const FormatException('请填写有效名称和 HTTPS 或本机 HTTP 地址，地址中不可包含凭据和查询参数');
+  }
+  return {'name': name, 'url': url};
+}
+
 class ToolApproval extends StatelessWidget {
   const ToolApproval({super.key, required this.agent, required this.request});
   final AgentController agent;
@@ -31,7 +62,9 @@ class ToolApproval extends StatelessWidget {
               SelectableText('${request['target']}'),
               const SizedBox(height: 12),
               Text(
-                external
+                request['action'] == '调用本机统计工具'
+                    ? ui(agent.uiLanguage, '仅在本机计算，请核对下列数字。')
+                    : external
                     ? ui(
                         agent.uiLanguage,
                         '下列参数会发送到此服务，可能修改外部数据。仅在信任服务且参数符合预期时允许。',
@@ -90,6 +123,10 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
   late final token = TextEditingController(text: agent.toolToken);
   late String folder = agent.toolFolder;
   late bool local = agent.useFolder, remote = agent.useMcp;
+  late bool stats = agent.useStatistics;
+  bool get installed =>
+      profiles[AgentController.statisticsId] == AgentController.statisticsId;
+  String t(String s) => ui(agent.uiLanguage, s);
   bool testing = false;
   String status = '';
   bool ok = false;
@@ -111,6 +148,94 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
     });
   }
 
+  Future<void> _plugins({bool remove = false, bool importFile = false}) async {
+    if (testing || agent.busy) return;
+    setState(() {
+      testing = true;
+      status = '';
+      ok = false;
+    });
+    try {
+      String name = AgentController.statisticsId, address = name;
+      if (importFile) {
+        final file = await openFile(
+          acceptedTypeGroups: const [
+            XTypeGroup(label: 'MCP', extensions: ['json']),
+          ],
+        );
+        if (!mounted || file == null) return;
+        if (await file.length() > 16384)
+          throw const FormatException('MCP 配置文件过大');
+        final m = parseMcpManifest(await file.readAsString());
+        name = m['name'];
+        address = m['url'];
+        if (!mounted) return;
+        final approved = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(
+              t(profiles.containsKey(name) ? '更新 MCP 插件' : '安装 MCP 插件'),
+            ),
+            content: SelectableText(
+              '$name\n$address\n\n${t("只导入连接配置，不执行脚本。启用后请单独填写凭据。")}',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(t('取消')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(t('确认')),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || approved != true) return;
+      } else if (!remove) {
+        final r = await agent.checkTools({'builtin': 'statistics'});
+        if (r['ok'] != true ||
+            !(r['tools'] as List).contains('mcp.statistics')) {
+          throw StateError(r['summary'] ?? 'MCP 初始化失败');
+        }
+      }
+      if (!mounted) return;
+      final next = Json.from(profiles);
+      if (remove) {
+        next.remove(name);
+      } else {
+        next[name] = address;
+      }
+      await agent.savePlugins(next);
+      if (!mounted) return;
+      profiles
+        ..clear()
+        ..addAll(next);
+      if (importFile) {
+        profile.text = name;
+        url.text = address;
+        token.clear();
+        stats = false;
+        remote = agent.inferenceRoute != 'edge';
+      } else {
+        stats = !remove;
+        if (stats) remote = false;
+      }
+      ok = true;
+      status = t(
+        remove
+            ? '已卸载'
+            : importFile
+            ? '已导入，启用前请检查连接和鉴权'
+            : '已安装并验证 mcp.statistics',
+      );
+    } catch (e) {
+      status = '${t("操作失败")}  $e';
+    } finally {
+      if (mounted) setState(() => testing = false);
+    }
+  }
+
   Future<void> _apply(bool save) async {
     if (testing) return;
     setState(() {
@@ -123,8 +248,11 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
       if (remote && url.text.trim().isEmpty) {
         throw const FormatException('请填写 MCP 服务地址');
       }
-      if (local || remote) {
+      if (remote && profile.text.trim() == AgentController.statisticsId)
+        throw const FormatException('名称已被内置插件占用');
+      if (local || remote || stats) {
         final result = await agent.checkTools({
+          if (stats) 'builtin': 'statistics',
           if (local) 'folder': folder,
           if (remote) 'url': url.text.trim(),
           if (remote) 'token': token.text.trim(),
@@ -134,7 +262,9 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
         }
         if (!mounted) return;
         final names = result['tools'] as List;
-        status = '已发现 ${names.length} 个工具\n${names.join('、')}';
+        status = agent.uiLanguage == 'en'
+            ? '${names.length} tools found\n${names.join(', ')}'
+            : '已发现 ${names.length} 个工具\n${names.join('、')}';
         ok = true;
       }
       if (save && mounted && !agent.busy) {
@@ -143,7 +273,14 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
               ? url.text.trim()
               : profile.text.trim()] = url.text
               .trim();
-        agent.mcpProfiles = profiles;
+        if (remote && agent.inferenceRoute == 'edge')
+          throw StateError('仅本地模式禁止外部插件');
+        await agent.savePlugins(profiles);
+        if (!mounted ||
+            agent.busy ||
+            (remote && agent.inferenceRoute == 'edge'))
+          return;
+        agent.useStatistics = stats && installed;
         agent.useFolder = local;
         agent.useMcp = remote;
         agent.toolFolder = folder;
@@ -207,13 +344,58 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
             ),
             const SizedBox(height: 12),
             const Divider(),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    t('MCP 插件'),
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: testing ? null : () => _plugins(importFile: true),
+                  icon: const Icon(Icons.file_open_outlined),
+                  label: Text(t('导入插件 JSON')),
+                ),
+              ],
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.analytics_outlined),
+              title: Text(t('本机数据统计')),
+              subtitle: Text(t('数量、总和、平均值、极值。随应用提供，无需密钥。')),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (installed)
+                    Switch(
+                      value: stats,
+                      onChanged: testing
+                          ? null
+                          : (on) => setState(() {
+                              stats = on;
+                              if (on) remote = false;
+                              status = '';
+                            }),
+                    ),
+                  TextButton(
+                    key: const Key('statistics-install'),
+                    onPressed: testing
+                        ? null
+                        : () => _plugins(remove: installed),
+                    child: Text(t(installed ? '卸载' : '安装')),
+                  ),
+                ],
+              ),
+            ),
+            if (stats) SelectableText(t('示例：请调用 mcp.statistics 统计 12、18、30。')),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(
                 ui(
                   agent.uiLanguage,
                   agent.inferenceRoute == 'edge'
-                      ? 'MCP 服务（仅本地模式已禁用）'
+                      ? '外部 MCP 服务（仅本地模式已禁用）'
                       : 'MCP 服务',
                 ),
               ),
@@ -225,6 +407,7 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
                   ? null
                   : (v) => setState(() {
                       remote = v;
+                      if (v) stats = false;
                       status = '';
                     }),
             ),
@@ -232,7 +415,9 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
               Wrap(
                 spacing: 5,
                 children: [
-                  for (final key in profiles.keys)
+                  for (final key in profiles.keys.where(
+                    (k) => k != AgentController.statisticsId,
+                  ))
                     InputChip(
                       label: Text(key),
                       selected: key == profile.text,
@@ -317,7 +502,9 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
     ),
     actions: [
       TextButton(
-        onPressed: testing || (!local && !remote) ? null : () => _apply(false),
+        onPressed: testing || (!local && !remote && !stats)
+            ? null
+            : () => _apply(false),
         child: Text(ui(agent.uiLanguage, '测试并列出工具')),
       ),
       TextButton(
@@ -326,7 +513,9 @@ class _ExternalToolsDialogState extends State<ExternalToolsDialog> {
       ),
       FilledButton(
         onPressed: testing ? null : () => _apply(true),
-        child: Text(ui(agent.uiLanguage, local || remote ? '应用到当前对话' : '关闭工具')),
+        child: Text(
+          ui(agent.uiLanguage, local || remote || stats ? '应用到当前对话' : '关闭工具'),
+        ),
       ),
     ],
   );

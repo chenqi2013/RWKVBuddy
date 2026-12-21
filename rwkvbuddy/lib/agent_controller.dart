@@ -404,12 +404,24 @@ class AgentController extends ChangeNotifier {
     update();
   }
 
+  String _probeKey = '', _cloudHealth = 'unknown';
+  DateTime? _lastHealth;
+  int _networkEpoch = 0;
+  static String cloudHealth(Json result, String model) {
+    if (result['ok'] != true) return 'unavailable';
+    if (model.isEmpty || !(result['models'] as List? ?? []).contains(model))
+      return 'missing';
+    return (result['latencyMs'] ?? 0) > 650 ? 'weak' : 'online';
+  }
+
   Future<void> probeNetwork() async {
     if (probing || _disposed || !connected) return;
     probing = true;
     final route = inferenceRoute;
+    final epoch = _networkEpoch;
     try {
       final interfaces = await NetworkInterface.list(includeLinkLocal: false);
+      if (epoch != _networkEpoch || _disposed) return;
       if (interfaces.isEmpty) {
         _lostInterface = true;
         networkChange('offline');
@@ -433,12 +445,44 @@ class AgentController extends ChangeNotifier {
         timeout: const Duration(seconds: 2),
       );
       socket.destroy();
-      if (inferenceRoute == route && (route != 'edge' || _recoverCloud)) {
-        networkChange(sw.elapsedMilliseconds > 650 ? 'weak' : 'online');
+      if (epoch != _networkEpoch || _disposed || inferenceRoute != route)
+        return;
+      if (route == 'edge') {
+        if (_recoverCloud) networkChange('local');
+        return;
       }
+      // An authenticated model-list check never sends user content or triggers generation.
+      final profile = cloudConnection;
+      if (profile == null) return;
+      final key = _modelKey(profile);
+      if (_probeKey != key ||
+          _lastHealth == null ||
+          DateTime.now().difference(_lastHealth!).inSeconds >= 30) {
+        final check = await testConnection({
+          ...profile,
+          'executionLocation': 'cloud',
+        }, healthOnly: true);
+        if (epoch != _networkEpoch ||
+            _disposed ||
+            inferenceRoute != route ||
+            cloudConnection == null ||
+            key != _modelKey(cloudConnection!))
+          return;
+        _lastHealth = DateTime.now();
+        _probeKey = key;
+        _cloudHealth = cloudHealth(check, profile['model'] ?? '');
+      }
+      networkChange(
+        _cloudHealth == 'online' && sw.elapsedMilliseconds > 650
+            ? 'weak'
+            : _cloudHealth,
+      );
     } on SocketException {
-      if (inferenceRoute == route && (route != 'edge' || _recoverCloud))
+      if (epoch == _networkEpoch &&
+          inferenceRoute == route &&
+          (route != 'edge' || _recoverCloud)) {
         networkChange('offline');
+      }
     } finally {
       probing = false;
     }
@@ -453,6 +497,19 @@ class AgentController extends ChangeNotifier {
     inspections[path] = {'requestId': id, 'state': '解析中'};
     send({'type': 'attachment.inspect', 'requestId': id, 'path': path});
     update();
+  }
+
+  void resumeOnDevice() {
+    if (busy || run?['takeoverPending'] != true || run?['status'] != 'pending')
+      return;
+    setInferenceRoute('edge');
+    useStatistics = useFolder = useMcp = false;
+    takingOver = true;
+    try {
+      replay(run!);
+    } finally {
+      takingOver = false;
+    }
   }
 
   void replay(Json turn, {String? role}) {
@@ -626,8 +683,11 @@ class AgentController extends ChangeNotifier {
         (offline && value == 'cloud')) {
       return;
     }
+    _networkEpoch++;
+    _lastHealth = null;
     if (!automatic) _recoverCloud = false;
     if (value == 'edge') {
+      if (!automatic && network != 'offline') network = 'local';
       useMcp = false;
       if (_process != null && connected) {
         send({'type': 'probes.cancelExternal'});
@@ -834,7 +894,27 @@ class AgentController extends ChangeNotifier {
 
   Json mcpProfiles = {};
   String toolFolder = '', toolUrl = '', toolToken = '';
-  bool useFolder = false, useMcp = false;
+  bool useFolder = false, useMcp = false, useStatistics = false;
+  static const statisticsId = 'buddy:statistics';
+  bool get statisticsInstalled => mcpProfiles[statisticsId] == statisticsId;
+
+  Future<void> savePlugins(Json next) async {
+    final before = mcpProfiles;
+    mcpProfiles = Json.from(next);
+    await savePreferences();
+    if (_preferencesError.isNotEmpty) {
+      mcpProfiles = before;
+      throw StateError(_preferencesError);
+    }
+    if (!statisticsInstalled) useStatistics = false;
+    if (!next.containsValue(toolUrl)) {
+      useMcp = false;
+      toolToken = '';
+      toolUrl = '';
+    }
+    update();
+  }
+
   Json? pendingApproval;
 
   List<Json> get availableExperts => [
@@ -938,6 +1018,8 @@ class AgentController extends ChangeNotifier {
   String mode = 'local';
   Json? run;
   List<Json> history = [];
+  List<Json> otherVersions = [];
+  String latestId = '';
   List<Json> events = [];
   List<Json> traces = [];
   List<Json> turns = [];
@@ -1432,11 +1514,21 @@ class AgentController extends ChangeNotifier {
       case 'history':
         _historyVersion++;
         history = _maps(payload['runs']);
+        if (!busy && run != null) {
+          final current = run?['conversationId'] ?? runId;
+          final head = history
+              .where((h) => (h['conversationId'] ?? h['id']) == current)
+              .firstOrNull;
+          if (head != null) latestId = head['id'];
+        }
       case 'run.deleted':
         _historyVersion++;
         final deletedId = payload['runId'] as String;
         history.removeWhere((item) => item['id'] == deletedId);
-        if (runId == deletedId) {
+        if (runId == deletedId ||
+            (payload['conversationId'] != null &&
+                (run?['conversationId'] ?? runId) ==
+                    payload['conversationId'])) {
           newTask();
         } else {
           turns.removeWhere((item) => item['id'] == deletedId);
@@ -1461,15 +1553,22 @@ class AgentController extends ChangeNotifier {
         run = Map<String, dynamic>.from(payload['run'] as Map);
         events = [];
         traces = [];
+        latestId = runId;
+        final group = run!['conversationId'] ?? runId;
+        bool same(Json h) => (h['conversationId'] ?? h['id']) == group;
+        final prior = history.where(same).firstOrNull;
         history = [
           {
             'id': runId,
-            'question': run!['question'],
+            'conversationId': group,
+            'pinned': prior?['pinned'] == true,
+            'turnCount': (prior?['turnCount'] ?? 0) + 1,
+            'question': prior?['question'] ?? run!['question'],
             'createdAt': run!['createdAt'],
             'status': 'running',
             'teamName': run?['team']?['name'] ?? '',
           },
-          ...history.where((h) => h['id'] != runId),
+          ...history.where((h) => !same(h)),
         ];
         busy = true;
         error = '';
@@ -1482,11 +1581,13 @@ class AgentController extends ChangeNotifier {
         htmlPreviewVerified = false;
         final loaded = Map<String, dynamic>.from(payload['run'] as Map);
         run = loaded;
+        latestId = payload['latestId'] ?? runId;
+        otherVersions = _maps(payload['branches']);
         persona = loaded['persona'] as Json?;
         mediaOptions = Json.from(loaded['media'] ?? defaultMedia);
         privateData = loaded['privateData'] == true;
         concierge = 'off';
-        useFolder = useMcp = false;
+        useStatistics = useFolder = useMcp = false;
         groupChat = loaded['team'] is Map;
         if (groupChat) team = Map<String, dynamic>.from(loaded['team'] as Map);
         events = _maps(loaded['events']);
@@ -1620,6 +1721,7 @@ class AgentController extends ChangeNotifier {
         busy = false;
         error = payload['error'] as String? ?? '';
         if (takingOver) {
+          final interruptedId = runId;
           if (run?['status'] == 'pending' &&
               run?['clarification'] == null &&
               run?['routing']?['mode'] != 'edge') {
@@ -1629,6 +1731,7 @@ class AgentController extends ChangeNotifier {
               scheduleMicrotask(() {
                 if (!_disposed &&
                     takingOver &&
+                    runId == interruptedId &&
                     !busy &&
                     inferenceRoute == 'edge')
                   replay(run!);
@@ -1737,7 +1840,8 @@ class AgentController extends ChangeNotifier {
           }
         : routingCommand;
     if (forceDevice) routing.remove('cloud');
-    if ((persona != null || useFolder || useMcp) && mode != 'rwkv') {
+    if ((persona != null || useFolder || useMcp || useStatistics) &&
+        mode != 'rwkv') {
       error = '请先在模型服务中启用推理模型';
       update();
       return;
@@ -1819,8 +1923,10 @@ class AgentController extends ChangeNotifier {
         'team': team,
       if (!groupChat && managedTeam == null && persona != null)
         'persona': persona,
-      if (useFolder || useMcp)
+      if (useFolder || useMcp || (useStatistics && statisticsInstalled))
         'extensions': {
+          if (useStatistics && statisticsInstalled && !useMcp)
+            'builtin': 'statistics',
           if (useFolder) 'folder': toolFolder,
           if (useMcp) 'url': toolUrl,
           if (useMcp && toolToken.isNotEmpty) 'token': toolToken,
@@ -1947,19 +2053,25 @@ class AgentController extends ChangeNotifier {
 
   void pinRun(String id, bool pinned) =>
       send({'type': 'run.pin', 'runId': id, 'pinned': pinned});
-  void deleteRun(String id) => send({'type': 'run.delete', 'runId': id});
+  void deleteRun(String id, {int? turnCount}) => send({
+    'type': turnCount == null ? 'run.delete' : 'conversation.delete',
+    'runId': id,
+    if (turnCount != null) 'turnCount': turnCount,
+  });
   void load(String id) {
     if (!busy) send({'type': 'load', 'runId': id});
   }
 
   void newTask() {
     if (busy) return;
+    latestId = '';
+    otherVersions = [];
     privateData = false;
     mediaOptions = Json.from(defaultMedia);
     inspections.clear();
     concierge = 'off';
     persona = null;
-    useFolder = useMcp = false;
+    useStatistics = useFolder = useMcp = false;
     _webPreviewRevision++;
     _webPreview = null;
     groupChat = false;
@@ -2020,6 +2132,7 @@ class AgentController extends ChangeNotifier {
             persona != null ||
             selectedFiles.isNotEmpty ||
             useMcp ||
+            useStatistics ||
             useFolder) {
           error = '请新建对话后添加视频，或在智能体中心选择自媒体创作助手';
           update();
@@ -2095,7 +2208,11 @@ class AgentController extends ChangeNotifier {
     unawaited(savePreferences());
   }
 
-  Future<Json> testConnection(Json draft, {bool generate = false}) async {
+  Future<Json> testConnection(
+    Json draft, {
+    bool generate = false,
+    bool healthOnly = false,
+  }) async {
     if (inferenceRoute == 'edge' && !localProfile(draft))
       return {'ok': false, 'summary': '仅本地隔离中，请先切换到智能路由或仅云端再测试外部服务'};
     if (!connected) return {'ok': false, 'summary': '本地执行服务尚未连接'};
@@ -2109,6 +2226,7 @@ class AgentController extends ChangeNotifier {
       'requestId': id,
       'config': draft,
       'generate': generate,
+      if (healthOnly) 'healthOnly': true,
     });
     try {
       final result = await completer.future.timeout(
@@ -2116,7 +2234,8 @@ class AgentController extends ChangeNotifier {
           seconds: draft['inferenceMode'] == 'local' && generate ? 150 : 30,
         ),
       );
-      if (!_disposed &&
+      if (!healthOnly &&
+          !_disposed &&
           connected &&
           mode == 'rwkv' &&
           key == _modelKey(taskConfig) &&
@@ -2126,7 +2245,8 @@ class AgentController extends ChangeNotifier {
       }
       return result;
     } catch (_) {
-      if (!_disposed &&
+      if (!healthOnly &&
+          !_disposed &&
           connected &&
           key == _modelKey(taskConfig) &&
           revision == _modelRevision) {

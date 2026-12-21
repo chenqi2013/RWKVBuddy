@@ -600,3 +600,72 @@ test('local-only lock cancels pending cloud probes and still allows loopback mod
   send('local','edge');
   assert.equal((await service.wait('connection.result',marker)).payload.ok,true);
 });
+
+test('one history item per conversation, rename, pin, version lookup and guarded deletion',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'buddy-chat-history-'));
+  const ids=[1,2,3,4].map(i=>String(i).repeat(36));
+  for(const [i,id] of ids.entries()){
+    await mkdir(join(root,id));
+    await writeFile(join(root,id,'run.json'),JSON.stringify({id,conversationId:i===3?id:ids[0],
+      parentRunId:i===3?'':ids[i-1]||'',createdAt:new Date(1000*i).toISOString(),
+      status:'completed',question:'q'+i,answer:'answer',messages:[],traces:[],events:[]}));
+  }
+  const service=launch(root);
+  t.after(async()=>{service.child.kill();await rm(root,{recursive:true,force:true});});
+  const call=async(command,event='history')=>{
+    const at=service.events.length;
+    service.send(command);
+    return (await service.wait(event,at)).payload;
+  };
+  const {runs}= (await service.wait('service.ready')).payload;
+  assert.equal(runs.length,2);
+  assert.equal(runs[1].id,ids[2]);
+  assert.equal(runs[1].turnCount,3);
+  assert.equal(runs[1].question,'q0');
+  const renamed=await call({type:'run.rename',runId:ids[1],title:'名称'});
+  assert.equal(renamed.runs[1].question,'名称');
+  const pinned=await call({type:'run.pin',runId:ids[0],pinned:true});
+  assert.equal(pinned.runs[0].id,ids[2]);
+  const old=await call({type:'load',runId:ids[0]},'run.loaded');
+  assert.equal(old.latestId,ids[2]);
+  assert.equal(old.branches.length,2);
+  await call({type:'run.delete',runId:ids[1]},'service.error');
+  await call({type:'conversation.delete',runId:ids[2],turnCount:2},'service.error');
+  assert.equal((await call({type:'load',runId:ids[2]},'run.loaded')).turns.length,2);
+  const remaining=await call({type:'conversation.delete',runId:ids[2],turnCount:3});
+  assert.deepEqual(remaining.runs.map(r=>r.id),[ids[3]]);
+});
+
+test('takeover preserves a completed calculator result across interrupted cloud and local requests',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'buddy-tool-resume-'));
+  let calls=0,localInput='';
+  const server=createServer(async(req,res)=>{
+    const chunks=[];for await(const chunk of req)chunks.push(chunk);
+    const body=JSON.parse(Buffer.concat(chunks).toString());
+    const remote=req.url.startsWith('/cloud/');
+    if(remote && ++calls===2){req.socket.destroy();return;}
+    if(!remote)localInput=body.messages.at(-1).content;
+    const output=remote?{tool:'calculator',arguments:{expression:'41*17'}}:{answer:'合计697'};
+    res.setHeader('content-type','application/json');
+    res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(output)}}]}));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const service=launch(root);
+  t.after(async()=>{service.child.kill();server.closeAllConnections();server.close();await rm(root,{recursive:true,force:true});});
+  const edge={model:'test',protocol:'chat',baseUrl:'http://127.0.0.1:'+server.address().port+'/v1'};
+  const cloud={...edge,baseUrl:edge.baseUrl.replace('/v1','/cloud/v1'),executionLocation:'cloud'};
+  await service.wait('service.ready');
+  const request={type:'run',mode:'rwkv',sourceMode:'text',question:'请用计算器计算41*17'};
+  service.send({...request,config:cloud,routing:{deviceOnly:true,mode:'cloud',cloud,edge}});
+  const pending=await service.wait('run.finished');
+  assert.equal(pending.payload.status,'pending',pending.payload.error);
+  await service.wait('history');
+  const at=service.events.length;
+  service.send({...request,config:edge,takeover:true,revision:pending.runId,parentRunId:pending.runId,
+    routing:{mode:'edge',deviceOnly:true,edge}});
+  const result=await service.wait('run.finished',at);
+  assert.equal(result.payload.status,'completed',result.payload.error);
+  assert.match(localInput,/697/);
+  assert.match(localInput,/toolResults/);
+  assert.equal(service.events.filter(e=>e.type==='trace.started'&&e.payload.trace.name==='calculator').length,1);
+});

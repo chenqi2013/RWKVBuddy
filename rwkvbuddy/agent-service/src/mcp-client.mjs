@@ -105,10 +105,10 @@ export class McpClient {
     return {text:text.slice(0,5000), truncated:text.length > 5000};
   }
   async close() {
-    if (!this.session) return;
+    if (!this.session || this.signal.aborted) return;
     try {
       const response = await fetch(this.url, {method:'DELETE', headers:this.headers(),
-        signal:AbortSignal.timeout(2000),redirect:'error'});
+        signal:AbortSignal.any([this.signal,AbortSignal.timeout(2000)]),redirect:'error'});
       await response.body?.cancel();
     } catch { /* Session expiry is also handled by the server. */ }
     this.session = null;

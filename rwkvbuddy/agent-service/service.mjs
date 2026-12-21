@@ -208,6 +208,7 @@ function processCommand(command) {
         const run=savedRun(command.runId);
         if(active?.id===run.id || !command.title?.trim())throw new Error('请在任务结束后输入有效标题');
         run.title=command.title.trim().slice(0,100);
+        run.titleUpdatedAt=new Date().toISOString();
         const path=join(dataRoot,run.id,'run.json');
         writeFileSync(path+'.rename',JSON.stringify(run));
         renameSync(path+'.rename',path);
@@ -223,23 +224,40 @@ function processCommand(command) {
       }
       case 'history': send({ type: 'history', payload: { runs: history() } }); break;
       case 'run.pin': {
-        savedRun(command.runId);
+        const run=savedRun(command.runId);
+        history();
         if (typeof command.pinned !== 'boolean') throw new Error('置顶状态无效');
-        if (command.pinned) pinnedRuns.add(command.runId); else pinnedRuns.delete(command.runId);
+        for(const member of historyStore.members(run))pinnedRuns.delete(member.id);
+        const key=run.conversationId||run.id;
+        if (command.pinned) pinnedRuns.add(key); else pinnedRuns.delete(key);
         savePins();
         send({ type: 'history', payload: { runs: history() } });
         break;
       }
+      case 'conversation.delete':
       case 'run.delete': {
-        savedRun(command.runId);
-        if (active?.id === command.runId) throw new Error('请先停止正在运行的任务，再删除');
-        const directory = join(dataRoot, command.runId);
-        if (lstatSync(directory).isSymbolicLink()) throw new Error('不能删除符号链接任务目录');
-        rmSync(directory, { recursive: true });
-        pinnedRuns.delete(command.runId);
+        const target=savedRun(command.runId);
+        const key=target.conversationId||target.id;
+        if(active && (active.state.conversationId||active.id)===key)throw new Error('请先停止正在运行的任务，再删除');
+        history();
+        const members=historyStore.members(target);
+        if(!members.length || (command.type==='run.delete' && members.length!==1) ||
+          (command.type==='conversation.delete' && (members.length!==command.turnCount || members[0].id!==target.id)))
+          throw new Error('会话轮次已变化，请刷新历史并重新确认删除');
+        // Verify every member on disk before deleting anything. Never trust paths in the index.
+        for(const {id} of members){
+          const run=savedRun(id);
+          if(run.id!==id || (run.conversationId||id)!==key || lstatSync(join(dataRoot,id)).isSymbolicLink())
+            throw new Error('会话目录或版本无效');
+        }
+        for(const {id} of members){
+          rmSync(join(dataRoot,id),{recursive:true});
+          pinnedRuns.delete(id);
+        }
+        pinnedRuns.delete(key);
         savePins();
-        send({ type: 'run.deleted', payload: { runId: command.runId } });
-        send({ type: 'history', payload: { runs: history() } });
+        send({type:'run.deleted',payload:{runId:target.id,conversationId:key}});
+        send({type:'history',payload:{runs:history()}});
         break;
       }
       case 'load': {
@@ -263,7 +281,10 @@ function processCommand(command) {
             parent = previous.parentRunId;
           } catch { break; }
         }
-        send({ type: 'run.loaded', payload: { run, turns } }); break;
+        history();
+        const members=historyStore.members(run);
+        const branches=members.filter(r=>!visited.has(r.id)).map(({id,question,createdAt})=>({id,question,createdAt}));
+        send({ type: 'run.loaded', payload: { run, turns, latestId:members[0]?.id||run.id,branches } }); break;
       }
       case 'connection.test': {
         const id = command.requestId;
@@ -290,7 +311,7 @@ function processCommand(command) {
             } else {
               const result = command.config?.localModelId
                 ? { models: [command.config.model], summary: '本地原生模型已就绪' }
-                : await listModels(command.config,probeSignal);
+                : await listModels(command.config,command.healthOnly?deadline(5000):probeSignal);
               send({ type: 'connection.result', payload: { requestId: id, ok: true, ...result } });
             }
           } catch (error) { send({ type: 'connection.result', payload: { requestId: id, ok: false, summary: error.message } }); }
@@ -303,6 +324,8 @@ function processCommand(command) {
         if (typeof command.question !== 'string' || !command.question.trim() || command.question.length > 8000) throw new Error('请输入 1–8000 字的任务指令');
         if (command.routing?.deviceOnly && command.team?.members?.length<2)throw new Error('请选择 2–6 位专家');
         delete command.mediaParent;
+        delete command.completedTools;
+        delete command.resumePages;
         if(command.revision){
           const original=savedRun(command.revision);
           if(!command.parentRunId || (original.conversationId||original.id)!==(savedRun(command.parentRunId).conversationId||command.parentRunId)) throw new Error('无效历史版本');
@@ -319,7 +342,29 @@ function processCommand(command) {
               command.resumeTeam=base;
             }
             if(command.retryRole && !command.resumeTeam?.messages?.some(m=>m.roleId===command.retryRole && m.roleId!=='host' && m.status==='failed'))throw new Error('未找到需要重试的失败专家');
-            if((command.takeover||command.pageOnly) && base.answer)command.pageSourceAnswer=base.answer;
+            if(command.takeover){
+              if(base.id!==parent.id || command.routing?.mode!=='edge'|| !command.routing?.deviceOnly ||
+                base.question!==command.question.trim() || base.status!=='pending')
+                throw new Error('接管需从待处理的原任务在本机继续');
+              command.completedTools=base.completedTools;
+              if(base.usedExternalTools)delete command.extensions;
+            }
+            const stage=base.htmlGeneration;
+            if(base.answer && command.pageOnly)command.pageSourceAnswer=base.answer;
+            if(command.takeover && base.answer && (stage?.decision?.generate ||
+              ['running','failed','partial','cancelled'].includes(stage?.status))){
+              if(!command.htmlConfig)throw new Error('请先配置本机网页模型，再继续生成网页');
+              command.pageSourceAnswer=base.answer;
+              command.htmlPageCount=stage.pageCount??command.htmlPageCount;
+              command.htmlBindData=stage.dataBindingEnabled??command.htmlBindData;
+              command.resumePages=(stage.pages||[]).slice(0,5).map(page=>{
+                if(page.status!=='completed' || !page.fileId)return null;
+                try {
+                  const {html}=htmlDocument(base,page.fileId);
+                  return {html,model:page.model,from:base.id};
+                } catch { return null; } // Missing or modified output must be regenerated.
+              });
+            }
           }
           if(parent.privateData)command.privateData=true;
           if(command.media){
