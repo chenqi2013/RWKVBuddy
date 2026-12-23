@@ -15,9 +15,11 @@
     "fast-xml-parser": "5.12.0",
     "fflate": "0.8.3",
     "marked": "18.4.1",
+    "onnxruntime-node": "1.24.3",
     "parse5": "7.3.0",
     "pdfjs-dist": "4.8.69",
     "pdfkit": "0.17.2",
+    "pngjs": "7.0.0",
     "word-extractor": "1.0.4",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   }

@@ -1,7 +1,7 @@
 import {onDevice} from './src/inference-routing.mjs';
 import {createHash} from 'node:crypto';
 import {artifact,attachImage,saveArtifact} from './src/artifact-preview.mjs';
-import {posterModels} from './src/poster-models.mjs';
+import {posterModels,studioModels} from './src/poster-models.mjs';
 import { isVideo,probeVideo,inspectReference } from './src/media-creator.mjs';
 import { inspectAttachment } from './src/attachments.mjs';
 import readline from 'node:readline';
@@ -375,7 +375,8 @@ function processCommand(command) {
             const baseId=original ? original.mediaParentId ?? original.parentRunId : parent.id;
             const base=baseId===parent.id?parent:baseId && savedRun(baseId);
             command.context=null;
-            if(!command.newMediaInput && base?.media && base.selectedFiles?.[0]===command.selectedFiles?.[0] &&
+            if(!command.newMediaInput && base?.media && Array.isArray(base.selectedFiles) &&
+                JSON.stringify(base.selectedFiles)===JSON.stringify(command.selectedFiles) &&
                 (base.conversationId||base.id)===(parent.conversationId||parent.id)){
               command.context=conversationContext(base,savedRun,command);
               command.mediaParent={id:base.id,artwork:base.artwork,
@@ -537,7 +538,7 @@ process.on('SIGINT', () => { void shutdown(); });
 process.stdout.on('error', () => { void shutdown(); });
 send({ type: 'service.ready', payload: {
   protocolVersion: 1, sampleWorkspace: join(serviceRoot, 'fixtures'), dataRoot,
-  documentReader: documentReaderInfo(serviceRoot), posterModels:posterModels(),
+  documentReader: documentReaderInfo(serviceRoot), posterModels:posterModels(), studioModels:studioModels(),
   baseUrl: process.env.FOREMAN_BASE_URL || defaultConnection.baseUrl,
   model: process.env.FOREMAN_MODEL || defaultConnection.model,
   defaultConnection, hasEnvironmentCredentials: Boolean(process.env.FOREMAN_PASSWORD),

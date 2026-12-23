@@ -5,7 +5,8 @@ import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir,homedir} from 'node:os';
 import {execFileSync} from 'node:child_process';
-import {posterModels,posterRequest,artworkRequest} from '../src/poster-models.mjs';
+import {posterModels,posterRequest,artworkRequest,studioModels,studioRequest,textImageRequest} from '../src/poster-models.mjs';
+import {studioTimes,studioSelection,reviewIssues,presenterRequest,presenterPrompt,presenterIssues,consistentBrand} from '../src/commercial-studio.mjs';
 import {artifact} from '../src/artifact-preview.mjs';
 import {createServer} from 'node:http';
 import {Provider} from '../src/provider.mjs';
@@ -92,6 +93,26 @@ test('local pipeline samples a silent portrait clip, previews the original and c
     const result=await probeVideo((await artifact(root,state,{fileId:video.id})).video);
     assert.ok(Math.abs(result.duration-6)<.1);
     assert.equal(result.audio,false);
+    // Multi-view protection must win even when the vision model asks for a redraw.
+    const boardDir=join(root,'views');
+    await mkdir(boardDir);
+    const board={...state,question:'六面展示',media:{editMode:'product',cover:true,poster:true},deliverables:[],warnings:[]};
+    const viewRouter={...router,select:async()=>({location:'edge',config:edge,provider:{
+      generate:async()=>({summary:'实拍图',editImage:true,cover:1,views:[{frame:1,view:'背面',whole:true},{frame:2,view:'侧面'},{frame:99,view:'顶部'}]})
+    }})};
+    await createMedia({state:board,router:viewRouter,command:{},directory:boardDir,
+      signal:new AbortController().signal,event:()=>{},trace:async(_r,_k,name,_i,op)=>{
+        if(name.includes('识别完整产品轮廓'))throw Error('未安装抠图模型');
+        const out=await op(()=>{});
+        assert.notEqual(out,undefined,name);
+        return out;
+      }});
+    assert.equal(board.status,'completed',board.error);
+    assert.equal(board.artwork.mode,'views');
+    assert.match(board.warnings[0],/采用未裁切实拍帧/);
+    assert.ok(board.artwork.missing.includes('顶部'));
+    assert.ok(board.artwork.views.every(v=>v.id<=4&&!v.cut));
+    assert.deepEqual(board.deliverables.map(d=>d.name),['视频原帧.png','产品海报.png','智能封面.png']);
     // Simulate a failed local image engine after the cover has already been published.
     const partialDirectory=join(root,'retry');
     await mkdir(partialDirectory);
@@ -129,6 +150,55 @@ test('local pipeline samples a silent portrait clip, previews the original and c
     await assert.rejects(artifact(root,state,{fileId:cover.id}),/更改/);
   });
 
+test('presenter requests keep the grip, gesture and logo in the prompt and review',()=>{
+  const q='需要拿这个手机做宣传海报图，一个明星拿着这个手机，大拇指点赞宣传这个手机。这个手机上的logo需要清晰的显示。';
+  const scene=presenterRequest(q);
+  assert.equal(scene.thumbs,true);
+  assert.equal(scene.logo,true);
+  const shots=[1,2,3].map(frame=>({frame,time:frame,view:'背面',sameProduct:true,whole:true,
+    clear:true,cover:frame===1,logoClear:frame>1,printed:'SAMPLE'}));
+  const {refs}=studioSelection(shots,q,scene);
+  assert.deepEqual(refs.map(s=>s.frame),[2]);
+  assert.equal(consistentBrand(shots,refs[0]),'SAMPLE');
+  assert.equal(consistentBrand(shots.slice(0,2),refs[0]),'');
+  const prompt=presenterPrompt(scene,{brand:'SAMPLE',logoSide:'left'});
+  assert.match(prompt,/right edge only/);
+  assert.match(prompt,/holds the single product/);
+  assert.match(prompt,/thumbs-up/);
+  assert.match(prompt,/logo "SAMPLE"/);
+  assert.doesNotMatch(prompt,/无人|remove.*fingers/i);
+  assert.equal(presenterIssues(scene,{}).length,3);
+  const ok={holding:true,thumbsUp:true,logoClear:true,printed:'SAMPLE'};
+  assert.deepEqual(presenterIssues(scene,ok),[]);
+  assert.match(presenterIssues(scene,{...ok,thumbsUp:false})[0],/拇指/);
+  assert.match(presenterIssues(scene,{...ok,printed:'unknown'})[0],/Logo/);
+});
+
+test('product-only and analysis prompts do not invite a presenter',()=>{
+  for(const q of ['去掉手持的模特，只保留手机','不要出现明星拿着手机','只换背景，保留手持的模特',
+    '六面海报，保留 logo','分析视频里明星拿着的手机','给这款手机写一段明星代言文案'])
+    assert.equal(presenterRequest(q),null,q);
+  assert.equal(presenterRequest('模特手持手机，不要点赞').thumbs,false);
+  assert.equal(presenterRequest('A celebrity holding this phone, thumbs up').thumbs,true);
+});
+
+test('studio keeps opposite sides separate, rejects unrelated images and handles uncertain reviews',()=>{
+  assert.equal(studioTimes(11.6).length,18);
+  assert.equal(studioTimes(150).length,18);
+  const shots=['背面','正面','背面','侧面','侧面','底部'].map((view,i)=>({
+    frame:i+1,time:i*.6,view,whole:true,sameProduct:i!==5,clear:true
+  }));
+  const {refs,extra,missing}=studioSelection(shots,'六面海报');
+  assert.deepEqual(refs.map(v=>v.frame),[1,3]);
+  assert.deepEqual(extra.map(v=>v.frame),[2,4]);
+  assert.deepEqual(missing,['左侧','右侧','顶部','底部']);
+  assert.equal(studioSelection(shots,'做封面').extra.length,0);
+  assert.throws(()=>studioSelection([],''),/全景/);
+  assert.ok(reviewIssues({matches:true,issues:[]}).length);
+  assert.deepEqual(reviewIssues({matches:true,issues:['镜头位置错误']}),['镜头位置错误']);
+  assert.deepEqual(reviewIssues({shape:'ok',components:'ok',logo:'ok',surface:'ok',clean:'ok',matches:true,issues:[]}),[]);
+});
+
 test('poster selection finds complete presets only and never accepts user flags',async t=>{
   const root=await mkdtemp(join(tmpdir(),'poster-presets-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
@@ -146,6 +216,34 @@ test('poster selection finds complete presets only and never accepts user flags'
   await install(['mage_flow_vae_bf16.safetensors','Qwen3VL-4B-Instruct-Q4_K_M.gguf',
     'full_encoder_small_decoder.safetensors','flux-2-klein-4b-Q8_0.gguf','Qwen3-4B-Q4_K_M.gguf']);
   const fast=posterRequest('<lora:invalid:1>',{},2,root);
+  assert.match(fast.text,/无商品，无字，无人/);
+  const raw=textImageRequest('人物手持手机，显示标题',{},1,root);
+  assert.equal(raw.text,'人物手持手机，显示标题');
+  assert.equal(raw.info.modelId,'mage');
+  assert.deepEqual([raw.info.width,raw.info.height],[576,768]);
+  assert.ok(!raw.args.includes('--ref-image'));
+  assert.equal(raw.args[raw.args.indexOf('-o')+1],'art.png');
+  const wideImage=textImageRequest('<lora:invalid:1>',{posterModel:'flux',aspectRatio:'4:3',posterDetail:true},1,root);
+  assert.equal(wideImage.info.modelId,'flux');
+  assert.deepEqual([wideImage.info.width,wideImage.info.height],[1024,768]);
+  assert.doesNotMatch(wideImage.text,/</);
+  const square=textImageRequest('sky',{posterModel:'qwen',aspectRatio:'1:1'},1,root);
+  assert.match(square.text,/^sky <lora:/);
+  assert.equal(square.info.width,square.info.height);
+  assert.throws(()=>textImageRequest('   ',{},1,root),/画面描述/);
+  assert.throws(()=>textImageRequest('sky',{aspectRatio:'42:1'},1,root),/比例/);
+  assert.throws(()=>textImageRequest('sky',{posterModel:'../../model'},1,root),/不可用/);
+  await install(['mage_flow_edit_turbo_bf16.safetensors']);
+  assert.deepEqual(studioModels(root).map(p=>p.id),['flux']);
+  await install(['mmproj-Qwen3VL-4B-Instruct-F16.gguf']);
+  assert.deepEqual(studioModels(root).map(p=>p.id),['flux','mage-edit']);
+  assert.equal(studioRequest('test',{},1,42,root).info.modelId,'flux');
+  const studio=studioRequest('<lora:test:1>',{studioModel:'mage-edit'},2,42,root);
+  assert.equal(studio.args.filter(a=>a==='--ref-image').length,2);
+  assert.ok(studio.args.includes('--llm_vision'));
+  assert.doesNotMatch(studio.text,/</);
+  assert.throws(()=>studioRequest('test',{studioModel:'../../file'},1,42,root));
+  assert.throws(()=>studioRequest('test',{},7,42,root));
   assert.equal(fast.info.modelId,'mage');
   assert.equal(fast.info.width,576);
   assert.equal(fast.info.height,768);

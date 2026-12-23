@@ -1,13 +1,13 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('mage', 'flux')][string]$Model = 'mage',
+    [ValidateSet('mage', 'mage-edit', 'flux', 'cutout')][string]$Model = 'mage',
     [string]$Root = $env:RWKVBUDDY_IMAGE_DIR
 )
 $ErrorActionPreference = 'Stop'
 if (-not $Root) { $Root = Join-Path $env:USERPROFILE 'QwenImage' }
 $Root = [IO.Path]::GetFullPath($Root)
 $cli = Join-Path $Root 'bin\sd-cli.exe'
-if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) {
+if ($Model -ne 'cutout' -and -not (Test-Path -LiteralPath $cli -PathType Leaf)) {
     throw "Install the Windows Vulkan build of stable-diffusion.cpp under $Root\bin first."
 }
 $models = Join-Path $Root 'models'
@@ -20,8 +20,13 @@ function Test-PosterWeight([string]$Path, $Entry) {
         (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq $Entry.sha256
 }
 
-foreach ($entry in $manifest.$Model) {
-    $dest = Join-Path $models ([IO.Path]::GetFileName($entry.file))
+$weights = $manifest.$Model
+if ($Model -eq 'mage-edit') {
+    $weights += @($manifest.mage | Where-Object { $_.file -notlike 'diffusion_models/*' })
+}
+foreach ($entry in $weights) {
+    $name = if ($entry.name) { $entry.name } else { $entry.file }
+    $dest = Join-Path $models ([IO.Path]::GetFileName($name))
     if (Test-PosterWeight $dest $entry) {
         Write-Output "Verified $dest"
         continue

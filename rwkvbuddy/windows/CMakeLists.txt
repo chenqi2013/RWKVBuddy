@@ -117,7 +117,9 @@ if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../agent-service/runtime/llama/window
   message(FATAL_ERROR "Local model runtime missing. Run: python scripts/prepare-local-rwkv.py")
 endif()
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../agent-service/node_modules/pdfjs-dist/package.json"
-   OR NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../agent-service/node_modules/xlsx/package.json")
+   OR NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../agent-service/node_modules/xlsx/package.json"
+   OR NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../agent-service/node_modules/onnxruntime-node/package.json"
+   OR NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../agent-service/node_modules/pngjs/package.json")
   message(FATAL_ERROR "Document dependencies missing. Run: npm ci --prefix agent-service --omit=optional --ignore-scripts")
 endif()
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../agent-service/"
@@ -125,6 +127,8 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../agent-service/"
   COMPONENT Runtime
   PATTERN "test" EXCLUDE
   PATTERN ".venv" EXCLUDE
+  PATTERN "napi-v6/darwin" EXCLUDE
+  PATTERN "napi-v6/linux" EXCLUDE
   PATTERN "__pycache__" EXCLUDE
   PATTERN "test_server.py" EXCLUDE
   PATTERN "llama-server.exe" EXCLUDE

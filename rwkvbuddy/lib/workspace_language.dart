@@ -820,13 +820,49 @@ const desktopEnglish = <String, String>{
   '添加图片或视频': 'Add image or video',
   '更换素材': 'Replace file',
   '图生图': 'Image editing',
+  '文生图': 'Text to image',
+  '切换到文生图': 'Switch to text to image',
+  '竖图': 'Portrait',
+  '方图': 'Square',
+  '横图': 'Landscape',
+  '高清': 'HD',
+  '提高图片分辨率，生成时间会更长': 'Higher resolution takes longer to render.',
+  '未检测到本机生图模型，请安装后重启应用': 'Install a local image model and restart the app.',
+  '所选生图模型不可用，请重新选择':
+      'The selected image model is unavailable. Choose another one.',
+  '产品保真': 'Preserve product',
+  '商业精修': 'Product studio',
+  '未检测到精修模型': 'No editing model installed',
+  '主图重绘后核对细节，其他视角使用实拍':
+      'The edited main image is checked against the original. Other views use real photos.',
+  '多选同一产品素材可进入商业精修，最多 6 份，限 1 个视频':
+      'Select up to 6 files of one product for studio mode, including at most one video',
+  '描述产品和光影风格，需要多角度展示请注明…':
+      'Describe the product and lighting. Mention if you want multiple views…',
+  '局部修改': 'Edit area',
+  '自由创作': 'Creative redraw',
+  '框选修改范围': 'Select area',
+  '已框选 · 重选': 'Change selection',
+  '使用选区': 'Use selection',
+  '默认保留主体，要求人物手持时重绘场景':
+      'Preserve the subject unless you request a presenter holding it.',
+  '仅修改选区，框外保持不变': 'Only the selected area will change',
+  '整图重绘，产品细节可能改变': 'Redrawing may change product details',
+  '拖动鼠标框选要修改的部分，框外保留原图。重新拖动可重选。':
+      'Drag to select the area to edit. Drag again to change it.',
+  '图片预览失败，请重新选择素材': 'Cannot preview this image. Choose another file.',
+  '描述背景和光影，例如浅蓝色摄影棚、柔和侧光…': 'Describe the background and lighting…',
+  '描述选区内的修改，例如把滚轮改成蓝色…': 'Describe changes inside the selection…',
+  '多角度使用实拍帧，要求人物手持时重绘并核对':
+      'Use real views. Redraw and review presenter scenes on request.',
   '基于上一轮成图': 'Edit last result',
   '基于上传原图': 'Edit original',
   '高清重绘': 'High resolution',
   '保留原图，可对比前后效果': 'Original kept for comparison',
   '描述要修改的地方，例如把背景换成浅蓝色，保留主体…':
       'Describe the edit, e.g. change the background to light blue and keep the subject…',
-  '添加图片后描述修改要求，或添加视频进行创作…': 'Add an image to edit or a video to create from…',
+  '直接描述想生成的图片，或添加图片、视频进行创作…':
+      'Describe an image to generate, or add a photo or video…',
   '仅本机 · FLUX.2 Klein 4B': 'On device · FLUX.2 Klein 4B',
   '仅本机处理': 'On device only',
   '图片重绘 · 视频分析与剪辑': 'Image editing · Video analysis and editing',

@@ -23,6 +23,7 @@ import 'team_builder.dart';
 import 'usage_summary.dart';
 import 'cost_center.dart';
 import 'delivery_panel.dart';
+import 'photo_region.dart';
 import 'dart:io';
 import 'package:flutter_markdown/flutter_markdown.dart';
 
@@ -370,7 +371,7 @@ class _WorkspacePageState extends State<WorkspacePage>
   Future<void> chooseFiles() async {
     try {
       if (agent.mediaMode) {
-        final file = await openFile(
+        final files = await openFiles(
           acceptedTypeGroups: const [
             XTypeGroup(
               label: '图片或视频',
@@ -381,7 +382,8 @@ class _WorkspacePageState extends State<WorkspacePage>
             ),
           ],
         );
-        if (mounted && file != null) agent.addFiles([file.path]);
+        if (mounted && files.isNotEmpty)
+          agent.addFiles(files.map((f) => f.path), studio: true);
         return;
       }
       final files = await openFiles(
@@ -559,12 +561,21 @@ class _WorkspacePageState extends State<WorkspacePage>
   }
 
   Future<void> submit() async {
-    if ((prompt.text.trim().isEmpty && (!agent.mediaMode || agent.photoMode)) ||
+    if ((prompt.text.trim().isEmpty &&
+            (!agent.mediaMode ||
+                agent.textImageMode ||
+                agent.photoMode ||
+                agent.studioMode)) ||
         !agent.connected ||
         agent.busy ||
         planning ||
         agent.switchingExhibition)
       return;
+    if (agent.photoMode &&
+        agent.mediaEditMode == 'region' &&
+        agent.mediaOptions['region'] == null) {
+      if (!await _pickRegion() || !mounted) return;
+    }
     final question = agent.mediaMode && prompt.text.trim().isEmpty
         ? '分析视频画面与亮点，写一段社媒发布文案。'
         : prompt.text;
@@ -1602,10 +1613,11 @@ class _WorkspacePageState extends State<WorkspacePage>
   }
 
   Widget _posterSettings() {
+    final textImage = agent.textImageMode;
     final models = agent.posterModels;
     if (models.isEmpty) {
       return Text(
-        tr('未检测到海报模型，可取消勾选产品海报'),
+        tr(textImage ? '未检测到本机生图模型，请安装后重启应用' : '未检测到海报模型，可取消勾选产品海报'),
         style: TextStyle(fontSize: 12, color: muted),
       );
     }
@@ -1616,7 +1628,10 @@ class _WorkspacePageState extends State<WorkspacePage>
       spacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Text(tr('普通海报背景'), style: const TextStyle(fontSize: 12, color: muted)),
+        Text(
+          tr(textImage ? '文生图' : '普通海报背景'),
+          style: const TextStyle(fontSize: 12, color: muted),
+        ),
         DropdownButton<String>(
           key: const Key('poster-model'),
           isDense: true,
@@ -1644,11 +1659,41 @@ class _WorkspacePageState extends State<WorkspacePage>
                   agent.update();
                 },
         ),
+        if (textImage)
+          DropdownButton<String>(
+            key: const Key('image-aspect-ratio'),
+            isDense: true,
+            value: agent.mediaOptions['aspectRatio'] ?? '3:4',
+            items: [
+              for (final entry in const {
+                '3:4': '竖图',
+                '1:1': '方图',
+                '4:3': '横图',
+              }.entries)
+                DropdownMenuItem(
+                  value: entry.key,
+                  child: Text('${tr(entry.value)} ${entry.key}'),
+                ),
+            ],
+            onChanged: agent.busy
+                ? null
+                : (ratio) {
+                    agent.mediaOptions['aspectRatio'] = ratio;
+                    agent.update();
+                  },
+          ),
         if (actual != 'qwen')
           Tooltip(
-            message: tr('提高普通海报背景或重绘主图的分辨率，海报按 1080 × 1440 排版。'),
+            message: tr(
+              textImage
+                  ? '提高图片分辨率，生成时间会更长'
+                  : '提高普通海报背景或重绘主图的分辨率，海报按 1080 × 1440 排版。',
+            ),
             child: FilterChip(
-              label: Text(tr('高清背景'), style: const TextStyle(fontSize: 12)),
+              label: Text(
+                tr(textImage ? '高清' : '高清背景'),
+                style: const TextStyle(fontSize: 12),
+              ),
               visualDensity: VisualDensity.compact,
               selected: agent.mediaOptions['posterDetail'] == true,
               onSelected: agent.busy
@@ -1663,6 +1708,49 @@ class _WorkspacePageState extends State<WorkspacePage>
     );
   }
 
+  Future<bool> _pickRegion() async {
+    final id = agent.runId;
+    final input = agent.selectedFiles.single;
+    final original = agent.mediaOptions['fromOriginal'] == true;
+    try {
+      String path = input;
+      if (agent.hasPreviousPhoto) {
+        final file = (agent.run!['deliverables'] as List).firstWhere(
+          (f) =>
+              f['name'] == (original ? '原图.png' : '创意主图.png') &&
+              f['imported'] != true,
+        );
+        final result = await agent.artifact({
+          'action': 'preview',
+          'runId': id,
+          'fileId': file['id'],
+        });
+        path = result['image'] as String;
+      }
+      if (!mounted) return false;
+      final box = await showDialog<List<double>>(
+        context: context,
+        builder: (_) => PhotoRegionDialog(path: path, tr: tr),
+      );
+      if (!mounted ||
+          box == null ||
+          agent.busy ||
+          agent.runId != id ||
+          agent.selectedFiles.firstOrNull != input ||
+          original != (agent.mediaOptions['fromOriginal'] == true))
+        return false;
+      agent.mediaOptions['region'] = box;
+      agent.update();
+      return true;
+    } catch (e) {
+      if (mounted) {
+        agent.error = e.toString();
+        agent.update();
+      }
+      return false;
+    }
+  }
+
   Widget _mediaControls() => Padding(
     padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
     child: Wrap(
@@ -1675,7 +1763,78 @@ class _WorkspacePageState extends State<WorkspacePage>
           icon: const Icon(Icons.perm_media_outlined, size: 18),
           label: Text(tr(agent.selectedFiles.isEmpty ? '添加图片或视频' : '更换素材')),
         ),
-        if (agent.photoMode) ...[
+        if (agent.selectedFiles.isNotEmpty)
+          TextButton.icon(
+            key: const Key('switch-text-image'),
+            onPressed: agent.busy ? null : agent.useTextImage,
+            icon: const Icon(Icons.text_fields, size: 17),
+            label: Text(tr('切换到文生图')),
+          ),
+        if (agent.selectedFiles.isNotEmpty)
+          DropdownButton<String>(
+            key: const Key('media-edit-mode'),
+            isDense: true,
+            value: agent.mediaEditMode,
+            items: [
+              if (agent.selectedFiles.length == 1)
+                DropdownMenuItem(value: 'product', child: Text(tr('产品保真'))),
+              DropdownMenuItem(value: 'studio', child: Text(tr('商业精修'))),
+              if (agent.photoMode)
+                DropdownMenuItem(value: 'region', child: Text(tr('局部修改'))),
+              if (agent.selectedFiles.length == 1)
+                DropdownMenuItem(value: 'free', child: Text(tr('自由创作'))),
+            ],
+            onChanged: agent.busy
+                ? null
+                : (value) {
+                    agent.mediaOptions['editMode'] = value;
+                    agent.mediaOptions.remove('region');
+                    agent.update();
+                  },
+          ),
+        if (agent.studioMode && agent.selectedFiles.isNotEmpty) ...[
+          DropdownButton<String>(
+            key: const Key('studio-model'),
+            value: agent.studioModel,
+            isDense: true,
+            hint: Text(tr('未检测到精修模型')),
+            items: [
+              for (final model in agent.studioModels)
+                DropdownMenuItem<String>(
+                  value: model['id'],
+                  child: Text(model['name']),
+                ),
+            ],
+            onChanged: agent.busy
+                ? null
+                : (value) {
+                    agent.mediaOptions['studioModel'] = value;
+                    agent.update();
+                  },
+          ),
+          for (final entry in {
+            'posterDetail': '高清重绘',
+            if (agent.hasVideo) 'clip': '自动剪辑',
+          }.entries)
+            FilterChip(
+              label: Text(
+                tr(entry.value),
+                style: const TextStyle(fontSize: 12),
+              ),
+              visualDensity: VisualDensity.compact,
+              selected: agent.mediaOptions[entry.key] == true,
+              onSelected: agent.busy
+                  ? null
+                  : (enabled) {
+                      agent.mediaOptions[entry.key] = enabled;
+                      agent.update();
+                    },
+            ),
+          Text(
+            tr('主图重绘后核对细节，其他视角使用实拍'),
+            style: const TextStyle(fontSize: 11, color: muted),
+          ),
+        ] else if (agent.photoMode) ...[
           Text(
             tr('图生图'),
             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
@@ -1693,8 +1852,20 @@ class _WorkspacePageState extends State<WorkspacePage>
                   ? null
                   : (value) {
                       agent.mediaOptions['fromOriginal'] = value == true;
+                      agent.mediaOptions.remove('region');
                       agent.update();
                     },
+            ),
+          if (agent.mediaEditMode == 'region')
+            TextButton.icon(
+              key: const Key('photo-select-region'),
+              onPressed: agent.busy ? null : _pickRegion,
+              icon: const Icon(Icons.crop_free, size: 17),
+              label: Text(
+                tr(
+                  agent.mediaOptions['region'] == null ? '框选修改范围' : '已框选 · 重选',
+                ),
+              ),
             ),
           FilterChip(
             label: Text(tr('高清重绘'), style: const TextStyle(fontSize: 12)),
@@ -1708,14 +1879,15 @@ class _WorkspacePageState extends State<WorkspacePage>
                   },
           ),
           Text(
-            tr('保留原图，可对比前后效果'),
+            tr(switch (agent.mediaEditMode) {
+              'product' => '默认保留主体，要求人物手持时重绘场景',
+              'region' => '仅修改选区，框外保持不变',
+              _ => '整图重绘，产品细节可能改变',
+            }),
             style: const TextStyle(fontSize: 11, color: muted),
           ),
-        ] else if (agent.selectedFiles.isEmpty)
-          Text(
-            tr('图片重绘 · 视频分析与剪辑'),
-            style: const TextStyle(fontSize: 12, color: muted),
-          )
+        ] else if (agent.textImageMode)
+          _posterSettings()
         else ...[
           Text(
             tr('画面分析与文案'),
@@ -1744,7 +1916,11 @@ class _WorkspacePageState extends State<WorkspacePage>
           if (agent.mediaOptions['poster'] == true ||
               agent.mediaOptions['cover'] == true)
             Text(
-              tr('改画风或背景时使用 FLUX.2 Klein 重绘主图'),
+              tr(
+                agent.mediaEditMode == 'product'
+                    ? '多角度使用实拍帧，要求人物手持时重绘并核对'
+                    : '改画风或背景时使用 FLUX.2 Klein 重绘主图',
+              ),
               style: const TextStyle(fontSize: 11, color: muted),
             ),
           if (agent.mediaOptions['clip'] == true)
@@ -1927,10 +2103,16 @@ class _WorkspacePageState extends State<WorkspacePage>
                   maxLines: home ? 5 : 3,
                   style: const TextStyle(fontSize: 14, height: 1.8),
                   decoration: InputDecoration(
-                    hintText: agent.photoMode
-                        ? tr('描述要修改的地方，例如把背景换成浅蓝色，保留主体…')
-                        : agent.mediaMode && agent.selectedFiles.isEmpty
-                        ? tr('添加图片后描述修改要求，或添加视频进行创作…')
+                    hintText: agent.studioMode
+                        ? tr('描述产品和光影风格，需要多角度展示请注明…')
+                        : agent.photoMode
+                        ? tr(switch (agent.mediaEditMode) {
+                            'product' => '描述背景和光影，例如浅蓝色摄影棚、柔和侧光…',
+                            'region' => '描述选区内的修改，例如把滚轮改成蓝色…',
+                            _ => '描述要修改的地方，例如把背景换成浅蓝色，保留主体…',
+                          })
+                        : agent.textImageMode
+                        ? tr('直接描述想生成的图片，或添加图片、视频进行创作…')
                         : agent.mediaMode
                         ? tr('描述创作风格或重点，留空则自动分析视频…')
                         : agent.groupChat
@@ -1966,7 +2148,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                             const SizedBox(width: 6),
                             Flexible(
                               child: Text(
-                                agent.photoMode
+                                agent.photoMode && !agent.studioMode
                                     ? tr('仅本机 · FLUX.2 Klein 4B')
                                     : agent.mediaMode &&
                                           agent.selectedFiles.isEmpty
@@ -2016,6 +2198,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                                 (value.text.trim().isNotEmpty ||
                                     agent.mediaMode &&
                                         !agent.photoMode &&
+                                        !agent.studioMode &&
                                         agent.selectedFiles.isNotEmpty)
                             ? submit
                             : null,
@@ -3127,6 +3310,35 @@ class _WorkspacePageState extends State<WorkspacePage>
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (agent.mediaMode &&
+                    item['name'] == '视频原帧.png' &&
+                    item['imported'] != true)
+                  IconButton(
+                    icon: const Icon(Icons.crop_free, size: 18),
+                    tooltip: tr('局部修改'),
+                    onPressed: agent.busy
+                        ? null
+                        : () async {
+                            try {
+                              final preview = await agent.artifact({
+                                'runId': turn['id'],
+                                'fileId': item['id'],
+                                'action': 'preview',
+                              });
+                              if (!mounted || agent.busy || !agent.mediaMode)
+                                return;
+                              agent.addFiles([preview['image'] as String]);
+                              agent.mediaOptions['editMode'] = 'region';
+                              agent.update();
+                              await _pickRegion();
+                            } catch (e) {
+                              if (mounted) {
+                                agent.error = e.toString();
+                                agent.update();
+                              }
+                            }
+                          },
+                  ),
                 if (turn['media'] != null &&
                     ['png', 'mp4'].contains(item['format']))
                   TextButton.icon(

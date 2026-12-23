@@ -37,6 +37,126 @@ class AttachmentController extends AgentController {
 
 void main() {
   testWidgets(
+    'media assistant sends a local text prompt with no attachment or vision profile',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 820));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final a = AttachmentController()
+        ..connected = true
+        ..inferenceRoute = 'cloud'
+        ..posterModels = [
+          {'id': 'mage', 'name': 'Mage-Flow Turbo Q8'},
+          {'id': 'flux', 'name': 'FLUX.2 Klein 4B'},
+        ];
+      addTearDown(a.dispose);
+      a.useTemplate(agentTemplates.firstWhere((t) => t['id'] == 'media'));
+      await tester.pumpWidget(MyApp(controller: a));
+      expect(find.text('文生图'), findsOneWidget);
+      final input = find.byKey(const Key('message-input'));
+      await tester.tap(input);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(a.commands, isEmpty);
+      await tester.tap(find.byKey(const Key('image-aspect-ratio')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('横图 4:3').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('高清'));
+      await tester.enterText(input, '薄荷绿色手机，玫瑰金光环');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      final cmd = a.commands.last;
+      expect(cmd['question'], '薄荷绿色手机，玫瑰金光环');
+      expect(cmd['mode'], 'local');
+      expect(cmd['sourceMode'], 'text');
+      expect(cmd['selectedFiles'], isEmpty);
+      expect(cmd['routing']['deviceOnly'], true);
+      expect(cmd['routing']['mode'], 'edge');
+      expect(cmd['config']['model'], 'Mage-Flow Turbo Q8');
+      expect(cmd['media'], {
+        'kind': 'text',
+        'posterModel': 'auto',
+        'posterDetail': true,
+        'aspectRatio': '4:3',
+      });
+      a.finish('first');
+      a.addFiles(['phone.jpg']);
+      await tester.pump();
+      expect(a.photoMode, true);
+      await tester.tap(find.byKey(const Key('switch-text-image')));
+      await tester.pump();
+      expect(a.pendingFiles, isEmpty);
+      expect(a.selectedFiles, isEmpty);
+      expect(a.textImageMode, true);
+      await tester.enterText(input, '夜晚的城市');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('send-message')));
+      await tester.pump();
+      expect(a.commands.last['media']['kind'], 'text');
+      expect(a.commands.last['question'], '夜晚的城市');
+    },
+  );
+
+  test(
+    'text to image reports missing image weights instead of requesting an upload',
+    () {
+      final a = AttachmentController()..connected = true;
+      addTearDown(a.dispose);
+      a.useTemplate(agentTemplates.firstWhere((t) => t['id'] == 'media'));
+      a.start('画一张海报');
+      expect(a.error, contains('生图模型'));
+      expect(a.commands, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'studio accepts supplemental photos and keeps visual review on device',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 820));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final a = AttachmentController()
+        ..connected = true
+        ..inferenceRoute = 'cloud'
+        ..studioModels = [
+          {'id': 'flux', 'name': 'FLUX.2 Klein 4B'},
+          {'id': 'mage-edit', 'name': 'Mage-Flow Edit Turbo'},
+        ]
+        ..connections = [
+          {
+            'model': 'qwen4-35b-a3b',
+            'protocol': 'chat',
+            'baseUrl': 'http://127.0.0.1:8041/v1',
+            'supportsVision': true,
+          },
+        ];
+      addTearDown(a.dispose);
+      a.useTemplate(agentTemplates.firstWhere((t) => t['id'] == 'media'));
+      a.addFiles(['one.mp4', 'two.mov'], studio: true);
+      expect(a.selectedFiles, isEmpty);
+      a.addFiles(['device.mp4', 'back.jpg', 'front.png'], studio: true);
+      expect(a.studioMode, true);
+      expect(a.studioModel, 'flux');
+      await tester.pumpWidget(MyApp(controller: a));
+      expect(find.text('商业精修'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('studio-model')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Mage-Flow Edit Turbo').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('message-input')), '手机六面海报');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('send-message')));
+      await tester.pump();
+      expect(a.error, isEmpty);
+      final cmd = a.commands.last;
+      expect(cmd['media']['studioModel'], 'mage-edit');
+      expect(cmd['media']['editMode'], 'studio');
+      expect(cmd['selectedFiles'], ['device.mp4', 'back.jpg', 'front.png']);
+      expect(cmd['routing']['mode'], 'edge');
+      expect(cmd['routing']['deviceOnly'], true);
+      expect(cmd['config']['model'], 'qwen4-35b-a3b');
+    },
+  );
+
+  testWidgets(
     'photo edits run locally without chat credentials and follow the last edit',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1200, 820));
@@ -76,6 +196,7 @@ void main() {
       expect(cmd['privateData'], true);
       expect(cmd['media'], {
         'kind': 'image',
+        'editMode': 'product',
         'posterDetail': true,
         'fromOriginal': false,
       });
@@ -88,18 +209,31 @@ void main() {
       expect(deliveryFiles(a.run!).first['id'], 'after');
       await tester.pump();
       expect(find.text('基于上一轮成图'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('media-edit-mode')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('局部修改').last);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('photo-select-region')), findsOneWidget);
+      a.mediaOptions['region'] = [.1, .2, .5, .7];
       await tester.tap(find.byKey(const Key('photo-reference')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('基于上传原图').last);
       await tester.pumpAndSettle();
+      expect(a.mediaOptions.containsKey('region'), false);
+      a.mediaOptions['region'] = [.3, .2, .6, .5];
       a.start('改为绿色');
+      expect(a.commands.last['media']['editMode'], 'region');
+      expect(a.commands.last['media']['region'], [.3, .2, .6, .5]);
+      expect(a.mediaOptions.containsKey('region'), false);
       expect(a.commands.last['media']['fromOriginal'], true);
       expect(a.commands.last['parentRunId'], 'photo1');
       expect(a.commands.last.containsKey('newMediaInput'), false);
       a.finish('photo2');
       a.addFiles(['new.webp']);
       expect(a.photoMode, true);
+      a.mediaOptions['editMode'] = 'free';
       a.start('改成插画');
+      expect(a.commands.last['media']['editMode'], 'free');
       expect(a.commands.last['newMediaInput'], true);
       expect(a.commands.last['media']['fromOriginal'], false);
       a.finish('photo3');
@@ -181,6 +315,7 @@ void main() {
       expect(cmd['routing']['deviceOnly'], true);
       expect(cmd['privateData'], true);
       expect(cmd['media'], {
+        'editMode': 'product',
         'clip': true,
         'cover': true,
         'poster': false,

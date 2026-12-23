@@ -49,7 +49,7 @@ export function conversationContext(parent, load, command) {
     const previous = command.media ? run.mediaParentId ?? run.parentRunId : run.parentRunId;
     if (!previous || seen.size === HISTORY_DEPTH) break;
     try { run = load(previous); } catch { break; }
-    if (command.media && (!run?.media || run.selectedFiles?.[0] !== command.selectedFiles?.[0])) break;
+    if (command.media && (!run?.media || JSON.stringify(run.selectedFiles) !== JSON.stringify(command.selectedFiles))) break;
     if (parent.conversationId && run?.conversationId && run.conversationId !== parent.conversationId) break;
   }
   if (parent.team) {

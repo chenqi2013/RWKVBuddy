@@ -34,6 +34,38 @@ function launch(directory) {
   return { child, events, wait, send: (value) => child.stdin.write(`${JSON.stringify(value)}\n`) };
 }
 
+test('local text to image runs without an attachment, chat or vision provider',
+  {skip:process.env.BUDDY_TEST_TEXT_IMAGE!=='1'},async t=>{
+    const root=await mkdtemp(join(tmpdir(),'buddy-text-image-'));
+    const service=launch(join(root,'runs'));
+    t.after(async()=>{
+      service.send({type:'shutdown'});
+      await new Promise(done=>service.child.once('exit',done));
+      await rm(root,{recursive:true,force:true});
+    });
+    const ready=await service.wait('service.ready');
+    const config={model:ready.payload.posterModels[0].name,inferenceMode:'local',protocol:'native'};
+    service.send({type:'run',sourceMode:'text',selectedFiles:[],mode:'local',privateData:true,
+      config,routing:{mode:'edge',deviceOnly:true,edge:config},media:{kind:'text',posterModel:'auto',aspectRatio:'3:4'},
+      question:'一部薄荷绿色智能手机悬浮在黑色摄影棚中，背景有玫瑰金色光环和倒影，商业产品摄影。'});
+    const finished=await service.wait('run.finished',0,180000);
+    assert.equal(finished.payload.status,'completed',finished.payload.error);
+    const run=JSON.parse(await readFile(join(root,'runs',finished.runId,'run.json'),'utf8'));
+    assert.equal(run.artwork.mode,'text');
+    assert.equal(run.privateData,true);
+    assert.equal(run.traces.some(t=>t.kind==='model'),false);
+    assert.deepEqual(run.selectedFiles,[]);
+    assert.equal(run.deliverables.length,1);
+    const [file]=run.deliverables;
+    assert.equal(file.format,'png');
+    service.send({type:'artifact',runId:run.id,fileId:file.id,action:'preview'});
+    const preview=(await service.wait('artifact.result')).payload;
+    assert.equal(preview.image,file.path,preview.error);
+    service.send({type:'artifact',runId:run.id,fileId:file.id,action:'save',directory:root});
+    const result=await service.wait('artifact.result',service.events.length);
+    assert.deepEqual(await readFile(result.payload.path),await readFile(file.path));
+  });
+
 test('local FLUX photo edits use the selected reference across desktop turns',
   {skip:process.env.BUDDY_TEST_FLUX!=='1'},async t=>{
     const root=await mkdtemp(join(tmpdir(),'buddy-photo-'));

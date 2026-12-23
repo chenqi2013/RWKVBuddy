@@ -830,6 +830,22 @@ class AgentController extends ChangeNotifier {
   List<Json> installedTemplates = [];
   Json? persona;
   bool get mediaMode => !groupChat && persona?['id'] == 'hub_media_0';
+  bool get textImageMode => mediaMode && selectedFiles.isEmpty;
+
+  void useTextImage() {
+    if (busy || !mediaMode) return;
+    inspections.clear();
+    selectedFiles = [];
+    pendingFiles = [];
+    sourceMode = 'text';
+    inputsChanged = true;
+    mediaOptions.remove('region');
+    mediaOptions.remove('editMode');
+    mediaOptions.remove('fromOriginal');
+    error = notice = '';
+    update();
+  }
+
   static const videoTypes = ['mp4', 'mov', 'm4v', 'webm', 'mkv'];
   static const photoTypes = ['jpg', 'jpeg', 'png', 'webp'];
   bool _photo(String path) =>
@@ -842,6 +858,16 @@ class AgentController extends ChangeNotifier {
       (run?['deliverables'] as List? ?? []).any(
         (f) => f['name'] == '创意主图.png' && f['imported'] != true,
       );
+  String get mediaEditMode {
+    final selected = mediaOptions['editMode'];
+    if (mediaMode && (selected == 'studio' || selectedFiles.length > 1))
+      return 'studio';
+    if (selected == 'free' || (photoMode && selected == 'region')) {
+      return selected;
+    }
+    return 'product';
+  }
+
   bool _video(String path) =>
       videoTypes.contains(path.split('.').last.toLowerCase());
   static const defaultMedia = {
@@ -852,6 +878,20 @@ class AgentController extends ChangeNotifier {
   };
   Json mediaOptions = Json.from(defaultMedia);
   List<Json> posterModels = [];
+  List<Json> studioModels = [];
+  bool get studioMode => !textImageMode && mediaEditMode == 'studio';
+  Json? get textImageModel {
+    final id = mediaOptions['posterModel'] ?? 'auto';
+    return id == 'auto'
+        ? posterModels.firstOrNull
+        : posterModels.where((m) => m['id'] == id).firstOrNull;
+  }
+
+  bool get hasVideo => selectedFiles.any(_video);
+  String? get studioModel =>
+      studioModels.any((m) => m['id'] == mediaOptions['studioModel'])
+      ? mediaOptions['studioModel']
+      : studioModels.firstOrNull?['id'];
 
   Json? get mediaModel {
     final candidates = [config, ...connections].where(
@@ -870,18 +910,33 @@ class AgentController extends ChangeNotifier {
   }
 
   void _startMedia(String question) {
-    final image = photoMode;
-    final profile = image
-        ? const {
-            'name': 'FLUX.2 Klein 4B',
-            'model': 'FLUX.2 Klein 4B',
+    final textImage = textImageMode;
+    final image = photoMode && !studioMode;
+    final native = textImage || image;
+    final modelName = textImage ? (textImageModel?['name']) : 'FLUX.2 Klein 4B';
+    final profile = native
+        ? {
+            'name': modelName,
+            'model': modelName,
             'protocol': 'native',
             'inferenceMode': 'local',
           }
         : mediaModel;
-    if (!image &&
+    if (textImage && modelName == null) {
+      error = posterModels.isEmpty ? '未检测到本机生图模型，请安装后重启应用' : '所选生图模型不可用，请重新选择';
+    } else if (studioMode &&
+        (selectedFiles.isEmpty ||
+            selectedFiles.length > 6 ||
+            selectedFiles.where(_video).length > 1)) {
+      error = '商业精修可选择 1–6 份素材，最多一个视频';
+    } else if (studioMode && studioModel == null) {
+      error = '未检测到精修模型，请安装 FLUX.2 Klein 或 Mage-Flow Edit Turbo 后重启应用';
+    } else if (!native &&
+        !studioMode &&
         (selectedFiles.length != 1 || !_video(selectedFiles.single))) {
       error = '请先添加一张图片或一个视频';
+    } else if (mediaEditMode == 'region' && mediaOptions['region'] == null) {
+      error = '请先框选需要修改的区域';
     } else if (image && question.trim().length > 1000) {
       error = '请将图片修改要求控制在 1000 字以内';
     } else if (profile == null) {
@@ -891,22 +946,39 @@ class AgentController extends ChangeNotifier {
       error = notice = '';
       send({
         'type': 'run',
-        'mode': image ? 'local' : 'rwkv',
+        'mode': native ? 'local' : 'rwkv',
         'persona': persona,
-        'media': image
+        'media': textImage
+            ? {
+                'kind': 'text',
+                'posterModel': mediaOptions['posterModel'] ?? 'auto',
+                'posterDetail': mediaOptions['posterDetail'] == true,
+                'aspectRatio': mediaOptions['aspectRatio'] ?? '3:4',
+              }
+            : image
             ? {
                 'kind': 'image',
+                'editMode': mediaEditMode,
+                if (mediaEditMode == 'region') 'region': mediaOptions['region'],
                 'posterDetail': mediaOptions['posterDetail'] == true,
                 'fromOriginal': mediaOptions['fromOriginal'] == true,
               }
-            : Json.from(mediaOptions),
+            : studioMode
+            ? {
+                'editMode': 'studio',
+                'studioModel': studioModel,
+                'posterDetail': mediaOptions['posterDetail'] == true,
+                'clip': hasVideo && mediaOptions['clip'] == true,
+                'seconds': mediaOptions['seconds'] ?? 15,
+              }
+            : {...mediaOptions, 'editMode': mediaEditMode},
         if (pendingFiles.isNotEmpty && revision == null) 'newMediaInput': true,
         'question': question.trim(),
         'privateData': true,
         'responseLanguage': responseLanguage == 'auto'
             ? uiLanguage
             : responseLanguage,
-        'sourceMode': 'files',
+        'sourceMode': textImage ? 'text' : 'files',
         'selectedFiles': List.of(selectedFiles),
         'workspace': '',
         if (runId.isNotEmpty) 'parentRunId': runId,
@@ -919,6 +991,7 @@ class AgentController extends ChangeNotifier {
       });
       if (error.isEmpty) {
         mediaOptions.remove('fromOriginal');
+        mediaOptions.remove('region');
         inputsChanged = false;
         pendingFiles = [];
       }
@@ -1473,6 +1546,7 @@ class AgentController extends ChangeNotifier {
         _requests.remove(payload['requestId'])?.complete(payload);
       case 'service.ready':
         posterModels = _maps(payload['posterModels']);
+        studioModels = _maps(payload['studioModels']);
         _historyVersion++;
         backendState = Map<String, dynamic>.from(
           payload['backend'] as Map? ?? {},
@@ -1619,7 +1693,8 @@ class AgentController extends ChangeNotifier {
         otherVersions = _maps(payload['branches']);
         persona = loaded['persona'] as Json?;
         mediaOptions = Json.from(loaded['media'] ?? defaultMedia)
-          ..remove('fromOriginal');
+          ..remove('fromOriginal')
+          ..remove('region');
         privateData = loaded['privateData'] == true;
         concierge = 'off';
         useStatistics = useFolder = useMcp = false;
@@ -2172,13 +2247,27 @@ class AgentController extends ChangeNotifier {
     unawaited(savePreferences());
   }
 
-  void addFiles(Iterable<String> paths, {Json? inspected}) {
+  void addFiles(
+    Iterable<String> paths, {
+    Json? inspected,
+    bool studio = false,
+  }) {
     if (busy) return;
     final added = List<String>.from(paths);
     if (added.isEmpty) return;
     if (mediaMode || added.any(_video)) {
-      if (added.length != 1 ||
-          !(_video(added.single) || _photo(added.single))) {
+      final multi = mediaMode && (studio || studioMode) && added.length > 1;
+      if (multi &&
+          (added.length > 6 ||
+              added.where(_video).length > 1 ||
+              added.any((p) => !_photo(p) && !_video(p)))) {
+        error = '商业精修可选择 1–6 份素材，最多一个视频';
+        update();
+        return;
+      }
+      if (!multi &&
+          (added.length != 1 ||
+              !(_video(added.single) || _photo(added.single)))) {
         error = '请一次添加一张 JPG、PNG、WebP 图片或一个 MP4、MOV、M4V、WebM、MKV 视频';
         update();
         return;
@@ -2198,10 +2287,16 @@ class AgentController extends ChangeNotifier {
         final template = agentTemplates.firstWhere((t) => t['id'] == 'media');
         persona = _maps(template['members']).single;
       }
-      if (_video(added.single) && mediaOptions['kind'] == 'image') {
+      if (mediaOptions['kind'] == 'text' ||
+          (added.any(_video) && mediaOptions['kind'] == 'image')) {
         mediaOptions = Json.from(defaultMedia);
       }
+      if (multi) mediaOptions['editMode'] = 'studio';
       mediaOptions.remove('fromOriginal');
+      mediaOptions.remove('region');
+      if (added.any(_video) && mediaOptions['editMode'] == 'region') {
+        mediaOptions.remove('editMode');
+      }
       inspections.clear();
       selectedFiles = [];
       pendingFiles = [];
