@@ -3,6 +3,27 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rwkvbuddy/trace_view.dart';
 
 void main() {
+  testWidgets('a completed attachment answer still shows rejected inputs', (
+    tester,
+  ) async {
+    final summary = InputCoverage.forTurn({
+      'status': 'completed',
+      'attachments': [
+        {'name': '正常.xls', 'status': 'parsed'},
+        {'name': '损坏.xls', 'status': 'rejected', 'error': '文件损坏'},
+      ],
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: InputCoverage(coverage: summary!)),
+      ),
+    );
+    expect(find.textContaining('已读取 1/2 个文件 · 1 个文件未能读取'), findsOneWidget);
+    await tester.tap(find.text('资料使用情况 · 共 2 个文件'));
+    await tester.pumpAndSettle();
+    expect(find.text('无法处理：损坏.xls · 文件损坏'), findsOneWidget);
+  });
+
   testWidgets('short coverage details stay at the left edge on a wide card', (
     tester,
   ) async {
@@ -29,6 +50,7 @@ void main() {
         ),
       ),
     );
+    expect(find.textContaining('本轮已提供 2/3 个文件 · 1 个文件未能读取'), findsOneWidget);
     final title = find.text('资料使用情况 · 共 3 个文件');
     await tester.tap(title);
     await tester.pumpAndSettle();

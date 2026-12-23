@@ -19,6 +19,17 @@ const cloudRoutingPreset = <String, dynamic>{
   'htmlTransport': 'openai-chat',
 };
 
+// Early check for visible inputs, before requiring a cloud key. The service
+// also checks extracted document text, OCR results and later tool responses.
+final _financialInput = RegExp(
+  r'财务|财报|财税|会计报表|会计凭证|审计底稿|记账凭证|科目余额|总[账帐]|明细[账帐]|[账帐]簿|[账帐]龄|对[账帐]|发票|报销|纳税|增值税|税额|价税合计|开票金额|银行流水|资金流水|交易流水|现金日记[账帐]|[账帐]单|收支明细|收支表|收支记录|资金台[账帐]|收款明细|付款明细|应收[账帐款]|应付[账帐款]|资产负债|损益表|现金流|营收|营业收入|销售额|销售收入|销售数据|销售明细|销售报表|销售台[账帐]|营业成本|销售成本|成本(?:表|核算|分析|明细)|利润|毛利|净利率|预算表|预算执行|费用明细|工资单|工资表|薪资表|薪资明细'
+  r'|(?:^|[^a-z])(?:financ(?:e|ial)|invoices?|balance[ _-]?sheet|income[ _-]?statement|bank[ _-]?statement|cash[ _-]?flow|accounts?[ _-]?(?:payable|receivable)|payroll|(?:general[ _-]?)?ledger|revenue|gross[ _-]?(?:profit|margin)|net[ _-]?profit|p&l)(?![a-z])',
+  caseSensitive: false,
+);
+
+bool hasFinancialInput(Iterable<String> inputs) =>
+    inputs.any(_financialInput.hasMatch);
+
 String connectionExecutionLocation(Map<String, dynamic> profile) {
   if (profile['localModelId'] != null ||
       profile['inferenceMode'] == 'local' ||

@@ -102,8 +102,8 @@ test('explicit model capabilities and context windows constrain semantic choices
  assert.equal((await router.select('ocr',{images:['no image bytes sent to assessor']})).location,'cloud');
 });
 
-test('OCR and HTML assess their current step without repeating the parent financial audit',async()=>{
- const payload={question:'PARENT_AUDIT 核验合同发票流水并重新归因',member:{prompt:'必须交叉核验'},
+test('OCR and HTML assess their current step without repeating the parent audit',async()=>{
+ const payload={question:'PARENT_AUDIT 核验多份质检记录并重新归因',member:{prompt:'必须交叉核验'},
   previousTurn:{answer:'上次结果'},sourceTexts:['PARENT_AUDIT'],answer:'已完成结论：收入120元。',images:['PRIVATE_IMAGE']};
  const seen=[];
  const router=new InferenceRouter(routing,{question:payload.question,assess:async brief=>{

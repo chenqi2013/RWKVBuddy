@@ -244,6 +244,9 @@ test('unfinished Qwen document Markdown retries only the answer, without repeati
  assert.equal(unfinishedReport(report+'- 各行'),true);
  assert.equal(unfinishedReport(report+'| 各行 | 已验证 |'),false);
  assert.equal(unfinishedReport(report+'```'),false);
+ assert.equal(unfinishedReport('## 结论\n**合同明细**：部分记录中INV-0004标注'),true);
+ assert.equal(unfinishedReport('## 结论\n**合同明细**：已完成记录标注'),false);
+ assert.equal(unfinishedReport('## 结论\n**合同明细**：部分记录中INV-0004标注为待复核。'),false);
  const run=new AgentRun({mode:'rwkv',sourceMode:'files',selectedFiles:[path],question:'分析',config:{model:'qwen4-35b-a3b',protocol:'chat'}},join(root,'runs'),()=>{},
   {provider:{generate:async(instruction,payload,signal,onDelta,options)=>{
    if(!payload.toolResults.length)return {tool:'calculator',arguments:{expression:'10*12'}};
@@ -254,4 +257,72 @@ test('unfinished Qwen document Markdown retries only the answer, without repeati
  const state=await run.execute();
  assert.equal(state.status,'completed',state.error);assert.equal(state.answer,'已核实，合计 120。');
  assert.equal(state.traces.filter(t=>t.name==='calculator').length,1);
+});
+
+test('digit-heavy rows are budgeted per digit and reach the final row without gaps',async t=>{
+ const root=await scratch(t),path=join(root,'finance.csv');
+ const input=Array.from({length:1503},(_,i)=>`${i+1},${'0123456789'.repeat(12)},${i}.50`).join('\n');
+ assert.equal(estimateTokens('0123456789'),10);
+ await writeFile(path,input);
+ const pieces=[];
+ const state=await new AgentRun({mode:'rwkv',sourceMode:'files',selectedFiles:[path],question:'总结',config:{contextWindowTokens:32768}},join(root,'runs'),()=>{},
+  {provider:{generate:async(_,p)=>{
+    if(p.documentBatch){
+      const chunk=p.sourceTexts[0];
+      assert.ok(chunk.excerpt.length<30000);
+      assert.equal(chunk.startOffset,pieces.join('').length);
+      pieces.push(chunk.excerpt);
+    }
+    return {answer:'已归纳。'};
+  }}}).execute();
+ assert.equal(state.status,'completed',state.error);
+ assert.equal(state.evidence[0].textComplete,true);
+ assert.ok(pieces.join('')===input);
+});
+
+test('context rejection repacks full requests and splits a failed long line, retrying summary truncation within the window',async t=>{
+ const root=await scratch(t),path=join(root,'a.txt');
+ const input='📑'.repeat(2400)+'最后一笔';
+ await writeFile(path,input);
+ const fragments=[],limits=[];
+ const contextError=()=>Object.assign(Error('上下文超限'),{code:'MODEL_CONTEXT_EXCEEDED'});
+ let rejected=false;
+ const run=new AgentRun({mode:'rwkv',sourceMode:'files',selectedFiles:[path],question:'分析',config:{contextWindowTokens:32768}},join(root,'runs'),()=>{},
+  {provider:{generate:async(_,p,_signal,_delta,opts)=>{
+    if(!p.documentBatch && !p.documentSummaries) throw contextError();
+    if(p.documentBatch){
+      const chunk=p.sourceTexts[0];
+      if(p.documentBatch.index===2 && !rejected){rejected=true;throw contextError();}
+      if(p.documentBatch.index===1){
+        limits.push(opts.maxTokens);
+        if(limits.length===1)throw Object.assign(Error('输出超限'),{code:'MODEL_OUTPUT_TRUNCATED'});
+      }
+      assert.ok(chunk.excerpt.isWellFormed());
+      assert.equal(chunk.startOffset,fragments.join('').length);
+      fragments.push(chunk.excerpt);
+      return {answer:'分批完成'};
+    }
+    assert.equal(p.batchCount,fragments.length);
+    return {answer:'已汇总。'};
+  }}});
+ const state=await run.execute();
+ assert.equal(state.status,'completed',state.error);
+ assert.ok(rejected);
+ assert.deepEqual(limits,[1024,2048]);
+ assert.ok(fragments.join('')===input);
+ assert.equal(state.evidence[0].textComplete,true);
+});
+
+test('repeated input overflow has bounded retries and never marks rejected text delivered',async t=>{
+ const root=await scratch(t),path=join(root,'long.txt');
+ await writeFile(path,'abc'.repeat(35000));
+ let calls=0;
+ const state=await new AgentRun({mode:'rwkv',sourceMode:'files',selectedFiles:[path],question:'分析',config:{contextWindowTokens:32768}},join(root,'runs'),()=>{},
+  {provider:{generate:async()=>{
+    calls++;
+    throw Object.assign(Error('上下文超限'),{code:'MODEL_CONTEXT_EXCEEDED'});
+  }}}).execute();
+ assert.equal(calls,4);
+ assert.equal(state.status,'failed');
+ assert.equal(state.evidence[0].providedCharacters,0);
 });

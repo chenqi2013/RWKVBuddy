@@ -4,7 +4,7 @@ import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { zipSync, strToU8 } from 'fflate';
-import { parseDocument, readAttachments } from '../src/attachments.mjs';
+import { parseDocument, readAttachments, inspectAttachment } from '../src/attachments.mjs';
 import { indexProject, projectTool } from '../src/project-workspace.mjs';
 import { AgentRun } from '../src/engine.mjs';
 import { DOCUMENT_READER_REVISION } from '../src/document-limits.mjs';
@@ -88,4 +88,32 @@ test('the aggregate cache cap still rejects excess attachments and run logs iden
   assert.equal(state.documentReader.revision, DOCUMENT_READER_REVISION);
   assert.equal(state.documentReader.maxExtractedTextBytes, 8 * 1024 * 1024);
   assert.ok(state.documentReader.serviceDirectory.endsWith('agent-service'));
+});
+
+test('Excel 97-2003 input retains sheet order, hidden sheets, sparse cells, zeros and dates',async t=>{
+  const XLS = await import('xlsx');
+  const workbook = XLS.utils.book_new();
+  const sheet = XLS.utils.aoa_to_sheet([['账号', '金额', '交易日'],['000123',0,45658],[],['跨行\n备注', -100.05]]);
+  sheet.C2.z = 'yyyy-mm-dd';
+  XLS.utils.book_append_sheet(workbook,sheet,'流水');
+  XLS.utils.book_append_sheet(workbook,XLS.utils.aoa_to_sheet([['其他'],[false]]),'备注');
+  XLS.utils.book_set_sheet_visibility(workbook,1,1);
+  const bytes = XLS.write(workbook,{type:'buffer',bookType:'biff8'});
+  const root = await scratch(t);
+  const file = join(root,'流水.XLS');
+  await writeFile(file,bytes);
+  assert.equal((await inspectAttachment(file)).image,false);
+  const snapshot = await indexProject(root);
+  assert.equal(snapshot.index['流水.XLS'].readable,true);
+  const page = await projectTool('read_file',{path:'流水.XLS'},snapshot,[]);
+  assert.match(page.text,/A2=000123\tB2=0\tC2=2025-01-01/);
+  assert.match(page.text,/B4=-100.05/);
+  const parsed = await readAttachments([file],root);
+  assert.equal(parsed.files['01/流水.XLS'].content,page.text);
+  assert.deepEqual(parsed.attachments[0].workbook, {sheetCount:2,sheets:[
+    {name:'流水',state:'visible',rows:3,cells:8,startLine:1,endLine:5},
+    {name:'备注',state:'hidden',rows:2,cells:2,startLine:6,endLine:8},
+  ]});
+  await assert.rejects(parseDocument(Buffer.from('error page'),'.xls'), /旧版 XLS/);
+  await assert.rejects(parseDocument(bytes.subarray(0,128),'.xls'), /旧版 XLS/);
 });

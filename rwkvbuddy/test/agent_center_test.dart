@@ -51,7 +51,11 @@ void main() {
       agent.busy = false;
       agent.useFolder = agent.useMcp = true;
       agent.useTemplate(agentTemplates.firstWhere((t) => t['id'] == 'finance'));
+      agent.config['baseUrl'] = 'http://127.0.0.1:8041/v1';
+      agent.config['model'] = 'local';
       agent.start('复盘');
+      expect(agent.command?['privateData'], isTrue);
+      expect(agent.command?['routing']['mode'], 'edge');
       expect(agent.command?.containsKey('extensions'), false);
       expect(agent.command?.containsKey('persona'), false);
       expect(agent.command?['team']['speakingMode'], 'sequential');

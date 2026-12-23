@@ -6,6 +6,13 @@ import {join} from 'node:path';
 import {prepareDataReport,renderDataReport,renderDataChart,verifyDataReport,validDataReportDesign} from '../src/data-report.mjs';
 import {htmlReviewDocument} from '../src/html-review.mjs';
 import {AgentRun} from '../src/engine.mjs';
+test('the largest individual transfers remain visible without becoming a second monthly trend',()=>{
+ const report=prepareDataReport('### 本机逐行统计\n\n|月份|正金额合计|\n|---|---|\n|2025-01|102.00|\n|2025-02|200.00|\n\n**大额记录复核**\n\n|原表行号|月份|原始金额|\n|---|---|---|\n|38|2025-02|141.12|\n|29|2025-01|92.10|');
+ assert.deepEqual(report.charts.map(c=>c.tableId),['t0']);
+ const html=renderDataReport(report);
+ assert.match(html,/141\.12/);
+ assert.ok(verifyDataReport(html,report).valid);
+});
 test('step numbers and identifiers in a reference table are not business metrics',()=>{
  const report=prepareDataReport('|步骤|内容|\n|---|---|\n|1|上传资料|\n|2|检查结果|',{sourceName:'01_操作手册.docx'});
  assert.equal(report.kind,'document');assert.equal(report.dataBearing,false);
@@ -172,6 +179,58 @@ test('three bound reports start layouts together and a failed layout does not di
 });
 
 const nativeConfig={baseUrl:'http://127.0.0.1:7861/v1',model:'rwkv-g1n-7b-4119',htmlTransport:'completions'};
+test('report streams two separate editorial paragraphs without changing source data',async t=>{
+ const {RwkvHtml}=await import('../src/rwkv-html.mjs');
+ const first='销售节奏出现波动，应结合订单交付时间判断变化。';
+ const second='建议先逐项核对原始订单和开票时间，再检查回款记录。';
+ for(const htmlTransport of ['completions','openai-chat']){
+   const previews=[],cfg={...nativeConfig,htmlTransport};
+   const generator=new RwkvHtml(cfg,{request:async(_, {body,onLine,signal})=>{
+     const stream=text=>onLine('data: '+JSON.stringify({choices:[{delta:{content:text}}]}));
+     assert.equal(body.max_tokens,320);
+     stream((body.prompt?'':'<main data-palette="')+'emerald" data-report-columns="2" data-spacing="compact">');
+     assert.ok(!signal.aborted);
+     stream('<p>'+first);
+     assert.ok(!previews.at(-1).includes(first));
+     stream('</p><p>建议');
+     assert.ok(previews.at(-1).includes(first));
+     assert.ok(!previews.at(-1).includes(second));
+     stream(second.slice(2)+'</p>');
+     assert.ok(signal.aborted);
+     stream('<script>不要显示此内容</script>');
+     return {status:200};
+   }});
+   const state=await new AgentRun({mode:'rwkv',sourceMode:'text',question:'生成网页',config:{model:'main'},htmlConfig:cfg},
+     await scratch(t),event=>{if(event.type==='html.preview')previews.push(event.payload.html);},
+     {provider:{generate:async()=>({answer:source})},htmlGenerator:generator}).execute();
+   const page=state.htmlGeneration.pages[0];
+   assert.equal(page.layoutSource,'model',page.designError);
+   assert.equal(page.review.briefParagraphs,2);
+   assert.equal(page.review.briefFactChecked,false);
+   assert.equal(source,state.answer);
+   assert.ok(previews[0].includes('1,798,465')&&!previews[0].includes(first));
+   const html=await readFile(state.deliverables.at(-1).path,'utf8');
+   assert.equal(previews.at(-1),html);
+   for(const phrase of [first,second,'AI 网页解读','1,798,465'])assert.ok(html.includes(phrase));
+   assert.ok(!html.includes('不要显示此内容'));
+ }
+});
+test('length cutoff keeps a verified layout and only complete qualitative text',async()=>{
+ const {RwkvHtml}=await import('../src/rwkv-html.mjs');
+ const paragraph='复核库存时应结合出入库记录逐项核对。';
+ for(const tail of ['<p>这次没有写完','<p>本次金额超过了999999元，违规。</p>','<p><img src=x onerror=alert()>不可信内容。</p>','<p>'+paragraph+'</p>']){
+   const generator=new RwkvHtml(nativeConfig,{request:async()=>({status:200,text:JSON.stringify({choices:[{
+     text:'blue" data-report-columns="2" data-spacing="comfortable"><p>'+paragraph+'</p>'+tail,finish_reason:'length'
+   }]})})});
+   const report=prepareDataReport('## 操作流程\n逐项核对货物和库存。',{question:'介绍文档内容',sourceName:'库存.docx'});
+   const result=await generator.generate('生成网页','逐项核对货物和库存。',AbortSignal.timeout(1000),()=>{},'',{reportDesign:report.shape});
+   assert.deepEqual(result.brief,[{index:0,text:paragraph}]);
+   const html=renderDataReport(report,result.html,result.brief);
+   assert.ok(html.includes(paragraph));
+   assert.ok(verifyDataReport(html,report,result.html,result.brief).valid);
+   assert.throws(()=>verifyDataReport(html.replace(paragraph,'替换正文'),report,result.html,result.brief));
+ }
+});
 const serverInfo={isolated_model_worker:true,dynamic_batching:true,vibe_html:{endpoint:'/v1/completions'},models:[nativeConfig.model,'rwkv-g1n-1b-6859']};
 const broken={status:500,text:JSON.stringify({error:{message:'推理失败，请查看服务日志'}})};
 test('three parallel layouts share one local worker recovery, then retry only their original model',async t=>{

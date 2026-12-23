@@ -16,6 +16,24 @@ async function body(request) {
   return JSON.parse(text);
 }
 
+test('local Qwen overview accepts quoted Markdown and strips only the terminal webpage recommendation',async t=>{
+  const requests=[];
+  const answer='## 结论\n记录标注为"需复核"，应核对原始凭证。';
+  const baseUrl=await server(t,async(request,response)=>{
+    requests.push(await body(request));
+    response.writeHead(200,{'Content-Type':'text/event-stream'});
+    const content=requests.length===1?answer+'\n\n[生成网页]':JSON.stringify({answer});
+    response.end('data: '+JSON.stringify({choices:[{delta:{content},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n');
+  });
+  const provider=new Provider({baseUrl,protocol:'chat',model:'qwen4-35b-a3b',jsonOutput:true},new Pool(1));
+  const opts={tableMarkdown:true,system:'分析表格，给出 Markdown 正文。'};
+  const ask=payload=>provider.generate('分析',{question:'分析',toolResults:[],...payload},AbortSignal.timeout(3000),()=>{},opts);
+  assert.deepEqual(await ask({tableSummaries:[{id:'E1'}]}),{answer,generateWebpage:true});
+  assert.equal(requests[0].response_format,undefined);
+  assert.deepEqual(await ask({}),{answer});
+  assert.equal(requests[1].response_format.type,'json_object');
+});
+
 test('Qwen analysis interrupts repeated JSON padding mid-stream and can retry without the decoder constraint', async t => {
   const requests = [];
   const baseUrl = await server(t, async (request, response) => {
@@ -482,4 +500,19 @@ test('extended output budgets reach the request and accept larger complete file 
   assert.equal(requested.max_tokens, 65536);
   assert.equal(result.files[0].content.length, 70000);
   assert.equal(config.maxTokens, 65536);
+});
+
+test('JSON requests distinguish a context rejection without logging server-supplied text',async t=>{
+  const baseUrl=await server(t,async(req,res)=>{
+    await body(req);
+    res.writeHead(400,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({error:{code:'context_length_exceeded',message:'PRIVATE_ACCOUNT_DATA'}}));
+  });
+  const provider=new Provider({baseUrl,protocol:'chat',model:'qwen4',jsonOutput:true},new Pool(1));
+  await assert.rejects(provider.generate('测试',{},AbortSignal.timeout(5000)),e=>{
+    assert.equal(e.code,'MODEL_CONTEXT_EXCEEDED');
+    assert.match(e.message,/HTTP 400.*上下文/);
+    assert.doesNotMatch(e.message,/PRIVATE_ACCOUNT_DATA|response_format/);
+    return true;
+  });
 });

@@ -85,3 +85,24 @@ test('bad or unwritable cache falls back safely and cannot prevent startup', t =
   assert.equal(new HistoryStore(root).list()[0].id, first);
   assert.equal(JSON.parse(readFileSync(join(root, first, 'run.json'), 'utf8')).question, '历史问题');
 });
+
+test('v1 index refreshes only old partial rows, keeping the previous inputs untouched',t=>{
+  const {root,write}=fixture(t);
+  write(first,{status:'partial',answer:'计算完成',coverage:{partial:true}});
+  write(second,{status:'completed'});
+  const path=join(root,'history-index.json');
+  const before=readFileSync(join(root,first,'run.json'),'utf8');
+  new HistoryStore(root).list();
+  const old=JSON.parse(readFileSync(path,'utf8'));
+  old.version=1;
+  old.entries.find(e=>e.summary.id===first).summary.status='partial';
+  writeFileSync(path,JSON.stringify(old));
+  const reads=[];
+  const history=new HistoryStore(root,{readRun(id){
+    reads.push(id);
+    return JSON.parse(readFileSync(join(root,id,'run.json'),'utf8'));
+  }}).list();
+  assert.deepEqual(reads,[first]);
+  assert.equal(history.find(h=>h.id===first).status,'completed');
+  assert.equal(readFileSync(join(root,first,'run.json'),'utf8'),before);
+});

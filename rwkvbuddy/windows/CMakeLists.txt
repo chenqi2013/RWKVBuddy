@@ -116,7 +116,8 @@ endif()
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../agent-service/runtime/llama/windows-${LOCAL_MODEL_ARCH}/rwkvbuddy-inference.exe")
   message(FATAL_ERROR "Local model runtime missing. Run: python scripts/prepare-local-rwkv.py")
 endif()
-if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../agent-service/node_modules/pdfjs-dist/package.json")
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../agent-service/node_modules/pdfjs-dist/package.json"
+   OR NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../agent-service/node_modules/xlsx/package.json")
   message(FATAL_ERROR "Document dependencies missing. Run: npm ci --prefix agent-service --omit=optional --ignore-scripts")
 endif()
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../agent-service/"

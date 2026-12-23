@@ -54,3 +54,13 @@ test('partial text cannot be upgraded to full by a duplicate, or by OCR alone', 
   assert.deepEqual(unsupplied.reused, []);
   assert.equal(unsupplied.unread.length, 2);
 });
+
+test('only input coverage changes a historical single answer from partial to completed',()=>{
+  const run={status:'partial',answer:'已有明确结论',coverage:{partial:true,excluded:[{path:'旧表.xls'}]}};
+  assert.equal(savedGenerationStatus(run),'completed');
+  assert.equal(savedGenerationStatus({...run,coverage:null,attachments:[{status:'rejected'}]}),'completed');
+  for(const extra of [{answer:''},{coverage:null},{error:'交付失败'},{failedFiles:[{name:'报告'}]},
+      {htmlGeneration:{status:'failed'}},{htmlGeneration:{status:'partial'}},{media:{type:'image'}}])
+    assert.equal(savedGenerationStatus({...run,...extra}),'partial');
+  assert.equal(run.status,'partial');
+});

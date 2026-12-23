@@ -4,12 +4,12 @@ import { resolve, join, relative, extname, dirname, basename, isAbsolute } from 
 import { skip, extensions, manifestNames, sourcePriority, ignoredPaths, hash } from './workspace.mjs';
 import { calculate } from './analysis-tools.mjs';
 import { Pool, checkAbort } from './runtime.mjs';
-import { parseDocument, imageExtensions } from './attachments.mjs';
+import { parseDocument, documentExtensions, imageExtensions } from './attachments.mjs';
 import { MAX_SNAPSHOT_TEXT_BYTES, MAX_DOCUMENT_TEXT_BYTES } from './document-limits.mjs';
 import { contentCoverage } from './content-coverage.mjs';
 import { sourceContext,readTextPage,addTextRange,textLineCount } from './source-context.mjs';
 
-const documents = new Set(['.pdf', '.doc', '.docx', '.pptx', '.xlsx', ...imageExtensions]);
+const documents = new Set([...documentExtensions, ...imageExtensions]);
 const prose = new Set(['.txt', '.md', '.csv', '.tsv', ...documents]);
 const pendingReads = new WeakMap();
 // Image results, including failures, belong to this snapshot only. Later copies
@@ -68,7 +68,7 @@ export async function indexProject(path, signal, send = () => {}) {
         const extension = extname(name).toLowerCase();
         const supported = extensions.has(extension) || documents.has(extension) || manifestNames.test(entry.name);
         const reason = !supported ? /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(name) ? '此图片格式暂不支持 OCR，请转换为 PNG 或 JPEG'
-          : extension === '.xls' ? '旧版 XLS 暂不支持，请另存为 XLSX' : '暂不支持此文件格式'
+          : '暂不支持此文件格式'
           : stat.size > (imageExtensions.has(extension) ? 32 * 1024 * 1024 : documents.has(extension) ? 10 * 1024 * 1024 : MAX_DOCUMENT_TEXT_BYTES) ? '文件超过读取大小上限' : '';
         index[name] = { type: 'file', bytes: stat.size, readable: !reason, ...(reason ? { reason } : {}) };
       }
@@ -148,6 +148,8 @@ async function loadContent(snapshot, path, signal, provider, onDelta) {
   if (parsed.ocr) {
     for (const warning of parsed.warnings) if (!snapshot.warnings.includes(warning)) snapshot.warnings.push(warning);
   } else snapshot.warnings.push(...parsed.warnings.map(w => `${path}：${w}`));
+  // Inspect the full file before read_file slices it down to the requested lines.
+  provider?.protect?.(text);
   snapshot.files[path] = { content: text, hash: digest, textHash: hash(text), lines: textLineCount(text),
     ...(parsed.workbook?{workbook:parsed.workbook}:{}),
     extracted: documents.has(extname(path).toLowerCase()), ...(parsed.ocr ? { ocr: parsed.ocr, partial: parsed.partial || false } : {}) };
@@ -179,11 +181,12 @@ export function projectOverview(snapshot) {
 
 export function projectCoverage(snapshot) {
   const files = Object.entries(snapshot.index).filter(([, item]) => item.type === 'file');
-  const evidence = (snapshot.evidence || []).filter(e=>e.providedCharacters!==0 || e.textRanges?.length);
+  const evidence = (snapshot.evidence || []).filter(e=>e.providedCharacters!==0 || e.textRanges?.length || e.localStatistics);
   const unread = files.filter(([path, item]) => item.readable && !evidence.some(e => e.path === path));
   const excluded = files.filter(([, item]) => !item.readable).map(([path, item]) => ({ path, reason: item.reason || '不支持此格式' }));
   const incomplete = evidence.filter(e => {
     if (snapshot.files[e.path]?.partial) return true;
+    if(e.localStatistics)return false;
     if(e.textRanges){
       let end=0;
       for(const [start,stop] of e.textRanges.toSorted((a,b)=>a[0]-b[0])){if(start>end)return true;end=Math.max(end,stop);}
@@ -233,7 +236,7 @@ export async function prepareDocuments(snapshot, signal, send = () => {}, provid
   }
   const progress = createOcrProgress(images, send);
   const originalPaths = Object.keys(snapshot.files);
-  const pool = new Pool(provider?.pool?.limit ?? 1);
+  const pool = new Pool(provider?.documentConcurrency ?? provider?.pool?.limit ?? 1);
   const results = await Promise.allSettled(selected.map(([path, item]) => pool.use(async () => {
     const image = imageExtensions.has(extname(path).toLowerCase());
     const onOcrDelta = image ? progress.start(path) : undefined;

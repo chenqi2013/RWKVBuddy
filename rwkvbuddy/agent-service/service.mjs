@@ -276,7 +276,7 @@ function processCommand(command) {
               previous.traces=(previous.traces||[]).map(({input,output,context,...t})=>({...t,context:{route:context?.route},input:{location:input?.location}}));
             }
             turns.unshift({ createdAt:previous.createdAt,conversationId:previous.conversationId,workspace:previous.workspace,sourceMode:previous.sourceMode,selectedFiles:previous.selectedFiles,
-              media:previous.media,routing:previous.routing,projectInfo:previous.projectInfo,revision:previous.revision,draft:previous.draft,persona:previous.persona,clarification:previous.clarification,
+              coverage:previous.coverage,attachments:previous.attachments,media:previous.media,routing:previous.routing,projectInfo:previous.projectInfo,revision:previous.revision,draft:previous.draft,persona:previous.persona,clarification:previous.clarification,
               htmlGeneration:previous.htmlGeneration,failedFiles:previous.failedFiles,error:previous.error,privateData:previous.privateData,id: previous.id, question: previous.question, answer: previous.answer, report: previous.report, status: previous.status, deliverables: previous.deliverables || [], traces: previous.traces || [], events: previous.events || [], team: previous.team || null, messages: previous.messages || [], tasks: previous.tasks || {}, assignmentSummary: previous.assignmentSummary || '' });
             parent = previous.parentRunId;
           } catch { break; }

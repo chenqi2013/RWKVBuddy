@@ -34,6 +34,34 @@ void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
   test(
+    'financial tasks bypass cloud setup without changing other conversations',
+    () {
+      for (final mode in ['hybrid', 'cloud']) {
+        final agent = RoutingAgent()..inferenceRoute = mode;
+        addTearDown(agent.dispose);
+        agent.connections.last.remove('apiKey');
+        agent.start('请做财务分析并生成网页');
+        expect(agent.commands.single['privateData'], isTrue);
+        expect(agent.commands.single['routing']['mode'], 'edge');
+        expect(agent.commands.single['routing'].containsKey('cloud'), isFalse);
+        expect(agent.commands.single['config']['model'], 'edge-vision');
+        expect(agent.inferenceRoute, mode);
+        agent.busy = false;
+        agent.sourceMode = 'files';
+        agent.selectedFiles = ['invoice_01.png'];
+        agent.start('分析文件');
+        expect(agent.commands.last['routing']['lockReason'], contains('财务'));
+        expect(agent.commands.length, 2);
+        agent.busy = false;
+        agent.config['baseUrl'] = 'http://192.168.0.1:8041/v1';
+        agent.start('读取发票');
+        expect(agent.commands.length, 2);
+        expect(agent.error, contains('仅限本机'));
+      }
+    },
+  );
+
+  test(
     'all-cloud uses cloud for analysis and HTML while keeping edge profile available',
     () {
       final agent = RoutingAgent();

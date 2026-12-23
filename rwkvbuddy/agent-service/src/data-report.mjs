@@ -53,6 +53,8 @@ function tablesFrom(report) {
 }
 const metricPriority=label=>/营收|收入|销售额/.test(label)?0:/金额|回款/.test(label)?1:/毛利|利润/.test(label)&&!ratio(label)?2:/数量|销量/.test(label)?3:/价/.test(label)?4:5;
 function chartFrom(table) {
+  // Ranked individual transactions are samples, not a monthly time series.
+  if(table.headers.includes('原表行号') && table.headers.includes('原始金额'))return null;
   const timeColumn=table.headers.findIndex(h=>/月份|日期|期间|年月|季度|年度|时间/i.test(h));
   const dimension=timeColumn>=0?timeColumn:Math.max(0,table.headers.findIndex(h=>/区域|产品名称|客户名称|分类|类别|名称/.test(h)));
   const dates=timeColumn>=0;
@@ -164,14 +166,32 @@ export function renderDataChart(chart,accent='#2563eb') {
 }
 
 const css=`*{box-sizing:border-box}body{margin:0;background:#f2f6fc;color:#17243b;font:15px/1.75 system-ui,"Microsoft YaHei",sans-serif}.shell{max-width:1320px;margin:auto;padding:28px}.kicker{font-size:11px;letter-spacing:.15em;color:#64748b;margin:0 0 14px}.layout{display:grid;grid-template-columns:repeat(var(--columns,1),minmax(0,1fr));gap:20px;min-width:0}.wide{grid-column:1/-1}.panel,.chart-card,.metric{min-width:0;background:#fff;border:1px solid #dce5f2;border-radius:16px;box-shadow:0 6px 20px #17396308}.panel{padding:24px}.hero{background:linear-gradient(120deg,#142d52,var(--accent));color:#fff;border:0;padding:30px}.hero h1,.hero h2,.hero h3,.hero strong{color:#fff}.hero h1,.hero h2{font-size:28px}.panel h1,.panel h2,.panel h3{line-height:1.4;margin:0 0 16px;color:var(--accent)}.hero h1,.hero h2,.hero h3{color:white}.panel h3{font-size:19px}.panel p,.panel ul,.panel ol{margin:0 0 14px}.panel>:last-child{margin-bottom:0}.panel li{margin:7px 0}.panel hr{border:0;border-top:1px solid #dce5f2;margin:20px 0}.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}.metric{padding:20px;border-top:3px solid var(--accent)}.metric-label,.subtle{font-size:12px;color:#64748b}.metric-value{font-size:27px;font-weight:750;color:var(--accent);font-variant-numeric:tabular-nums;margin:8px 0}.metric-unit{font-size:12px;font-weight:400;margin-left:5px}.charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}.chart-card{padding:20px}.chart-card:last-child:nth-child(odd){grid-column:1/-1}.chart-card h3{font-size:17px;margin:0 0 5px}.chart-card p{margin:0 0 8px}.chart-card svg{width:100%;height:auto;max-height:300px;display:block}.table-scroll{overflow:auto;border:1px solid #e0e7f0;border-radius:10px;max-width:100%;margin:14px 0}table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}th,td{text-align:left;padding:11px 13px;border-bottom:1px solid #e5eaf2}th{background:#edf3fc;color:#27456d;font-weight:650}tbody tr:nth-child(even){background:#f8faff}blockquote{border-left:3px solid var(--accent);padding:8px 14px;margin:14px 0;background:#f1f6fd;color:#526782;font-size:13px}.footer{margin-top:24px;font-size:12px;color:#64748b}@media(max-width:850px){.layout,.charts{grid-template-columns:1fr!important}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.shell{padding:16px}.panel{padding:18px}}@media(max-width:480px){.metrics{grid-template-columns:1fr}.metric-value{font-size:24px}}`;
-export function renderDataReport(report,design='') {
+const briefStyles='.web-brief{margin:0 0 22px;border-radius:16px;background:#fff;border:1px solid #dce5f2;padding:22px 26px;color:#213349;overflow-wrap:anywhere}.web-brief header{display:flex;align-items:center;gap:10px;font-size:12px;font-weight:600;letter-spacing:.06em;color:var(--accent,#2457a7);margin-bottom:12px}.web-brief header:before{content:"";height:3px;width:24px;background:currentColor}.brief-columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr));gap:20px 32px}.web-brief h2{font-size:18px;line-height:1.5;margin:0 0 7px}.web-brief p{font-size:15px;line-height:1.85;margin:0;color:#344866}';
+
+export function renderDataReport(report,design='',brief=[]) {
+  const html=renderBaseReport(report,design);
+  if(!brief.length)return html;
+  const document=report.kind==='document';
+  const titles=document?['内容导读','阅读建议']:['重点解读','复核建议'];
+  const cards=brief.map(({index,text})=>
+    '<div><h2>'+titles[index]+'</h2><p>'+escape(text)+'</p></div>').join('');
+  const aside='<aside class="web-brief"><header>AI 网页解读 · 供参考</header><div class="brief-columns">'+cards+'</div></aside>';
+  const anchor=document?'<article id="report-content">':'<div class="layout wide"';
+  return html.replace('</style>',briefStyles+'</style>').replace(anchor,()=>aside+anchor);
+}
+
+function renderBaseReport(report,design){
   if(report.kind==='document')return bindSourceReport(report,design);
   if(typeof report==='string')report=prepareDataReport(report);
   const palette={blue:'#2563eb',emerald:'#087f6b',indigo:'#4f46e5',slate:'#334155'};
   const document=parse(design),visit=node=>{
-    if(node.tagName==='meta'){const a=attrs(node);if(a.name==='report-palette'&&palette[a.content])accent=palette[a.content];}
+    if(node.tagName==='meta'){
+      const a=attrs(node);
+      if(a.name==='report-palette'&&Object.hasOwn(palette,a.content))accent=palette[a.content];
+      if(a.name==='report-spacing'&&a.content==='compact')compact=true;
+    }
     for(const child of node.childNodes||[])visit(child);
-  };let accent=palette.blue;visit(document);
+  };let accent=palette.blue,compact=false;visit(document);
   const widgets=`${report.indicators.length?`<div class="metrics wide">${report.indicators.map(k=>`<div class="metric" data-table="${k.tableId}" data-row="${k.row}" data-column="${k.column}"><div class="metric-label">${escape(k.label)}</div><div class="metric-value">${escape(k.raw)}${k.unit&&!k.raw.endsWith(k.unit)?`<span class="metric-unit">${escape(k.unit)}</span>`:''}</div><div class="subtle">${escape(k.period)} · ${escape(k.scope)}</div></div>`).join('')}</div>`:''}${report.charts.length?`<div class="charts wide">${report.charts.map(c=>renderDataChart(c,accent)).join('')}</div>`:''}`;
   const blocks=new Map(report.blocks.map(b=>[b.id,b]));
   const render=node=>{
@@ -180,9 +200,11 @@ export function renderDataReport(report,design='') {
     return `<section class="panel${wide?' wide':''}${lead&&!block.html.includes('<table')?' hero':''}" data-source-block="${block.id}">${block.html}</section>${lead?widgets:''}`;
   };
   const layout=readReportLayout(report,design);
-  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="analysis-source-sha256" content="${report.sourceHash}"><title>${escape(report.blocks[0].title)}</title><style>${css}</style></head><body style="--accent:${accent}"><main class="shell"><div class="kicker">ANALYSIS REPORT · 分析结果可视化</div>${render(layout)}<footer class="footer">数字、表格和结论保留自原分析；图形按原表数值绘制，不代表原始资料已全部核验。</footer></main></body></html>`;
+  const density=compact?'@media(min-width:760px){.layout{gap:14px}.panel{padding:18px}.panel td,.panel th{padding:7px 10px}.hero{padding:22px}}':'';
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="analysis-source-sha256" content="${report.sourceHash}"><title>${escape(report.blocks[0].title)}</title><style>${css}${density}</style></head><body style="--accent:${accent}"><main class="shell"><div class="kicker">ANALYSIS REPORT · 分析结果可视化</div>${render(layout)}<footer class="footer">数字、表格和结论保留自原分析；图形按原表数值绘制，不代表原始资料已全部核验。</footer></main></body></html>`;
 }
-export function verifyDataReport(html,report,design='') {
-  if(serialize(parse(html))!==serialize(parse(renderDataReport(report,design))))throw new Error('数据报告与原分析绑定校验失败');
-  return {valid:true,method:'analysis-source-binding',sourceHash:report.sourceHash,contentChecked:true,rawDataChecked:false};
+export function verifyDataReport(html,report,design='',brief=[]) {
+  if(serialize(parse(html))!==serialize(parse(renderDataReport(report,design,brief))))throw new Error('数据报告与原分析绑定校验失败');
+  return {valid:true,method:'analysis-source-binding',sourceHash:report.sourceHash,contentChecked:true,rawDataChecked:false,
+    ...(brief.length?{briefParagraphs:brief.length,briefFactChecked:false}:{})};
 }

@@ -388,6 +388,7 @@ class _WorkspacePageState extends State<WorkspacePage>
               'pdf',
               'doc',
               'docx',
+              'xls',
               'xlsx',
               'pptx',
               'go',
@@ -2074,6 +2075,34 @@ class _WorkspacePageState extends State<WorkspacePage>
         : '-- tokens/s';
   }
 
+  Widget _documentProgress(Map progress) {
+    final completed = progress['completed'] as int;
+    final total = progress['total'] as int;
+    final seconds = progress['remainingSeconds'] as int?;
+    final estimate = seconds == null
+        ? ''
+        : seconds >= 60
+        ? ' · 本阶段预计还需 ${seconds ~/ 60} 分 ${seconds % 60} 秒'
+        : ' · 本阶段预计还需 $seconds 秒';
+    return Padding(
+      key: const Key('document-progress'),
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            completed == total
+                ? '资料分析 $completed/$total 批 · 正在汇总结论'
+                : '资料分析 · 已完成 $completed/$total 批$estimate',
+            style: const TextStyle(fontSize: 12),
+          ),
+          const SizedBox(height: 6),
+          LinearProgressIndicator(value: completed / total),
+        ],
+      ),
+    );
+  }
+
   Widget _ocrProgress() {
     final progress = agent.ocrProgress!;
     final total = (progress['total'] as num).toInt();
@@ -2225,7 +2254,11 @@ class _WorkspacePageState extends State<WorkspacePage>
               ],
             ),
           _tag(
-            statusLabel(agent.run!['status'] as String?),
+            agent.run!['status'] == 'completed' &&
+                    (agent.run!['coverage'] != null ||
+                        (agent.run!['attachments'] as List? ?? []).isNotEmpty)
+                ? tr('分析已完成')
+                : statusLabel(agent.run!['status'] as String?),
             _statusColor(agent.run!['status'] as String?),
           ),
           IconButton(
@@ -2239,6 +2272,10 @@ class _WorkspacePageState extends State<WorkspacePage>
         ],
       ),
       if ((agent.ocrProgress?['total'] as num? ?? 0) > 0) _ocrProgress(),
+      if (agent.run?['status'] == 'running' &&
+          agent.run?['batchProgress'] is Map &&
+          agent.run?['htmlGeneration']?['status'] != 'running')
+        _documentProgress(agent.run!['batchProgress'] as Map),
       const SizedBox(height: 10),
       Expanded(
         child: NotificationListener<ScrollMetricsNotification>(
@@ -2500,10 +2537,8 @@ class _WorkspacePageState extends State<WorkspacePage>
           ),
         ),
         _plan(turn),
-        if (turn['coverage'] is Map)
-          InputCoverage(
-            coverage: Map<String, dynamic>.from(turn['coverage'] as Map),
-          ),
+        if (InputCoverage.forTurn(turn) case final coverage?)
+          InputCoverage(coverage: coverage),
         if (turn['team'] is Map)
           TeamConversation(
             agent: agent,
@@ -2879,7 +2914,7 @@ class _WorkspacePageState extends State<WorkspacePage>
             if (status == 'running')
               Text(
                 stage['contentMode'] == 'source-bound'
-                    ? '原文已就绪 · 排版代码 ${stage['characters'] ?? 0} 字符 · ${stage['model'] ?? 'RWKV'}'
+                    ? '原文已就绪 · 正在生成网页解读和排版 · ${stage['characters'] ?? 0} 字符 · ${stage['model'] ?? 'RWKV'}'
                     : '已生成 ${stage['characters'] ?? 0} 字符 · ${stage['model'] ?? 'RWKV'}',
                 style: const TextStyle(fontSize: 11, color: muted),
               ),

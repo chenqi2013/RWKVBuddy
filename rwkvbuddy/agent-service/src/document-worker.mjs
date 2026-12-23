@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { parentPort, workerData } from 'node:worker_threads';
 import { unzipSync } from 'fflate';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
@@ -62,38 +63,111 @@ function xlsx(bytes) {
   if (!workbook?.workbook) throw new Error('不是有效的 XLSX 工作簿');
   const strings = array(read('xl/sharedStrings.xml')?.sst?.si).map(text);
   const relationships = array(read('xl/_rels/workbook.xml.rels')?.Relationships?.Relationship);
-  const lines = [];
-  const sheets = [];
-  let cells = 0;
-  let size = 0;
+  const output = workbookText('XLSX');
   for (const sheet of array(workbook.workbook.sheets?.sheet)) {
     const rel = relationships.find((item) => item['@_Id'] === sheet['@_id']);
     const target = rel?.['@_Target']?.replace(/^\//, '');
     const path = target?.startsWith('xl/') ? target : `xl/${target}`;
     const data = read(path);
     if (!data?.worksheet) throw new Error(`无法读取工作表 ${sheet['@_name'] || ''}`);
-    const startLine=lines.length+1,startCells=cells;
-    let rows=0;
-    const heading = `[工作表：${sheet['@_name'] || path}]`;
-    lines.push(heading);
-    size += Buffer.byteLength(heading, 'utf8') + 1;
+    output.sheet(sheet['@_name'] || path, sheet['@_state'] || 'visible');
     for (const row of array(data.worksheet.sheetData?.row)) {
-      const values = array(row.c).flatMap((cell) => {
+      for (const cell of array(row.c)) {
         const value = cell['@_t'] === 's' ? strings[Number(text(cell.v))] ?? ''
           : cell['@_t'] === 'inlineStr' ? text(cell.is) : text(cell.v);
-        // Styled empty cells carry no data; cell addresses retain sparse columns.
-        if (value === '' && !cell.f) return [];
-        if (++cells > 50000) throw new Error('工作簿超过 50000 个有内容的单元格，请拆分后重试');
-        const result = `${cell['@_r'] || '?'}=${cell.f ? `=${text(cell.f)} [缓存值：${value || '无'}]` : value}`;
-        size += Buffer.byteLength(result, 'utf8') + 1;
-        if (size > limit) throw new Error('工作簿提取文本超过 8 MB，请拆分后重试');
-        return result;
-      });
-      if (values.length) {lines.push(values.join('\t'));rows++;}
+        output.cell(cell['@_r'] || '?', value, cell.f ? text(cell.f) : null);
+      }
+      output.endRow();
     }
-    sheets.push({name:sheet['@_name']||path,state:sheet['@_state']||'visible',rows,cells:cells-startCells,startLine,endLine:lines.length});
   }
-  return { content: lines.join('\n'), workbook:{sheetCount:sheets.length,sheets},warnings: ['XLSX 已提取工作表单元格；公式仅显示公式及文件内缓存值，未重算，日期可能显示为原始序列值。图表、图片未纳入。'] };
+  return output.finish();
+}
+
+// Use the same sparse cell addresses, sheet boundaries and budgets for both formats.
+function workbookText(format) {
+  const lines = [], sheets = [];
+  let current, values = [], cells = 0, size = 0, lineNumber = 0;
+  function count(value) {
+    size += Buffer.byteLength(value, 'utf8') + 1;
+    if (size > limit) throw new Error('工作簿提取文本超过 8 MB，请拆分后重试');
+  }
+  function sheet(name, state) {
+    const heading = `[工作表：${name}]`;
+    count(heading);
+    lines.push(heading);
+    lineNumber++;
+    current = {name, state, rows:0, cells:0, startLine:lineNumber, endLine:lineNumber};
+    sheets.push(current);
+  }
+  function cell(address, value, formula) {
+    if (value === '' && formula == null) return;
+    if (++cells > 50000) throw new Error('工作簿超过 50000 个有内容的单元格，请拆分后重试');
+    const result = `${address}=${formula != null ? `=${formula} [缓存值：${value || '无'}]` : value}`;
+    count(result);
+    values.push(result);
+    current.cells++;
+  }
+  function endRow() {
+    if (!values.length) return;
+    const row = values.join('\t');
+    lines.push(row);
+    current.rows++;
+    lineNumber += 1 + (row.match(/\n/g)?.length || 0);
+    current.endLine = lineNumber;
+    values = [];
+  }
+  function finish() {
+    if (!cells) throw new Error('工作簿没有可读取的单元格');
+    return { content:lines.join('\n'), workbook:{sheetCount:sheets.length,sheets},
+      warnings:[`${format} 已提取工作表单元格；公式仅显示公式及文件内缓存值，未重算，日期可能显示为原始序列值。图表、图片未纳入。`] };
+  }
+  return {sheet,cell,endRow,finish};
+}
+
+function legacyXls(bytes) {
+  // Restrict the reader to Excel compound files. SheetJS would otherwise
+  // accept arbitrary text (including an HTML error page) as a spreadsheet.
+  const buffer = Buffer.from(bytes);
+  if (buffer.subarray(0, 8).toString('hex') !== 'd0cf11e0a1b11ae1')
+    throw new Error('不是有效的旧版 XLS 工作簿，请检查文件格式或另存为 XLSX');
+  // CommonJS includes the legacy character tables for older BIFF files.
+  const XLS = createRequire(import.meta.url)('xlsx');
+  let book;
+  try {
+    book = XLS.read(buffer, {type:'buffer', cellFormula:true, cellNF:true, cellHTML:false, bookVBA:false});
+    if (!book.SheetNames.length) throw new Error('empty workbook');
+  } catch (error) {
+    if (/password|encrypt/i.test(error.message)) throw new Error('旧版 XLS 已加密，请先解密后重试');
+    throw new Error('旧版 XLS 解析失败，请检查文件是否损坏或另存为 XLSX');
+  }
+  const output = workbookText('XLS');
+  for (const [index, name] of book.SheetNames.entries()) {
+    const sheet = book.Sheets[name];
+    if (!sheet) throw new Error(`旧版 XLS 无法读取工作表 ${name}`);
+    const hidden = book.Workbook?.Sheets?.[index]?.Hidden;
+    output.sheet(name, ['visible','hidden','veryHidden'][hidden] || 'visible');
+    // Never walk an inflated !ref range for a sparse sheet.
+    const entries = [];
+    for (const key of Object.keys(sheet)) {
+      if (!/^[A-Z]+[1-9]\d*$/.test(key)) continue;
+      const cell = sheet[key];
+      if (cell.t === 'z' || ((cell.v == null || cell.v === '') && !cell.f)) continue;
+      if (entries.length >= 50000) throw new Error('工作簿超过 50000 个有内容的单元格，请拆分后重试');
+      entries.push({key, ...XLS.utils.decode_cell(key)});
+    }
+    let previous;
+    for (const {key,r} of entries.sort((a,b)=>a.r-b.r || a.c-b.c)) {
+      if (r !== previous) output.endRow();
+      previous = r;
+      const cell = sheet[key];
+      const formatted = cell.t === 'e' || (cell.t === 'n' && cell.z &&
+        (XLS.SSF.is_date(cell.z) || /^0{2,}$/.test(cell.z)));
+      const value = formatted && cell.w ? cell.w : String(cell.v ?? '');
+      output.cell(key, value, cell.f);
+    }
+    output.endRow();
+  }
+  return output.finish();
 }
 async function pdf(bytes) {
   // PDF.js warnings must never pollute the service's JSONL stdout.
@@ -148,7 +222,8 @@ try {
   const result = workerData.extension === '.pdf' ? await pdf(bytes)
     : workerData.extension === '.pptx' ? pptx(bytes)
     : workerData.extension === '.docx' ? docx(bytes)
-    : workerData.extension === '.doc' ? await legacyDoc(bytes) : xlsx(bytes);
+    : workerData.extension === '.doc' ? await legacyDoc(bytes)
+    : workerData.extension === '.xls' ? legacyXls(bytes) : xlsx(bytes);
   if (!result.content.trim()) throw new Error('文件没有可分析的文字');
   if (Buffer.byteLength(result.content, 'utf8') > limit) throw new Error(`提取文本超过 ${limit / 1024 / 1024} MB，请拆分后重试`);
   parentPort.postMessage(result);

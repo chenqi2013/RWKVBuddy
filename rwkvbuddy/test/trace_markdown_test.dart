@@ -7,6 +7,84 @@ import 'package:rwkvbuddy/agent_controller.dart';
 import 'package:rwkvbuddy/trace_view.dart';
 
 void main() {
+  testWidgets('document traces show batch totals and local statistics', (
+    tester,
+  ) async {
+    final agent = AgentController(autoConnect: false);
+    addTearDown(agent.dispose);
+    agent.run = {'id': 'current', 'status': 'completed'};
+    agent.traces = [
+      {
+        'id': 'batch',
+        'kind': 'model',
+        'status': 'completed',
+        'name': 'test-model',
+        'input': {
+          'documentBatch': {'step': 'read', 'index': 2, 'total': 7},
+        },
+      },
+      {
+        'id': 'table',
+        'kind': 'model',
+        'status': 'completed',
+        'name': 'test-model',
+        'input': {
+          'tableSummary': {
+            'all': {'count': 1502},
+            'byMonth': List.filled(13, {}),
+          },
+        },
+      },
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            children: [TraceView(agent: agent, onExport: () {})],
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('第 2/7 批'), findsOneWidget);
+    expect(find.text('解读本机统计结果'), findsOneWidget);
+    expect(find.textContaining('1502 条记录 · 13 个月'), findsOneWidget);
+    agent.traces = [
+      {
+        'id': 'mixed',
+        'kind': 'model',
+        'status': 'completed',
+        'name': 'test-model',
+        'input': {
+          'evidence': [
+            {'id': 'E5', 'path': 'F-6/流水.xls'},
+          ],
+          'tableSummaries': [
+            {
+              'id': 'E5',
+              'all': {'count': 1502},
+              'byMonth': List.filled(13, {}),
+            },
+          ],
+          'sourceTexts': [
+            {'path': 'other.txt', 'excerpt': '其他资料'},
+          ],
+        },
+      },
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            children: [TraceView(agent: agent, onExport: () {})],
+          ),
+        ),
+      ),
+    );
+    expect(find.text('综合分析本机统计与其他资料'), findsOneWidget);
+    expect(find.textContaining('F-6/流水.xls · 本机已逐行统计 1502'), findsOneWidget);
+    expect(find.textContaining('other.txt · 4 字符片段'), findsOneWidget);
+  });
+
   testWidgets(
     'only the page saved with default layout shows a warning, with raw diagnostics in details',
     (tester) async {
@@ -84,6 +162,7 @@ void main() {
     const error = '模型持续重复空白和标点，已停止本次输出。';
     final trace = <String, dynamic>{
       'id': 'first',
+      'answerPreview': '未完成的草稿',
       'kind': 'model',
       'name': 'Qwen4',
       'status': 'failed',
@@ -117,12 +196,22 @@ void main() {
     await render();
     expect(find.textContaining('正在重新请求。'), findsOneWidget);
     expect(find.text(error), findsNothing);
+    other['status'] = 'failed';
+    other['error'] = '重试仍未完成';
+    await render();
+    expect(find.text(error), findsOneWidget);
+    expect(find.text('重试仍未完成'), findsOneWidget);
+    other.remove('error');
     other['status'] = 'completed';
     await render();
-    expect(find.textContaining('自动重试已成功'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('details-first')));
+    expect(find.textContaining('自动重试已成功'), findsNothing);
+    expect(find.textContaining('未完成的草稿', findRichText: true), findsNothing);
+    expect(find.text('调用详情'), findsOneWidget);
+    expect(find.textContaining(error, findRichText: true), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('details-second')));
     await tester.pumpAndSettle();
-    expect(find.text(error), findsOneWidget);
+    expect(find.textContaining('自动重试已成功'), findsOneWidget);
+    expect(find.textContaining(error, findRichText: true), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -222,6 +311,70 @@ void main() {
     },
   );
 
+  testWidgets(
+    'history keeps recovered attempts in the final project step only',
+    (tester) async {
+      final agent = AgentController(autoConnect: false);
+      addTearDown(agent.dispose);
+      final model = <String, dynamic>{
+        'kind': 'model',
+        'name': 'Qwen4',
+        'status': 'failed',
+        'context': {'generationId': 'report'},
+        'input': {'project': {}},
+      };
+      final turn = <String, dynamic>{
+        'id': 'history',
+        'status': 'partial',
+        'traces': [
+          {...model, 'id': 'a', 'error': '生成中断'},
+          {
+            ...model,
+            'id': 'b',
+            'error': '模型报告在句子中间结束',
+            'errorCode': 'REPORT_INCOMPLETE',
+          },
+          {
+            ...model,
+            'id': 'c',
+            'status': 'completed',
+            'input': {'project': {}, 'reportRecovery': true},
+          },
+          {...model, 'id': 'd', 'context': {}, 'error': '独立请求失败'},
+          {...model, 'id': 'e', 'context': {}, 'status': 'completed'},
+        ],
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: TraceView(agent: agent, turn: turn, onExport: () {}),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('独立请求失败'), findsOneWidget);
+      expect(find.text('调用详情'), findsNWidgets(2));
+      expect(find.textContaining('重新整理结论'), findsNothing);
+      expect(
+        find.textContaining('模型报告在句子中间结束', findRichText: true),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const ValueKey('details-c')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('重新整理结论'), findsOneWidget);
+      expect(find.textContaining('生成中断', findRichText: true), findsOneWidget);
+      expect(
+        find.textContaining('REPORT_INCOMPLETE', findRichText: true),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('模型报告在句子中间结束', findRichText: true),
+        findsOneWidget,
+      );
+    },
+  );
+
   testWidgets('format recovery is shown separately from token truncation', (
     tester,
   ) async {
@@ -246,6 +399,9 @@ void main() {
         ),
       ),
     );
+    expect(find.textContaining('已启用 JSON 输出模式'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('details-json-retry')));
+    await tester.pumpAndSettle();
     expect(find.text('返回格式不符合要求，已启用 JSON 输出模式重新请求'), findsOneWidget);
     expect(find.textContaining('输出超限后重试'), findsNothing);
     expect(tester.takeException(), isNull);

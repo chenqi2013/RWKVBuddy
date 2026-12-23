@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync, statSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { savedGenerationStatus } from './run-status.mjs';
 
 const validId = id => typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id);
 const validSummary = run => run && validId(run.id) && typeof run.question === 'string' &&
@@ -17,8 +18,10 @@ export class HistoryStore {
     try {
       const text = readFileSync(this.path, 'utf8');
       const cache = JSON.parse(text);
-      if (cache.grouped === true && cache.version === 1 && Array.isArray(cache.entries)) {
+      if (cache.grouped === true && [1,2].includes(cache.version) && Array.isArray(cache.entries)) {
         for (const entry of cache.entries) {
+          // Only old partial summaries need the new coverage check.
+          if (cache.version === 1 && entry.summary?.status === 'partial') continue;
           if (validSummary(entry.summary) && Number.isFinite(entry.mtimeMs) && Number.isSafeInteger(entry.size)) {
             this.entries.set(entry.summary.id, entry);
           }
@@ -47,7 +50,7 @@ export class HistoryStore {
         if (!cached || cached.mtimeMs !== stamp.mtimeMs || cached.size !== stamp.size) {
           const run = this.readRun(directory.name);
           if (!validSummary(run) || run.id !== directory.name) continue;
-          const summary = { id: run.id, question: run.question, title:run.title||'', titleUpdatedAt:run.titleUpdatedAt||'', ...(run.conversationId ? {conversationId:run.conversationId}:{}), status: run.status, createdAt: run.createdAt,
+          const summary = { id: run.id, question: run.question, title:run.title||'', titleUpdatedAt:run.titleUpdatedAt||'', ...(run.conversationId ? {conversationId:run.conversationId}:{}), status: savedGenerationStatus(run), createdAt: run.createdAt,
             mode: run.mode || 'local', workspace: run.workspace || '', teamName: run.team?.name || '' };
           entry = { mtimeMs: stamp.mtimeMs, size: stamp.size, summary };
         }
@@ -76,7 +79,7 @@ export class HistoryStore {
     }
     visible.sort((a,b)=>Number(b.pinned)-Number(a.pinned)||b.createdAt.localeCompare(a.createdAt));
     visible.splice(60);
-    const content = JSON.stringify({ version: 1, grouped:true, runs: visible, entries: [...next.values()] });
+    const content = JSON.stringify({ version: 2, grouped:true, runs: visible, entries: [...next.values()] });
     if (content !== this.previous) {
       const temporary = `${this.path}.${process.pid}.tmp`;
       try {

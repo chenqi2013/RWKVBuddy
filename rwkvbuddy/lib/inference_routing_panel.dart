@@ -69,9 +69,10 @@ class InferenceRoutingPanel extends StatelessWidget {
                 const SizedBox(height: 12),
                 Text(
                   ui(agent.uiLanguage, switch (agent.inferenceRoute) {
-                    'cloud' => '默认使用云端模型。隐私和项目授权限制优先，断网时由本机接管。',
+                    'cloud' =>
+                      '默认使用云端模型。财务和敏感资料仅在本机处理，图片先在本机识别。项目授权限制优先，断网时由本机接管。',
                     'hybrid' =>
-                      '先由端侧模型理解任务，再结合难度和上下文选择模型。敏感资料或云端不可达时仅使用端侧，可在顶部点击锁图标主动标记。',
+                      '先由端侧模型理解任务，再结合难度和上下文选择模型。财务和敏感资料仅在本机处理，图片先在本机识别。可点击顶部锁图标主动标记隐私。',
                     _ => '仅使用本机模型或回环服务，禁用云端、局域网模型和外部插件。',
                   }),
                   style: const TextStyle(fontSize: 12),

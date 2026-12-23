@@ -1,6 +1,15 @@
-// An input allowance is measured in estimated tokens, not a per-file character
-// cutoff. UTF-8/2 deliberately leaves headroom for tabular data and JSON escapes.
-export const estimateTokens = value => Math.ceil(Buffer.byteLength(typeof value==='string'?value:JSON.stringify(value),'utf8')/2);
+// Reserve one token per ASCII digit: long account numbers, timestamps and
+// spreadsheet addresses can be tokenized digit by digit by local models.
+// Keep the original UTF-8 estimate for other text and JSON escapes.
+export function estimateTokens(value) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  let bytes = Buffer.byteLength(text, 'utf8');
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 48 && code <= 57) bytes++;
+  }
+  return Math.ceil(bytes / 2);
+}
 // A terminal newline closes the last line. Count internal blank lines and
 // preserve original offsets so saved snapshots and read_file agree.
 export function textLineCount(text) {
@@ -14,13 +23,14 @@ export function documentOutput(config={},requested=config?.maxTokens) {
   const window=Number(config?.contextWindowTokens)||32768;
   return Math.max(256,Math.min(Number(requested)||4096,Math.floor(window/4),65536));
 }
+export function documentCapacity(config) {
+  const window=Number(config?.contextWindowTokens)||32768;
+  return window-Math.min(4096,Math.floor(window/4));
+}
 export function sourceTokenBudget(configs={},context={}) {
   const candidates=Array.isArray(configs)?configs:[configs];
-  return Math.max(0,...candidates.map(config=>{
-    const window=Number(config?.contextWindowTokens)||32768;
-    const output=documentOutput(config);
-    return Math.max(0,Math.floor(window-output-Math.min(4096,Math.floor(window/4))-estimateTokens(context)));
-  }));
+  const overhead=estimateTokens(context);
+  return Math.max(0,...candidates.map(config=>Math.floor(documentCapacity(config)-documentOutput(config)-overhead)));
 }
 export function prefix(text,budget) {
   if(estimateTokens(JSON.stringify(text))<=budget)return text;

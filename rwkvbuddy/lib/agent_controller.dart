@@ -1657,6 +1657,8 @@ class AgentController extends ChangeNotifier {
       case 'input.ocr_progress':
       case 'input.ocr_delta':
         run?['ocrProgress'] = Map<String, dynamic>.from(payload);
+      case 'input.batch_progress':
+        run?['batchProgress'] = Map<String, dynamic>.from(payload);
       case 'input.completed':
         run?['attachments'] = payload['attachments'];
       case 'input.coverage':
@@ -1791,12 +1793,24 @@ class AgentController extends ChangeNotifier {
     final localRole =
         members.any((m) => m['route'] == 'edge') ||
         (managedTeam == null && !groupChat && persona?['route'] == 'edge');
+    final financial = hasFinancialInput([
+      question,
+      workspace,
+      ...selectedFiles,
+      projectRoot,
+      if (useFolder) toolFolder,
+      if (managedTeam != null || groupChat)
+        jsonEncode(managedTeam ?? team)
+      else if (persona != null)
+        jsonEncode(persona),
+    ]);
     final locked =
+        financial ||
         protectedReason.isNotEmpty ||
         privateData ||
         run?['privateData'] == true ||
         localRole;
-    final forceDevice = locked && inferenceRoute != 'edge';
+    final forceDevice = locked && (financial || inferenceRoute != 'edge');
     if ((inferenceRoute == 'edge' || locked) && useMcp) {
       error = '仅本地模式禁止外部插件';
       update();
@@ -1831,7 +1845,9 @@ class AgentController extends ChangeNotifier {
             'mode': 'edge',
             'checkNetwork': false,
             'privateData': true,
-            'lockReason': protectedReason.isNotEmpty
+            'lockReason': financial
+                ? '财务资料敏感，仅限本机处理'
+                : protectedReason.isNotEmpty
                 ? protectedReason
                 : localRole
                 ? '仅本地角色及其依赖内容'
@@ -1843,6 +1859,11 @@ class AgentController extends ChangeNotifier {
     if ((persona != null || useFolder || useMcp || useStatistics) &&
         mode != 'rwkv') {
       error = '请先在模型服务中启用推理模型';
+      update();
+      return;
+    }
+    if (mode == 'rwkv' && financial && !localProfile(primary)) {
+      error = '财务资料仅限本机处理，请选择本机模型或 127.0.0.1 服务';
       update();
       return;
     }

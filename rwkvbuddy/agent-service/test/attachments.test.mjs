@@ -39,13 +39,13 @@ test('selected PDF, DOCX, XLSX and Unicode text produce a report using only actu
   const preserved = await readFile(join(run.directory, manifest[0].snapshot), 'utf8');
   assert.ok(preserved.includes('12345'));
 });
-test('duplicate basenames remain distinct; invalid attachments yield a partial report with reasons', async (t) => {
+test('duplicate basenames remain distinct; rejected attachments remain visible without failing the completed answer', async (t) => {
   const root = await scratch(t);
   await mkdir(join(root, 'a')); await mkdir(join(root, 'b'));
   const paths = [join(root, 'a/报告.txt'), join(root, 'b/报告.txt'), join(root, '坏文件.pdf'), join(root, '旧版.doc')];
   for (const [index, path] of paths.entries()) await writeFile(path, ['第一份收入 111', '第二份收入 222', 'bad pdf', 'unsupported'][index]);
   const state = await new AgentRun(command(paths), join(root, 'runs'), () => {}).execute();
-  assert.equal(state.status, 'partial');
+  assert.equal(state.status, 'completed');
   assert.equal(state.evidence.length, 2);
   assert.notEqual(state.evidence[0].path, state.evidence[1].path);
   assert.ok(state.report.includes('111') && state.report.includes('222'));

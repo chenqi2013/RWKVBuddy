@@ -135,6 +135,7 @@ export async function recognizeImage(bytes, extension, signal, provider, onDelta
       result=await attempt();
     }
     checkAbort(signal);
+    routing?.protect?.(result.text);
     return { content: result.text, partial: image.pages > 1,
       ocr: { engine: 'model', model: await imageProvider.resolveModel(signal),
         ...(image.width ? { width: image.width, height: image.height } : {}) },

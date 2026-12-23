@@ -4,6 +4,41 @@ import 'package:rwkvbuddy/agent_controller.dart';
 import 'package:rwkvbuddy/main.dart';
 
 void main() {
+  testWidgets(
+    'long document progress distinguishes reading and final summary',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final agent = AgentController(autoConnect: false);
+      addTearDown(agent.dispose);
+      agent.busy = true;
+      agent.run = {
+        'id': 'batch-live',
+        'mode': 'rwkv',
+        'status': 'running',
+        'question': '分析文档',
+        'messages': <Json>[],
+        'batchProgress': {'total': 26, 'completed': 22, 'remainingSeconds': 68},
+      };
+      await tester.pumpWidget(MyApp(controller: agent));
+      expect(find.textContaining('已完成 22/26 批'), findsOneWidget);
+      expect(find.textContaining('预计还需 1 分 8 秒'), findsOneWidget);
+      agent.run!['batchProgress'] = {'total': 26, 'completed': 26};
+      agent.update();
+      await tester.pump();
+      expect(find.textContaining('26/26 批 · 正在汇总结论'), findsOneWidget);
+      agent.run!['status'] = 'cancelled';
+      agent.busy = false;
+      agent.update();
+      await tester.pump();
+      expect(find.byKey(const Key('document-progress')), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('OCR count and live status replace the first-token placeholder', (
     tester,
   ) async {

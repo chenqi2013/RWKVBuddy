@@ -9,6 +9,28 @@ class InputCoverage extends StatelessWidget {
   const InputCoverage({super.key, required this.coverage});
   final Json coverage;
 
+  static Json? forTurn(Json turn) {
+    if (turn['coverage'] is Map) return Json.from(turn['coverage']);
+    // Individual attachments have parse results, not directory delivery ranges.
+    final files = (turn['attachments'] as List? ?? []).whereType<Map>();
+    final excluded = [
+      for (final item in files)
+        if (item['status'] == 'rejected')
+          {'path': item['name'], 'reason': item['error'] ?? '读取失败'},
+    ];
+    final incomplete = [
+      for (final item in files)
+        if (item['partial'] == true) item['name'],
+    ];
+    if (excluded.isEmpty && incomplete.isEmpty) return null;
+    return {
+      'total': files.length,
+      'parsed': files.where((f) => f['status'] == 'parsed').length,
+      'excluded': excluded,
+      'incomplete': incomplete,
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final excluded = coverage['excluded'] as List? ?? [];
@@ -29,13 +51,13 @@ class InputCoverage extends StatelessWidget {
           style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
         ),
         subtitle: Text(
-          '已提取文字 ${coverage['parsed']} · 本轮已提供 ${coverage['covered'] ?? coverage['provided']}'
+          '${coverage['provided'] == null ? '已读取' : '本轮已提供'} ${coverage['covered'] ?? coverage['provided'] ?? coverage['parsed']}/${coverage['total']} 个文件'
+          '${excluded.isNotEmpty ? ' · ${excluded.length} 个文件未能读取' : ''}'
           '${reused.isNotEmpty ? ' · 相同内容复用 ${reused.length}' : ''}'
           '${unread.isNotEmpty ? ' · 可按需查阅 ${unread.length}' : ''}'
           '${incomplete.isNotEmpty ? ' · 使用内容节选 ${incomplete.length}' : ''}'
-          '${excluded.isNotEmpty ? ' · 无法处理 ${excluded.length}' : ''}'
           '${(coverage['ocr'] as num? ?? 0) > 0 ? '\n图片 OCR ${coverage['ocr']} 个；金额、日期及表格列需对照原图核验。' : ''}'
-          '${hasLimits || excluded.isNotEmpty ? '\n生成完成表示回答已完成；结论范围以本轮实际获得的正文为准。' : ''}',
+          '${hasLimits || excluded.isNotEmpty ? '\n结论范围以本轮实际获得的正文为准，展开可查看文件及原因。' : ''}',
           style: const TextStyle(fontSize: 12),
         ),
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -170,7 +192,7 @@ class _TraceViewState extends State<TraceView> {
       : switch (trace['name']) {
           _ when trace['kind'] == 'html' =>
             trace['input']?['purpose'] == 'data-report-layout'
-                ? '网页排版'
+                ? '网页解读与排版'
                 : '生成网页',
           'input.read' =>
             trace['input']?['reuse'] == true
@@ -195,7 +217,16 @@ class _TraceViewState extends State<TraceView> {
                   trace['input']?['documentBatch'] is Map =>
             trace['input']['documentBatch']['step'] == 'merge'
                 ? '合并分批摘要'
-                : '分析资料 · 第 ${trace['input']['documentBatch']['index']} 批',
+                : '分析资料 · 第 ${trace['input']['documentBatch']['index']}'
+                      '${trace['input']['documentBatch']['total'] == null ? '' : '/${trace['input']['documentBatch']['total']}'} 批',
+          _
+              when trace['kind'] == 'model' &&
+                  trace['input']?['tableSummary'] is Map =>
+            '解读本机统计结果',
+          _
+              when trace['kind'] == 'model' &&
+                  trace['input']?['tableSummaries'] is List =>
+            '综合分析本机统计与其他资料',
           _
               when trace['kind'] == 'model' &&
                   trace['input']?['batchCount'] != null =>
@@ -307,18 +338,16 @@ class _TraceViewState extends State<TraceView> {
           ),
         if (!traces.any((trace) => trace['name'] == 'input.read'))
           _readList(reads),
-        for (final trace in traces) ...[
-          if (!(trace['kind'] == 'model' &&
-              trace['input']?['project'] is Map &&
-              trace['status'] == 'completed' &&
-              (trace['answerPreview'] as String? ?? '').isEmpty &&
-              (trace['progress'] as String? ?? '').isEmpty))
-            _step(trace, recovery: _recovery(trace, traces, runStatus)),
-          if (trace['name'] == 'input.read') _readList(reads),
-        ],
+        ..._steps(traces, reads, runStatus),
         if (runStatus == 'completed' &&
             traces.any((trace) => trace['kind'] == 'model') &&
-            !traces.any((trace) => trace['kind'] == 'tool'))
+            !traces.any(
+              (trace) =>
+                  trace['kind'] == 'tool' ||
+                  (trace['kind'] == 'model' &&
+                      (trace['input']?['tableSummary'] is Map ||
+                          trace['input']?['tableSummaries'] is List)),
+            ))
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 10),
             child: Text(
@@ -455,6 +484,25 @@ class _TraceViewState extends State<TraceView> {
     ),
   );
 
+  List<Widget> _retryNotes(Json input) {
+    final rows = <Widget>[];
+    if (input['reportRecovery'] == true) {
+      rows.add(_note('上一份报告未写完，复用已有的工具结果重新整理结论'));
+    } else if (input['stalledRecovery'] == true) {
+      rows.add(_note('已停止重复输出，重新请求完整回答'));
+    } else if (input['jsonRecovery'] == true) {
+      rows.add(_note('返回格式不符合要求，已启用 JSON 输出模式重新请求'));
+    }
+    if (input['recoveryAttempt'] != null) {
+      rows.add(
+        _note(
+          '输出超限后重试 · 第 ${input['recoveryAttempt']} 次 · 输出额度 ${input['maxTokens']} Token · 精简回答与文件内容',
+        ),
+      );
+    }
+    return rows;
+  }
+
   Widget _operation(Json trace) {
     final input = parsed(trace['input']);
     final output = parsed(trace['output']);
@@ -473,24 +521,28 @@ class _TraceViewState extends State<TraceView> {
         );
       }
       final project = input['project'] is Map;
-      if (input['reportRecovery'] == true) {
-        rows.add(_note('上一份报告未写完，复用已有的工具结果重新整理结论'));
-      } else if (input['stalledRecovery'] == true) {
-        rows.add(_note('已停止重复输出，重新请求完整回答'));
-      } else if (input['jsonRecovery'] == true) {
-        rows.add(_note('返回格式不符合要求，已启用 JSON 输出模式重新请求'));
-      }
-      if (input['recoveryAttempt'] != null) {
-        rows.add(
-          _note(
-            '输出超限后重试 · 第 ${input['recoveryAttempt']} 次 · 输出额度 ${input['maxTokens']} Token · 精简回答与文件内容',
-          ),
-        );
-      }
+      if (trace['status'] != 'completed') rows.addAll(_retryNotes(input));
       final files = (input['sourceTexts'] as List? ?? [])
           .map((item) => Map<String, dynamic>.from(item as Map))
           .toList();
       final toolResults = input['toolResults'] as List? ?? [];
+      final summaries = [
+        if (input['tableSummary'] is Map) input['tableSummary'] as Map,
+        ...(input['tableSummaries'] as List? ?? []).whereType<Map>(),
+      ];
+      for (final summary in summaries) {
+        final file = (input['evidence'] as List? ?? [])
+            .whereType<Map>()
+            .where((item) => item['id'] == summary['id'])
+            .firstOrNull?['path'];
+        rows.add(
+          _note(
+            '${file == null ? '' : '$file · '}'
+            '本机已逐行统计 ${summary['all']['count']} 条记录 · ${summary['byMonth'].length} 个月'
+            '\n该表向模型提供汇总数据及大额记录样本，原始明细保留在本机。',
+          ),
+        );
+      }
       if (!project) {
         rows.add(_note('分析任务：${input['question'] ?? '根据本轮资料完成用户要求'}'));
       }
@@ -867,6 +919,50 @@ class _TraceViewState extends State<TraceView> {
     );
   }
 
+  Iterable<Widget> _steps(
+    List<Json> traces,
+    List<Json> reads,
+    dynamic runStatus,
+  ) sync* {
+    // Only link attempts within the visible turn and role. Older traces may lack an ID.
+    String? generationId(Json trace) {
+      if (trace['kind'] != 'model') return null;
+      final id = trace['context']?['generationId'];
+      return id is String && id.isNotEmpty ? id : null;
+    }
+
+    final latest = <String, Json>{
+      for (final trace in traces) ?generationId(trace): trace,
+    };
+    final recovered = <Json, List<Json>>{};
+    for (final trace in traces) {
+      final last = latest[generationId(trace)];
+      if (trace['status'] == 'failed' && last?['status'] == 'completed') {
+        (recovered[last!] ??= []).add(trace);
+        continue;
+      }
+      final attempts = recovered[trace] ?? const <Json>[];
+      if (attempts.isEmpty &&
+          trace['kind'] == 'model' &&
+          trace['input']?['project'] is Map &&
+          trace['status'] == 'completed' &&
+          (trace['answerPreview'] as String? ?? '').isEmpty &&
+          (trace['progress'] as String? ?? '').isEmpty) {
+        continue;
+      }
+      final retrying =
+          trace['status'] == 'failed' &&
+          runStatus == 'running' &&
+          last?['status'] == 'running';
+      yield _step(
+        trace,
+        attempts: attempts,
+        recovery: retrying ? 'retrying' : _recovery(trace, traces, runStatus),
+      );
+      if (trace['name'] == 'input.read') yield _readList(reads);
+    }
+  }
+
   String? _recovery(Json trace, List<Json> traces, dynamic runStatus) {
     if (trace['status'] != 'failed') return null;
     if (trace['kind'] == 'html' &&
@@ -893,20 +989,8 @@ class _TraceViewState extends State<TraceView> {
         }
       }
     }
-    final later = traces.skip(traces.indexOf(trace) + 1);
-    if (trace['kind'] == 'model') {
-      final id = trace['context']?['generationId'];
-      if (id == null) return null;
-      final retry = later
-          .where((item) => item['context']?['generationId'] == id)
-          .lastOrNull;
-      if (retry?['status'] == 'completed') return 'recovered';
-      if (runStatus == 'running' && retry?['status'] == 'running') {
-        return 'retrying';
-      }
-      return null;
-    }
     if (trace['name'] != 'files.create') return null;
+    final later = traces.skip(traces.indexOf(trace) + 1);
     final requested = (parsed(trace['input'])['files'] as List? ?? [])
         .whereType<Map>()
         .map((file) => file['name'])
@@ -935,7 +1019,11 @@ class _TraceViewState extends State<TraceView> {
     return null;
   }
 
-  Widget _step(Json trace, {String? recovery}) => Container(
+  Widget _step(
+    Json trace, {
+    String? recovery,
+    required List<Json> attempts,
+  }) => Container(
     margin: const EdgeInsets.only(bottom: 8),
     decoration: BoxDecoration(
       border: Border.all(
@@ -1058,9 +1146,7 @@ class _TraceViewState extends State<TraceView> {
                     else if (recovery != null && recovery != 'savingLayout')
                       Text(
                         trace['kind'] == 'model'
-                            ? recovery == 'recovered'
-                                  ? '本次响应未采用，自动重试已成功。原始错误可在调用详情查看。'
-                                  : '本次响应未采用，正在重新请求。'
+                            ? '本次响应未采用，正在重新请求。'
                             : recovery == 'recovered'
                             ? '本次文件结构校验未通过，后续已修复并生成文件。原始错误可在调用详情查看。'
                             : '文件结构校验未通过，正在请求模型修正；尚未生成文件。',
@@ -1090,6 +1176,25 @@ class _TraceViewState extends State<TraceView> {
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
             child: Column(
               children: [
+                if (attempts.isNotEmpty) ...[
+                  _note('自动重试已成功，以下响应未采用。'),
+                  for (final (index, attempt) in attempts.indexed)
+                    _detail(
+                      '第 ${index + 1} 次请求 · ${attempt['name']}',
+                      format(
+                        {
+                          'error': attempt['error'],
+                          'errorCode': attempt['errorCode'],
+                          'durationMs': attempt['durationMs'],
+                          'generation': attempt['generation'],
+                          'input': attempt['input'],
+                          'output': attempt['output'],
+                        }..removeWhere((_, value) => value == null),
+                      ),
+                    ),
+                ],
+                if (trace['kind'] == 'model' && trace['status'] == 'completed')
+                  ..._retryNotes(parsed(trace['input'])),
                 if (trace['input'] != null)
                   _detail('输入', format(trace['input'])),
                 if (trace['error'] != null) _detail('错误', '${trace['error']}'),

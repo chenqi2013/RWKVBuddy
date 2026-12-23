@@ -15,17 +15,17 @@ const labels = <String, List<String>>{
     "Machine et réseau local",
     "Локально и по сети",
   ],
-  "先由端侧模型理解任务，再结合难度和上下文选择模型。敏感资料或云端不可达时仅使用端侧，可在顶部点击锁图标主动标记。": [
-    "Smart routing considers difficulty and context. Sensitive tasks and offline work stay on the edge. Use the lock to flag sensitive data.",
-    "Valora la dificultad y el contexto. Los datos sensibles o sin conexión se procesan localmente. Usa el candado.",
-    "La difficulté et le contexte guident le choix. Données sensibles ou hors ligne en local. Utilisez le cadenas.",
-    "Учитываются сложность и контекст. Конфиденциальные данные и запросы без сети обрабатываются локально. Нажмите замок для защиты.",
+  "先由端侧模型理解任务，再结合难度和上下文选择模型。财务和敏感资料仅在本机处理，图片先在本机识别。可点击顶部锁图标主动标记隐私。": [
+    "Local assessment considers difficulty and context. Financial and sensitive data stay on this device. Images are transcribed locally first. Use the lock to mark private data.",
+    "Se evalúan la dificultad y el contexto. Los datos financieros y confidenciales quedan en el dispositivo. Las imágenes se transcriben primero en local. Usa el candado para marcar datos privados.",
+    "Le modèle local évalue la difficulté et le contexte. Les données financières et sensibles restent sur cet appareil. Les images sont d’abord transcrites en local. Utilisez le cadenas pour signaler des données privées.",
+    "Локальная модель оценивает сложность и контекст. Финансовые и конфиденциальные данные остаются на устройстве. Текст изображений сначала распознаётся локально. Для защиты данных нажмите на замок.",
   ],
-  "默认使用云端模型。隐私和项目授权限制优先，断网时由本机接管。": [
-    "Cloud by default, subject to privacy and project permissions. Offline tasks stay local.",
-    "La nube procesa análisis, roles, OCR y páginas. Lectura y cálculos locales.",
-    "Analyse, rôles, OCR et pages dans le cloud. Lecture et calculs en local.",
-    "Анализ, роли, OCR и страницы в облаке. Чтение файлов и вычисления локально.",
+  "默认使用云端模型。财务和敏感资料仅在本机处理，图片先在本机识别。项目授权限制优先，断网时由本机接管。": [
+    "Cloud by default, subject to project permissions. Financial and sensitive data stay on this device. Images are transcribed locally first. Offline tasks stay local.",
+    "Nube por defecto según los permisos del proyecto. Los datos financieros y confidenciales quedan en el dispositivo. El reconocimiento de imágenes y las tareas sin conexión se ejecutan en local.",
+    "Cloud par défaut selon les autorisations du projet. Les données financières et sensibles restent sur cet appareil. La transcription des images et les tâches hors ligne sont locales.",
+    "По умолчанию используется облако с учётом разрешений проекта. Финансовые и конфиденциальные данные, распознавание текста изображений и задачи без сети обрабатываются локально.",
   ],
   "仅使用本机模型或回环服务，禁用云端、局域网模型和外部插件。": [
     "Use this device only. Cloud, LAN models and external tools are disabled.",
@@ -903,6 +903,7 @@ const desktopEnglish = <String, String>{
   "执行中": "In progress",
   "部分完成": "Partially complete",
   "已完成": "Completed",
+  "分析已完成": "Analysis complete",
   "失败": "Failed",
   "历史轮次": "Previous turns",
   "已生成回答": "Answer ready",

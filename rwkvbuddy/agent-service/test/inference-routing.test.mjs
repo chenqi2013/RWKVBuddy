@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {mkdtemp,rm,readFile,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {InferenceRouter,taskBrief,withConversation,connectionLocation} from '../src/inference-routing.mjs';
@@ -35,6 +35,10 @@ async function backend(t,location,behavior={}) {
  const calls=[];
  const server=createServer(async(req,res)=>{
   let raw='';for await(const chunk of req)raw+=chunk;
+  if(req.method==='GET'){
+   calls.push({path:req.url,headers:req.headers});
+   res.setHeader('Content-Type','application/json');res.end('{}');return;
+  }
   const body=JSON.parse(raw);calls.push({path:req.url,headers:req.headers,body});
   const user=body.messages?.find(m=>m.role==='user')?.content;
   const webpage=body.prompt || typeof user==='string' && user.startsWith('Write HTML:');
@@ -48,7 +52,7 @@ async function backend(t,location,behavior={}) {
    const brief=payload.routingAssessment;
    const result=brief?{task:brief.stage==='html'?'render':'verify',difficulty:brief.stage==='analysis'&&!behavior.simple?4:1,
      verification:brief.stage==='analysis'&&!behavior.simple,correction:false,reason:'本步语义评估'}:
-     Array.isArray(user)?{text:behavior.badOCR?'':`${location}图片原文`}:{answer:'完整的分析结论',generateWebpage:true};
+     Array.isArray(user)?{text:behavior.badOCR?'':behavior.ocrText||`${location}图片原文`}:{answer:'完整的分析结论',generateWebpage:true};
    res.end(JSON.stringify({choices:[{message:{content:!brief&&!Array.isArray(user)&&behavior.badAnalysis?'bad JSON':JSON.stringify(result)}}]}));
   }
  });
@@ -184,5 +188,70 @@ test('hybrid never upgrades sensitive work and avoids unavailable cloud before g
   assert.equal(router.canUpgrade(selection,{code:'ECONNREFUSED'}),false);
   assert.equal((await router.select('html',{answer:'普通结果'})).location,'edge');
   assert.equal(assessed,false);
+ }
+});
+
+test('finance overrides cloud preferences, upgrades and difficulty across stages',async()=>{
+ const edge={model:'local',baseUrl:'http://127.0.0.1:8041/v1'};
+ const cloud={model:'remote',baseUrl:'https://cloud.invalid/v1',executionLocation:'cloud'};
+ for (const mode of ['cloud','hybrid']) {
+  for (const [question,inputNames,payload] of [
+   ['请做财务分析',[],{}],['请总结',['2026利润表.xlsx'],{}],
+   ['核对',[],{sourceTexts:['月份,收入,成本\n1,101,76']}],
+   ['继续',[],{previousTurn:{answer:'已核对资产负债表'}}],
+   ['继续',[],{toolResults:[{result:{text:'General Ledger'}}]}],
+   ['请画图',[],{sourceTexts:['日期,区域,销售额,成本\n2026-01,东,200,150']}],
+  ]){
+   const router=new InferenceRouter({mode,edge,cloud,edgeHtml:edge,inputNames,preferCloud:true,deviceOnly:true},{question});
+   const selection=await router.select('analysis',{...payload,member:{route:'cloud'}},{forceCloud:true});
+   assert.equal(selection.location,'edge');
+   assert.match(selection.decision.reason,/财务/);
+   assert.equal(router.canUpgrade(selection,{code:'MODEL_OUTPUT_TRUNCATED'}),false);
+   for(const stage of ['ocr','html','analysis']){
+    assert.equal((await router.select(stage,{}, {forceCloud:true})).location,'edge');
+   }
+  }
+  for(const bad of [{baseUrl:'http://192.168.0.7:8041'}, {contextWindowTokens:128}]){
+   const router=new InferenceRouter({mode,edge:{...edge,...bad},cloud,deviceOnly:true},{question:'分析银行流水'});
+   await assert.rejects(router.select('analysis',{}),/未发送至云端/);
+  }
+ }
+});
+
+test('unnamed spreadsheets and invoices stay on this device through analysis and HTML',async t=>{
+ const cloud=await backend(t,'cloud');
+ const edge=await backend(t,'edge',{ocrText:'增值税电子发票 价税合计 120元'});
+ const root=await mkdtemp(join(tmpdir(),'buddy-finance-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ for(const name of ['data.csv','6.png']){
+  const file=join(root,name);
+  await writeFile(file,name.endsWith('png')?png:'项目,收入,成本\n测试,120,60');
+  for (const mode of ['hybrid','cloud']) {
+   const config=mode==='cloud'?cloud.config:edge.config;
+   const run=new AgentRun({mode:'rwkv',sourceMode:'files',selectedFiles:[file],question:'总结并生成网页',config,
+    htmlConfig:config,routing:{mode,deviceOnly:true,edge:edge.config,cloud:cloud.config,edgeHtml:edge.config}},root,()=>{});
+   const state=await run.execute();
+   assert.equal(state.status,'completed',state.error);
+   assert.equal(state.privateData,true);
+   assert.equal(state.htmlGeneration?.status,'completed',state.htmlGeneration?.error);
+   assert.ok(state.routing.decisions.every(d=>d.location==='edge'));
+   assert.ok(state.routing.decisions.some(d=>d.stage==='analysis' && d.reason.includes('财务')));
+   assert.equal(cloud.calls.length,0);
+  }
+ }
+});
+
+test('desktop OCR does not upload unknown scans on failure or lock ordinary text to local',async t=>{
+ const cloud=await backend(t,'cloud');
+ for(const badOCR of [false,true]){
+  const edge=await backend(t,'edge',{badOCR});
+  const router=new InferenceRouter({mode:'hybrid',deviceOnly:true,edge:edge.config,cloud:cloud.config,preferCloud:true});
+  const result=recognizeImage(png,'.png',new AbortController().signal,router);
+  if(badOCR)await assert.rejects(result,/未识别到文字/);
+  else{
+   const image=await result;
+   assert.equal(image.content,'edge图片原文');
+   assert.equal((await router.select('analysis',{sourceTexts:[image.content],warnings:image.warnings})).location,'cloud');
+  }
+  assert.equal(cloud.calls.length,0);
  }
 });

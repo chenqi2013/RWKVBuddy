@@ -181,20 +181,42 @@ test('data-report layout uses a short separate budget and can contain empty sour
  const slots=manifest.blocks.map(b=>`<section data-report-slot="${b.id}" data-surface="card" data-report-columns="1"></section>`).join('');
  for(const htmlTransport of ['completions','openai-chat']){
   const gen=new RwkvHtml({...cloudConfig,htmlTransport},{request:async(_url,{body,onLine})=>{
-   assert.equal(body.max_tokens,768);
+   assert.equal(body.max_tokens,320);
    const user=htmlTransport==='openai-chat'?body.messages[1].content:body.prompt;
-   assert.match(user,/正文、金额、表格、指标卡和真实图表已由程序按原分析制作/);
-   assert.match(user,/data-report-slot/);
+   assert.match(user,/已完成分析/);
+   assert.match(user,/撰写两段/);
+   assert.doesNotMatch(user,/报告章节|data-report-slot/);
    if(htmlTransport==='completions'){
     assert.ok(body.prompt.endsWith(HTML_LAYOUT_PREFIX));
     assert.equal(body.presence_penalty,0);assert.equal(body.count_penalty,0);assert.equal(body.temperature,.2);
+    for(const text of ['eme','rald" data-report-columns="1"',' data-spacing="compact">','<p>不应带入</p>']){
+      onLine('data: '+JSON.stringify({choices:[{text}]}));
+    }
+    return {status:200};
    }
-   const content=htmlTransport==='completions'?slots+'</main></body></html>':'<!DOCTYPE html><html><head></head><body><main>'+slots+'</main></body></html>';
+   // A chat endpoint may still respond with the former full slot document.
+   const content='<!DOCTYPE html><html><head></head><body><main>'+slots+'</main></body></html>';
    assert.ok(content.length>1500);
-   onLine('data: '+JSON.stringify({choices:[htmlTransport==='openai-chat'?{delta:{content}}:{text:content}]}));return {status:200};
+   onLine('data: '+JSON.stringify({choices:[{delta:{content}}]}));return {status:200};
   }});
   const result=await gen.generate('网页','已完成分析',AbortSignal.timeout(1000),()=>{},'',{reportDesign:manifest});
   assert.equal((result.html.match(/data-report-slot=/g)||[]).length,20);
+  if(htmlTransport==='completions'){
+    assert.match(result.html,/report-palette" content="emerald"/);
+    assert.match(result.html,/report-spacing" content="compact"/);
+    assert.match(result.html,/data-report-columns="1"/);
+    assert.doesNotMatch(result.html,/不应带入/);
+  }
+ }
+});
+
+test('native layout rejects unexpected attributes or a model rewriting the answer',async()=>{
+ const reportDesign={blocks:[{id:'s0',kind:'lead'}]};
+ for(const text of ['blue" onclick="alert(1)" data-report-columns="1" data-spacing="compact">','<section><p>模型重写的正文</p></section>']){
+   const gen=new RwkvHtml({...cloudConfig,htmlTransport:'completions'},{request:async(_url,{onLine})=>{
+     onLine('data: '+JSON.stringify({choices:[{text}]}));
+   }});
+   await assert.rejects(gen.generate('网页','真实内容',AbortSignal.timeout(1000),()=>{},'',{reportDesign}),{code:'HTML_LAYOUT_INVALID'});
  }
 });
 
@@ -332,7 +354,8 @@ test('document and general prompts omit finance-specific instructions on both tr
    const prompt=htmlRequest('文件讲什么','这是提示词模板，说明如何解读销售资料。','rwkv','',{nativePrefill,reportDesign}).contents[0];
    assert.doesNotMatch(prompt,/经营、销售、财务|趋势图|指标卡|分类对比|真实图表/);
    assert.match(prompt,/文档/);
-   if(reportDesign)assert.match(prompt,/data-report-slot="s0"/);
+   if(reportDesign && !nativePrefill)assert.match(prompt,/讲清文档用途/);
+   if(reportDesign && nativePrefill)assert.ok(prompt.endsWith(HTML_LAYOUT_PREFIX));
   }
   const regular=htmlRequest('生成网页','公园游览路线和开放时间','rwkv','',{nativePrefill}).contents[0];
   assert.doesNotMatch(regular,/经营|指标卡|趋势图|分析报告/);
