@@ -98,7 +98,7 @@ function checked(root,run,f){
 }
 // Reuse only the verified uncaptioned artwork from a previous run.
 export function artworkBytes(root,run,name){
-  if(!['视频原帧.png','创意主图.png'].includes(name))throw Error('无效的主图版本');
+  if(!['视频原帧.png','原图.png','创意主图.png'].includes(name))throw Error('无效的主图版本');
   const f=run.deliverables.find(item=>item.name===name&&item.format==='png'&&!item.imported);
   return checked(root,run,f).bytes;
 }

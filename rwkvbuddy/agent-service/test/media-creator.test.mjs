@@ -10,8 +10,27 @@ import {artifact} from '../src/artifact-preview.mjs';
 import {createServer} from 'node:http';
 import {Provider} from '../src/provider.mjs';
 import {Pool} from '../src/runtime.mjs';
-import {imagePlan,withVisionRecovery,createMedia,isVideo,moments,cutPlan,probeVideo} from '../src/media-creator.mjs';
+import {imagePlan,withVisionRecovery,createMedia,isVideo,moments,cutPlan,probeVideo,inspectReference} from '../src/media-creator.mjs';
 import {serviceRoot} from '../src/runtime.mjs';
+
+test('photo input is local, single and validated independently of OCR',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'buddy-reference-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  for(const [ext,header,format] of [
+    ['JPEG','ffd8ffe0','jpeg'],['jpg','ffd8ffe0','jpeg'],['PNG','89504e470d0a1a0a','png'],
+    ['webp','524946460000000057454250','webp'],
+  ]){
+    const file=join(root,'photo.'+ext);
+    await writeFile(file,Buffer.from(header,'hex'));
+    assert.equal((await inspectReference(file)).format,format);
+    await writeFile(file,'not a picture');
+    await assert.rejects(inspectReference(file),/格式不匹配/);
+  }
+  await assert.rejects(inspectReference('//server/test.png'),/本机/);
+  await assert.rejects(inspectReference('test.txt'),/本机/);
+  const state={sourceMode:'files',selectedFiles:['a.png','b.png']};
+  await assert.rejects(createMedia({state,router:{mode:'edge',edge:{protocol:'native'}}}),/一次/);
+});
 
 test('media plans are bounded, chronological and do not duplicate footage',()=>{
   for(const duration of [.5,5,8,12,15,16.3,32,64,700]){
@@ -140,6 +159,11 @@ test('poster selection finds complete presets only and never accepts user flags'
   assert.equal(edit.info.modelId,'flux');
   assert.equal(edit.info.width,1024);
   assert.equal(edit.args[edit.args.indexOf('--ref-image')+1],'reference.png');
+  const hd=artworkRequest('Change background',{posterDetail:true},5,root,{width:300,height:400});
+  assert.deepEqual([hd.info.width,hd.info.height],[768,1024]);
+  const wide=artworkRequest('Change color',{},6,root,{width:1920,height:1080});
+  assert.deepEqual([wide.info.width,wide.info.height],[768,432]);
+  assert.throws(()=>artworkRequest('test',{},7,root,{width:1,height:500}),/宽高比/);
   assert.doesNotMatch(edit.text,/</);
   assert.throws(()=>posterRequest('sky',{posterModel:'../../model'},4,root),/不可用/);
 });

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rwkvbuddy/agent_controller.dart';
+import 'package:rwkvbuddy/agent_templates.dart';
 import 'package:rwkvbuddy/main.dart';
 import 'package:rwkvbuddy/delivery_panel.dart';
 
@@ -35,6 +36,78 @@ class AttachmentController extends AgentController {
 }
 
 void main() {
+  testWidgets(
+    'photo edits run locally without chat credentials and follow the last edit',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 820));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final a = AttachmentController()
+        ..connected = true
+        ..inferenceRoute = 'cloud';
+      addTearDown(a.dispose);
+      a.addFiles(['test.jpg']);
+      expect(a.mediaMode, isFalse);
+      a.useTemplate(agentTemplates.firstWhere((t) => t['id'] == 'media'));
+      await tester.pumpWidget(MyApp(controller: a));
+      expect(find.text('添加图片或视频'), findsOneWidget);
+      a.addFiles(['product.jpg', 'second.png']);
+      expect(a.selectedFiles, isEmpty);
+      a.addFiles(['product.JPEG']);
+      await tester.pump();
+      expect(find.text('图生图'), findsOneWidget);
+      expect(find.text('自动剪辑'), findsNothing);
+      expect(find.text('产品海报'), findsNothing);
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const Key('send-message')))
+            .onPressed,
+        isNull,
+      );
+      await tester.tap(find.text('高清重绘'));
+      await tester.enterText(find.byKey(const Key('message-input')), '背景调成蓝色');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      final cmd = a.commands.last;
+      expect(cmd['routing']['mode'], 'edge');
+      expect(cmd['routing']['deviceOnly'], true);
+      expect(cmd['config']['protocol'], 'native');
+      expect(cmd['config'].containsKey('apiKey'), false);
+      expect(cmd['newMediaInput'], true);
+      expect(cmd['privateData'], true);
+      expect(cmd['media'], {
+        'kind': 'image',
+        'posterDetail': true,
+        'fromOriginal': false,
+      });
+      a.finish('photo1');
+      a.run!['media'] = cmd['media'];
+      a.run!['deliverables'] = <Json>[
+        {'name': '原图.png', 'format': 'png', 'id': 'before', 'bytes': 100},
+        {'name': '创意主图.png', 'format': 'png', 'id': 'after', 'bytes': 100},
+      ];
+      expect(deliveryFiles(a.run!).first['id'], 'after');
+      await tester.pump();
+      expect(find.text('基于上一轮成图'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('photo-reference')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('基于上传原图').last);
+      await tester.pumpAndSettle();
+      a.start('改为绿色');
+      expect(a.commands.last['media']['fromOriginal'], true);
+      expect(a.commands.last['parentRunId'], 'photo1');
+      expect(a.commands.last.containsKey('newMediaInput'), false);
+      a.finish('photo2');
+      a.addFiles(['new.webp']);
+      expect(a.photoMode, true);
+      a.start('改成插画');
+      expect(a.commands.last['newMediaInput'], true);
+      expect(a.commands.last['media']['fromOriginal'], false);
+      a.finish('photo3');
+      a.addFiles(['clip.mp4']);
+      expect(a.photoMode, false);
+    },
+  );
+
   testWidgets(
     'open poster follows the next edit without showing stale artwork',
     (tester) async {

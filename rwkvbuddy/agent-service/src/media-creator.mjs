@@ -4,7 +4,7 @@ import {artworkBytes} from './artifact-preview.mjs';
 import {imageRoot, posterRequest, posterModels, artworkRequest} from './poster-models.mjs';
 import {basename, dirname, extname, join, resolve} from 'node:path';
 import {existsSync} from 'node:fs';
-import {copyFile, lstat, mkdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
+import {copyFile, lstat, mkdir, open, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {randomUUID, createHash} from 'node:crypto';
 import {checkAbort, serviceRoot} from './runtime.mjs';
 import {onDevice} from './inference-routing.mjs';
@@ -15,6 +15,24 @@ import {setTimeout as sleep} from 'node:timers/promises';
 const exec = promisify(execFile);
 const videoFormats = new Set(['.mp4','.mov','.m4v','.webm','.mkv']);
 export const isVideo = file => typeof file==='string' && videoFormats.has(extname(file).toLowerCase());
+const imageFormats=new Map([['.jpg','jpeg'],['.jpeg','jpeg'],['.png','png'],['.webp','webp']]);
+const imageFormat=file=>typeof file==='string' && imageFormats.get(extname(file).toLowerCase());
+
+export async function inspectReference(file){
+  const format=imageFormat(file);
+  if(!format||/^[/\\]{2}/.test(file))throw Error('请选择本机 JPG、PNG 或 WebP 图片');
+  const stat=await lstat(file);
+  if(!stat.isFile()||stat.isSymbolicLink()||!stat.size||stat.size>32*1024*1024)
+    throw Error('请选择 32 MB 以内的本机图片');
+  const bytes=Buffer.alloc(12);
+  const handle=await open(file,'r');
+  try{await handle.read(bytes,0,bytes.length,0);}finally{await handle.close();}
+  const valid=format==='png'?bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a':
+    format==='jpeg'?bytes.subarray(0,3).toString('hex')==='ffd8ff':
+    bytes.toString('ascii',0,4)==='RIFF'&&bytes.toString('ascii',8,12)==='WEBP';
+  if(!valid)throw Error('图片内容与文件格式不匹配，请重新选择图片');
+  return {size:stat.size,format};
+}
 
 function executable(tool) {
   const binary = process.platform === 'win32' ? tool+'.exe' : tool;
@@ -261,15 +279,20 @@ async function redraw(run,work,plan,options) {
     await writeFile(join(work,'art.png'),source);
     return {reusedFrom:parent.id};
   }
-  const {text,args,info}=artworkRequest(plan.art.prompt,options,Number.parseInt(randomUUID().slice(0,7),16));
   if(!previous)await writeFile(join(work,'reference.png'),source);
+  const info=await renderArtwork(run,work,plan.art.prompt,options,source);
+  return {...info,reference:reference?.name||'视频原帧.png',sourceRun:reference?parent.id:run.id};
+}
+
+async function renderArtwork(run,work,prompt,options,source,referenceSize){
+  const {text,args,info}=artworkRequest(prompt,options,Number.parseInt(randomUUID().slice(0,7),16),imageRoot,referenceSize);
   await writeFile(join(work,'prompt.txt'),text);
   await invoke('sd-cli',args,work,run.signal,600000);
   const png=await readFile(join(work,'art.png'));
   if(png.length<24||png.subarray(0,8).toString('hex')!=='89504e470d0a1a0a'||
     png.readUInt32BE(16)!==info.width||png.readUInt32BE(20)!==info.height||png.equals(source))
     throw Error('主图重绘未产生有效的新图，请重新生成。');
-  return {...info,reference:reference?.name||'视频原帧.png',sourceRun:reference?parent.id:run.id};
+  return info;
 }
 
 async function background(work,signal,plan,options) {
@@ -319,21 +342,75 @@ async function compose(work,signal,plan,poster,vertical) {
     '-frames:v','1',poster?'poster.png':'cover.png');
 }
 
+async function editPhoto(run,work,file,publish){
+  const {state,signal}=run;
+  state.template=run.command.responseLanguage==='en'?'Image editing':'图生图';
+  run.event('plan.created',{template:state.template,fileCount:1});
+  const parent=run.command.newMediaInput?null:run.command.mediaParent;
+  const edit=state.question.trim();
+  if(!edit||edit.length>1000)throw Error('请用 1–1000 个字符描述希望修改的内容');
+  const previous=parent?.artwork?.mode==='redraw' && !state.media.fromOriginal;
+  const reference=previous?'创意主图.png':'原图.png';
+  const source=await run.trace(null,'tool',previous?'读取上轮成图':'读取参考图',{},async()=>{
+    if(parent?.deliverables.some(f=>f.name==='原图.png')){
+      await writeFile(join(work,'still.png'),artworkBytes(dirname(run.directory),parent,'原图.png'));
+    }else{
+      const {format}=await inspectReference(file);
+      // Pin the decoder to a still-image format. Never open a playlist as an image.
+      await ff(work,signal,'-protocol_whitelist','file','-f',format+'_pipe','-max_pixels','40000000',
+        '-i',resolve(file),'-frames:v','1','-vf','scale=min(2048\\,iw):min(2048\\,ih):force_original_aspect_ratio=decrease:reset_sar=1:flags=lanczos',
+        '-pix_fmt','rgb24','still.png');
+    }
+    const bytes=previous?artworkBytes(dirname(run.directory),parent,reference):await readFile(join(work,'still.png'));
+    await writeFile(join(work,'reference.png'),bytes);
+    return {reference,width:bytes.readUInt32BE(16),height:bytes.readUInt32BE(20)};
+  });
+  const info=await run.trace(null,'tool','图生图 · FLUX.2 Klein 4B',source,async()=>{
+    const prompt='Edit the reference image according to this instruction: '+edit+
+      '\nPreserve the original subject, framing and all details not requested to change. No extra text or watermark.';
+    return renderArtwork(run,work,prompt,state.media,await readFile(join(work,'reference.png')),source);
+  });
+  const original=await publish('still.png','原图.png');
+  await publish('art.png','创意主图.png',original.id);
+  state.artwork={mode:'redraw',sourceRun:parent?.id||run.id,reference};
+  const en=run.command.responseLanguage==='en';
+  state.answer=(en?(previous?'Edited the previous result.':'Edited your original image.'):
+    previous?'已基于上一轮成图继续修改。':'已根据上传的原图完成重绘。')+
+    '\n\n'+info.model+' · '+info.width+' × '+info.height;
+  run.event('analysis.completed',{answer:state.answer});
+  state.status='completed';
+}
+
 export async function createMedia(run){
   const {state,signal,router}=run;
   if(!router||router.mode!=='edge'||!onDevice(router.edge)||state.team||state.htmlGeneration)
-    throw Error('视频创作仅支持本机视觉模型');
-  if(state.sourceMode!=='files'||state.selectedFiles?.length!==1)throw Error('请一次选择一个视频');
+    throw Error('自媒体创作仅支持本机模型');
+  if(state.sourceMode!=='files'||state.selectedFiles?.length!==1)throw Error('请一次选择一张图片或一个视频');
   state.privateData=true;
   const [file]=state.selectedFiles;
   const options=state.media;
-  const seconds=Number(options.seconds??15);
-  if(!Number.isInteger(seconds)||seconds<5||seconds>60)throw Error('剪辑时长需在 5 到 60 秒之间');
-  const info=await run.trace(null,'tool','读取视频信息',{},()=>probeVideo(file,signal));
   const work=join(run.directory,'media-work'),outputs=join(run.directory,'outputs');
   await mkdir(work);
   try{
     await mkdir(outputs);
+    const publish=async (source,name,originalId)=>{
+      checkAbort(signal);
+      const path=join(outputs,name);
+      await (['still.png','art.png'].includes(source)?copyFile:rename)(join(work,source),path);
+      const bytes=await readFile(path);
+      const result={id:randomUUID(),path,name,format:extname(name).slice(1),bytes:bytes.length,
+        hash:createHash('sha256').update(bytes).digest('hex'),...(originalId?{originalId}:{})};
+      state.deliverables.push(result);
+      run.event('files.created',{files:[...state.deliverables]});
+      return result;
+    };
+    if(imageFormat(file)){
+      await editPhoto(run,work,file,publish);
+      return;
+    }
+    const seconds=Number(options.seconds??15);
+    if(!Number.isInteger(seconds)||seconds<5||seconds>60)throw Error('剪辑时长需在 5 到 60 秒之间');
+    const info=await run.trace(null,'tool','读取视频信息',{},()=>probeVideo(file,signal));
     const times=moments(info.duration);
     const plan=await understand(run,file,work,times);
     const edit=plan.art.mode==='redraw' && (options.cover||options.poster);
@@ -358,17 +435,6 @@ export async function createMedia(run){
       [en?'| Clip | Start (s) | End (s) |':'| 片段 | 开始（秒） | 结束（秒） |','|---|---:|---:|',...segments.map(({start,end},i)=>'| '+(i+1)+' | '+start.toFixed(2)+' | '+end.toFixed(2)+' |')].join('\n'));
     state.answer=answer.filter(Boolean).join('\n\n');
     run.event('analysis.completed',{answer:state.answer});
-    const publish=async (source,name,originalId)=>{
-      checkAbort(signal);
-      const path=join(outputs,name);
-      await (['still.png','art.png'].includes(source)?copyFile:rename)(join(work,source),path);
-      const bytes=await readFile(path);
-      const result={id:randomUUID(),path,name,format:extname(name).slice(1),bytes:bytes.length,
-        hash:createHash('sha256').update(bytes).digest('hex'),...(originalId?{originalId}:{})};
-      state.deliverables.push(result);
-      run.event('files.created',{files:[...state.deliverables]});
-      return result;
-    };
     const attempt=async(name,operation)=>{
       try{await run.trace(null,'tool',name,{},operation);}
       catch(e){

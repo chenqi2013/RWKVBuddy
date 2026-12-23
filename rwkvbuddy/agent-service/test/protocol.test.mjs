@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn,execFileSync } from 'node:child_process';
+import {imageRoot} from '../src/poster-models.mjs';
 import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -21,10 +22,10 @@ function launch(directory) {
     events.push(event);
     for (const listener of listeners) listener(event);
   });
-  const wait = (type, after = 0) => new Promise((resolve, reject) => {
+  const wait = (type, after = 0, timeout = 8000) => new Promise((resolve, reject) => {
     const existing = events.slice(after).find((e) => e.type === type);
     if (existing) { resolve(existing); return; }
-    const timer = setTimeout(() => { listeners.delete(check); reject(new Error(`Timed out waiting for ${type}`)); }, 8000);
+    const timer = setTimeout(() => { listeners.delete(check); reject(new Error(`Timed out waiting for ${type}`)); }, timeout);
     const check = (event) => {
       if (event.type === type) { clearTimeout(timer); listeners.delete(check); resolve(event); }
     };
@@ -32,6 +33,53 @@ function launch(directory) {
   });
   return { child, events, wait, send: (value) => child.stdin.write(`${JSON.stringify(value)}\n`) };
 }
+
+test('local FLUX photo edits use the selected reference across desktop turns',
+  {skip:process.env.BUDDY_TEST_FLUX!=='1'},async t=>{
+    const root=await mkdtemp(join(tmpdir(),'buddy-photo-'));
+    const service=launch(join(root,'runs'));
+    t.after(async()=>{
+      service.send({type:'shutdown'});
+      await new Promise(done=>service.child.once('exit',done));
+      await rm(root,{recursive:true,force:true});
+    });
+    await service.wait('service.ready');
+    const photo=join(root,'参考图.webp');
+    execFileSync(join(imageRoot,'media-tools','ffmpeg.exe'),['-v','error','-f','lavfi','-i',
+      'color=c=white:s=480x640,drawbox=x=120:y=160:w=240:h=320:color=red:t=fill','-frames:v','1',photo],{windowsHide:true});
+    service.send({type:'attachment.inspect',mediaImage:true,requestId:'test',path:photo});
+    assert.equal((await service.wait('attachment.result')).payload.format,'webp');
+    const config={model:'FLUX.2 Klein 4B',inferenceMode:'local',protocol:'native'};
+    let parentRunId,originalHash,previousHash;
+    for(const [question,fromOriginal,reference] of [
+      ['把红色矩形改成蓝色',false,'原图.png'],
+      ['把蓝色矩形改成绿色',false,'创意主图.png'],
+      ['把红色矩形改成黄色',true,'原图.png'],
+    ]){
+      const marker=service.events.length;
+      service.send({type:'run',sourceMode:'files',selectedFiles:[photo],mode:'local',privateData:true,
+        config,routing:{mode:'edge',deviceOnly:true,edge:config},media:{kind:'image',fromOriginal},
+        question,parentRunId,newMediaInput:!parentRunId});
+      const finished=await service.wait('run.finished',marker,180000);
+      assert.equal(finished.payload.status,'completed',finished.payload.error);
+      await service.wait('history',marker);
+      const run=JSON.parse(await readFile(join(root,'runs',finished.runId,'run.json'),'utf8'));
+      assert.equal(run.artwork.reference,reference);
+      assert.equal(run.privateData,true);
+      assert.equal(run.traces.some(trace=>trace.kind==='model'),false);
+      const [source,art]=run.deliverables;
+      assert.equal(source.name,'原图.png');
+      assert.equal(art.name,'创意主图.png');
+      assert.equal(art.originalId,source.id);
+      originalHash??=source.hash;
+      assert.equal(source.hash,originalHash);
+      assert.notEqual(art.hash,previousHash);
+      assert.notEqual(art.hash,originalHash);
+      if(!parentRunId)await rm(photo);
+      previousHash=art.hash;
+      parentRunId=run.id;
+    }
+  });
 
 test('cloud conversation sessions survive follow-ups, retries and service restarts and differ for new chats', {timeout:20000}, async t => {
   const sessions=[],htmlBudgets=[];

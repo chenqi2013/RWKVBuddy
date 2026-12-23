@@ -2,7 +2,7 @@ import {onDevice} from './src/inference-routing.mjs';
 import {createHash} from 'node:crypto';
 import {artifact,attachImage,saveArtifact} from './src/artifact-preview.mjs';
 import {posterModels} from './src/poster-models.mjs';
-import { isVideo,probeVideo } from './src/media-creator.mjs';
+import { isVideo,probeVideo,inspectReference } from './src/media-creator.mjs';
 import { inspectAttachment } from './src/attachments.mjs';
 import readline from 'node:readline';
 import { mkdirSync, existsSync, readFileSync, copyFileSync, writeFileSync, renameSync, rmSync, lstatSync } from 'node:fs';
@@ -201,7 +201,9 @@ function processCommand(command) {
       }
       case 'attachment.inspect': {
         const reply=data=>send({type:'attachment.result',payload:{requestId:command.requestId,...data}});
-        void (isVideo(command.path)?probeVideo(command.path):inspectAttachment(command.path)).then(result=>reply(result),e=>reply({error:e.message}));
+        const inspection=command.mediaImage ? inspectReference(command.path) :
+          isVideo(command.path)?probeVideo(command.path):inspectAttachment(command.path);
+        void inspection.then(result=>reply(result),e=>reply({error:e.message}));
         break;
       }
       case 'run.rename': {

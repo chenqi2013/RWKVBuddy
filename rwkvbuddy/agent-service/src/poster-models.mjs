@@ -64,15 +64,20 @@ export function posterRequest(description, options, seed, root = imageRoot) {
 
 // Reference editing requires an encoder and an instruction-conditioned image model.
 // Poster background presets remain unchanged for ordinary product photography.
-export function artworkRequest(prompt, options, seed, root=imageRoot) {
+export function artworkRequest(prompt, options, seed, root=imageRoot, referenceSize) {
   const model=presets.find(p=>p.id==='flux');
   if(!installed(root,model))throw Error('修改主图需要本机 FLUX.2 Klein 4B 模型及编码器，请安装后重试。');
   const dir=join(root,'models');
   const size=options.posterDetail===true?1024:768;
+  const ratio=referenceSize?referenceSize.width/referenceSize.height:1;
+  if(!Number.isFinite(ratio)||ratio<1/6||ratio>6)throw Error('图片过长，请先裁剪到宽高比 1:6 至 6:1 之间。');
+  // FLUX uses a 16-pixel grid. Keep the input framing on non-square photos.
+  const width=Math.round(size*Math.min(1,ratio)/16)*16;
+  const height=Math.round(size*Math.min(1,1/ratio)/16)*16;
   const text=prompt.replace(/[<>\x00-\x1f]/g,' ').slice(0,1200);
   const args=['--diffusion-model',join(dir,model.weights),'--llm',join(dir,model.encoder),
     '--vae',join(dir,model.vae),'--backend','vulkan0','--attn-type','flash',
     '--steps','4','--cfg-scale','1','--sampling-method','euler','--ref-image','reference.png',
-    '--prompt-file','prompt.txt','-W',String(size),'-H',String(size),'-s',String(seed),'-o','art.png','-t','8'];
-  return {text,args,info:{model:model.name,modelId:model.id,width:size,height:size,seed,steps:4,backend:'Vulkan'}};
+    '--prompt-file','prompt.txt','-W',String(width),'-H',String(height),'-s',String(seed),'-o','art.png','-t','8'];
+  return {text,args,info:{model:model.name,modelId:model.id,width,height,seed,steps:4,backend:'Vulkan'}};
 }

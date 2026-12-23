@@ -495,7 +495,12 @@ class AgentController extends ChangeNotifier {
     if (_process == null || !connected) return;
     final id = 'file-${DateTime.now().microsecondsSinceEpoch}-$path';
     inspections[path] = {'requestId': id, 'state': '解析中'};
-    send({'type': 'attachment.inspect', 'requestId': id, 'path': path});
+    send({
+      'type': 'attachment.inspect',
+      'requestId': id,
+      'path': path,
+      if (mediaMode && _photo(path)) 'mediaImage': true,
+    });
     update();
   }
 
@@ -826,6 +831,17 @@ class AgentController extends ChangeNotifier {
   Json? persona;
   bool get mediaMode => !groupChat && persona?['id'] == 'hub_media_0';
   static const videoTypes = ['mp4', 'mov', 'm4v', 'webm', 'mkv'];
+  static const photoTypes = ['jpg', 'jpeg', 'png', 'webp'];
+  bool _photo(String path) =>
+      photoTypes.contains(path.split('.').last.toLowerCase());
+  bool get photoMode =>
+      mediaMode && selectedFiles.length == 1 && _photo(selectedFiles.single);
+  bool get hasPreviousPhoto =>
+      photoMode &&
+      pendingFiles.isEmpty &&
+      (run?['deliverables'] as List? ?? []).any(
+        (f) => f['name'] == '创意主图.png' && f['imported'] != true,
+      );
   bool _video(String path) =>
       videoTypes.contains(path.split('.').last.toLowerCase());
   static const defaultMedia = {
@@ -854,9 +870,20 @@ class AgentController extends ChangeNotifier {
   }
 
   void _startMedia(String question) {
-    final profile = mediaModel;
-    if (selectedFiles.length != 1 || !_video(selectedFiles.single)) {
-      error = '请先添加一个视频';
+    final image = photoMode;
+    final profile = image
+        ? const {
+            'name': 'FLUX.2 Klein 4B',
+            'model': 'FLUX.2 Klein 4B',
+            'protocol': 'native',
+            'inferenceMode': 'local',
+          }
+        : mediaModel;
+    if (!image &&
+        (selectedFiles.length != 1 || !_video(selectedFiles.single))) {
+      error = '请先添加一张图片或一个视频';
+    } else if (image && question.trim().length > 1000) {
+      error = '请将图片修改要求控制在 1000 字以内';
     } else if (profile == null) {
       error = '请在模型服务中配置支持图片的本机 Qwen4 连接（127.0.0.1 或 localhost）';
     } else {
@@ -864,9 +891,15 @@ class AgentController extends ChangeNotifier {
       error = notice = '';
       send({
         'type': 'run',
-        'mode': 'rwkv',
+        'mode': image ? 'local' : 'rwkv',
         'persona': persona,
-        'media': Json.from(mediaOptions),
+        'media': image
+            ? {
+                'kind': 'image',
+                'posterDetail': mediaOptions['posterDetail'] == true,
+                'fromOriginal': mediaOptions['fromOriginal'] == true,
+              }
+            : Json.from(mediaOptions),
         if (pendingFiles.isNotEmpty && revision == null) 'newMediaInput': true,
         'question': question.trim(),
         'privateData': true,
@@ -885,6 +918,7 @@ class AgentController extends ChangeNotifier {
         'routing': {'mode': 'edge', 'deviceOnly': true, 'edge': profile},
       });
       if (error.isEmpty) {
+        mediaOptions.remove('fromOriginal');
         inputsChanged = false;
         pendingFiles = [];
       }
@@ -1584,7 +1618,8 @@ class AgentController extends ChangeNotifier {
         latestId = payload['latestId'] ?? runId;
         otherVersions = _maps(payload['branches']);
         persona = loaded['persona'] as Json?;
-        mediaOptions = Json.from(loaded['media'] ?? defaultMedia);
+        mediaOptions = Json.from(loaded['media'] ?? defaultMedia)
+          ..remove('fromOriginal');
         privateData = loaded['privateData'] == true;
         concierge = 'off';
         useStatistics = useFolder = useMcp = false;
@@ -2124,7 +2159,7 @@ class AgentController extends ChangeNotifier {
   void setWorkspace(String value) {
     if (busy) return;
     if (mediaMode) {
-      error = '请添加单个视频文件';
+      error = '请添加一张图片或一个视频';
       update();
       return;
     }
@@ -2142,8 +2177,9 @@ class AgentController extends ChangeNotifier {
     final added = List<String>.from(paths);
     if (added.isEmpty) return;
     if (mediaMode || added.any(_video)) {
-      if (added.length != 1 || !_video(added.single)) {
-        error = '自媒体创作一次仅支持一个 MP4、MOV、M4V、WebM 或 MKV 视频';
+      if (added.length != 1 ||
+          !(_video(added.single) || _photo(added.single))) {
+        error = '请一次添加一张 JPG、PNG、WebP 图片或一个 MP4、MOV、M4V、WebM、MKV 视频';
         update();
         return;
       }
@@ -2162,6 +2198,10 @@ class AgentController extends ChangeNotifier {
         final template = agentTemplates.firstWhere((t) => t['id'] == 'media');
         persona = _maps(template['members']).single;
       }
+      if (_video(added.single) && mediaOptions['kind'] == 'image') {
+        mediaOptions = Json.from(defaultMedia);
+      }
+      mediaOptions.remove('fromOriginal');
       inspections.clear();
       selectedFiles = [];
       pendingFiles = [];

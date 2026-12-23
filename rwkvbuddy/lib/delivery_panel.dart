@@ -54,17 +54,17 @@ Future<Json?> resolveArtifact(
   return result;
 }
 
-bool isVideoReference(Json turn, Json file) =>
+bool isMediaReference(Json turn, Json file) =>
     turn['media'] != null &&
-    file['name'] == '视频原帧.png' &&
+    (file['name'] == '视频原帧.png' || file['name'] == '原图.png') &&
     file['imported'] != true;
 
 Iterable<Json> deliveryFiles(Json turn) {
   final files = (turn['deliverables'] as List? ?? []).cast<Json>();
   if (turn['media'] == null) return files;
   return files
-      .where((f) => !isVideoReference(turn, f))
-      .followedBy(files.where((f) => isVideoReference(turn, f)));
+      .where((f) => !isMediaReference(turn, f))
+      .followedBy(files.where((f) => isMediaReference(turn, f)));
 }
 
 class DeliveryPanel extends StatefulWidget {
@@ -353,7 +353,7 @@ class _PanelState extends State<DeliveryPanel> {
                                 overflow: TextOverflow.ellipsis,
                               ),
                               subtitle: Text(
-                                '${f["format"]} · V${i + 1} · ${t(isVideoReference(turn, f)
+                                '${f["format"]} · V${i + 1} · ${t(isMediaReference(turn, f)
                                     ? '仅供对照'
                                     : f['imported'] == true
                                     ? '已导入'

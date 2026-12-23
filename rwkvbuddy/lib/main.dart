@@ -372,7 +372,13 @@ class _WorkspacePageState extends State<WorkspacePage>
       if (agent.mediaMode) {
         final file = await openFile(
           acceptedTypeGroups: const [
-            XTypeGroup(label: '视频', extensions: AgentController.videoTypes),
+            XTypeGroup(
+              label: '图片或视频',
+              extensions: [
+                ...AgentController.photoTypes,
+                ...AgentController.videoTypes,
+              ],
+            ),
           ],
         );
         if (mounted && file != null) agent.addFiles([file.path]);
@@ -553,7 +559,7 @@ class _WorkspacePageState extends State<WorkspacePage>
   }
 
   Future<void> submit() async {
-    if ((prompt.text.trim().isEmpty && !agent.mediaMode) ||
+    if ((prompt.text.trim().isEmpty && (!agent.mediaMode || agent.photoMode)) ||
         !agent.connected ||
         agent.busy ||
         planning ||
@@ -894,7 +900,7 @@ class _WorkspacePageState extends State<WorkspacePage>
     );
     if (!mounted || template == null || agent.busy) return;
     agent.useTemplate(template);
-    _fillPrompt(template['starter']);
+    _fillPrompt(agent.mediaMode ? '' : template['starter']);
   }
 
   Future<void> _showTools() => showDialog<void>(
@@ -1666,54 +1672,103 @@ class _WorkspacePageState extends State<WorkspacePage>
       children: [
         TextButton.icon(
           onPressed: agent.busy ? null : chooseFiles,
-          icon: const Icon(Icons.video_file_outlined, size: 18),
-          label: Text(tr(agent.selectedFiles.isEmpty ? '添加视频' : '更换视频')),
+          icon: const Icon(Icons.perm_media_outlined, size: 18),
+          label: Text(tr(agent.selectedFiles.isEmpty ? '添加图片或视频' : '更换素材')),
         ),
-        Text(tr('画面分析与文案'), style: const TextStyle(fontSize: 12, color: muted)),
-        for (final option in const {
-          'cover': '智能封面',
-          'poster': '产品海报',
-          'clip': '自动剪辑',
-        }.entries)
+        if (agent.photoMode) ...[
+          Text(
+            tr('图生图'),
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+          ),
+          if (agent.hasPreviousPhoto)
+            DropdownButton<bool>(
+              key: const Key('photo-reference'),
+              isDense: true,
+              value: agent.mediaOptions['fromOriginal'] == true,
+              items: [
+                DropdownMenuItem(value: false, child: Text(tr('基于上一轮成图'))),
+                DropdownMenuItem(value: true, child: Text(tr('基于上传原图'))),
+              ],
+              onChanged: agent.busy
+                  ? null
+                  : (value) {
+                      agent.mediaOptions['fromOriginal'] = value == true;
+                      agent.update();
+                    },
+            ),
           FilterChip(
-            label: Text(tr(option.value), style: const TextStyle(fontSize: 12)),
+            label: Text(tr('高清重绘'), style: const TextStyle(fontSize: 12)),
             visualDensity: VisualDensity.compact,
-            selected: agent.mediaOptions[option.key] == true,
+            selected: agent.mediaOptions['posterDetail'] == true,
             onSelected: agent.busy
                 ? null
-                : (enabled) {
-                    agent.mediaOptions[option.key] = enabled;
+                : (value) {
+                    agent.mediaOptions['posterDetail'] = value;
                     agent.update();
                   },
           ),
-        if (agent.mediaOptions['poster'] == true) _posterSettings(),
-        if (agent.mediaOptions['poster'] == true ||
-            agent.mediaOptions['cover'] == true)
           Text(
-            tr('改画风或背景时使用 FLUX.2 Klein 重绘主图'),
+            tr('保留原图，可对比前后效果'),
             style: const TextStyle(fontSize: 11, color: muted),
           ),
-        if (agent.mediaOptions['clip'] == true)
-          DropdownButton<int>(
-            value: agent.mediaOptions['seconds'],
-            isDense: true,
-            items: [
-              for (final s in [6, 10, 15, 30, 60])
-                DropdownMenuItem(
-                  value: s,
-                  child: Text(
-                    '$s ${tr("秒")}',
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                ),
-            ],
-            onChanged: agent.busy
-                ? null
-                : (value) {
-                    if (value != null) agent.mediaOptions['seconds'] = value;
-                    agent.update();
-                  },
+        ] else if (agent.selectedFiles.isEmpty)
+          Text(
+            tr('图片重绘 · 视频分析与剪辑'),
+            style: const TextStyle(fontSize: 12, color: muted),
+          )
+        else ...[
+          Text(
+            tr('画面分析与文案'),
+            style: const TextStyle(fontSize: 12, color: muted),
           ),
+          for (final option in const {
+            'cover': '智能封面',
+            'poster': '产品海报',
+            'clip': '自动剪辑',
+          }.entries)
+            FilterChip(
+              label: Text(
+                tr(option.value),
+                style: const TextStyle(fontSize: 12),
+              ),
+              visualDensity: VisualDensity.compact,
+              selected: agent.mediaOptions[option.key] == true,
+              onSelected: agent.busy
+                  ? null
+                  : (enabled) {
+                      agent.mediaOptions[option.key] = enabled;
+                      agent.update();
+                    },
+            ),
+          if (agent.mediaOptions['poster'] == true) _posterSettings(),
+          if (agent.mediaOptions['poster'] == true ||
+              agent.mediaOptions['cover'] == true)
+            Text(
+              tr('改画风或背景时使用 FLUX.2 Klein 重绘主图'),
+              style: const TextStyle(fontSize: 11, color: muted),
+            ),
+          if (agent.mediaOptions['clip'] == true)
+            DropdownButton<int>(
+              value: agent.mediaOptions['seconds'],
+              isDense: true,
+              items: [
+                for (final s in [6, 10, 15, 30, 60])
+                  DropdownMenuItem(
+                    value: s,
+                    child: Text(
+                      '$s ${tr("秒")}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+              ],
+              onChanged: agent.busy
+                  ? null
+                  : (value) {
+                      if (value != null) agent.mediaOptions['seconds'] = value;
+                      agent.update();
+                    },
+            ),
+        ],
       ],
     ),
   );
@@ -1872,7 +1927,11 @@ class _WorkspacePageState extends State<WorkspacePage>
                   maxLines: home ? 5 : 3,
                   style: const TextStyle(fontSize: 14, height: 1.8),
                   decoration: InputDecoration(
-                    hintText: agent.mediaMode
+                    hintText: agent.photoMode
+                        ? tr('描述要修改的地方，例如把背景换成浅蓝色，保留主体…')
+                        : agent.mediaMode && agent.selectedFiles.isEmpty
+                        ? tr('添加图片后描述修改要求，或添加视频进行创作…')
+                        : agent.mediaMode
                         ? tr('描述创作风格或重点，留空则自动分析视频…')
                         : agent.groupChat
                         ? tr('向专家团提问，或 @成员名 单独交流…')
@@ -1907,7 +1966,12 @@ class _WorkspacePageState extends State<WorkspacePage>
                             const SizedBox(width: 6),
                             Flexible(
                               child: Text(
-                                agent.mediaMode
+                                agent.photoMode
+                                    ? tr('仅本机 · FLUX.2 Klein 4B')
+                                    : agent.mediaMode &&
+                                          agent.selectedFiles.isEmpty
+                                    ? tr('仅本机处理')
+                                    : agent.mediaMode
                                     ? '仅本机 · ${agent.mediaModel?['model'] ?? '请配置 Qwen4'}'
                                     : agent.uiLanguage == 'zh'
                                     ? agent.connectionLabel
@@ -1951,6 +2015,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                             agent.connected &&
                                 (value.text.trim().isNotEmpty ||
                                     agent.mediaMode &&
+                                        !agent.photoMode &&
                                         agent.selectedFiles.isNotEmpty)
                             ? submit
                             : null,
@@ -3056,7 +3121,7 @@ class _WorkspacePageState extends State<WorkspacePage>
               style: const TextStyle(fontSize: 12),
             ),
             subtitle: Text(
-              "${isVideoReference(turn, item) ? '${tr('仅供对照')} · ' : ''}${((item['bytes'] as num) / 1024).toStringAsFixed(1)} KB",
+              "${isMediaReference(turn, item) ? '${tr('仅供对照')} · ' : ''}${((item['bytes'] as num) / 1024).toStringAsFixed(1)} KB",
               style: const TextStyle(fontSize: 10),
             ),
             trailing: Row(
