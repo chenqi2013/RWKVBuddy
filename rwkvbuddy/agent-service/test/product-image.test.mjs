@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PNG} from 'pngjs';
-import {applyMatte,editBounds,mergeRegion} from '../src/product-image.mjs';
+import {applyMatte,completeProduct,editBounds,mergeRegion} from '../src/product-image.mjs';
 import {selectViews,boardLayout,multipleViews} from '../src/product-views.mjs';
 
 test('the product mask retains logo pixels and drops small detached edge fragments',()=>{
@@ -13,11 +13,22 @@ test('the product mask retains logo pixels and drops small detached edge fragmen
   for(let y=945;y<1024;y++)scores.fill(10,y*1024+900,y*1024+1024);
   const box=applyMatte(image,scores);
   assert.equal(box.clipped,false);
+  assert.equal(completeProduct(box,true),true);
   const pixel=(x,y)=>Array.from(image.data.subarray((y*128+x)*4,(y*128+x+1)*4));
   assert.deepEqual(pixel(64,64),[137,137,137,255]);
   assert.equal(pixel(125,125)[3],0);
   assert.equal(pixel(8,60)[3],0);
   assert.equal(applyMatte(image,scores.fill(10)),null);
+});
+
+test('detached camera and label do not qualify as a complete device even inside the frame',()=>{
+  const image=new PNG({width:128,height:128});
+  const scores=new Float32Array(1024*1024).fill(-12);
+  for(let y=100;y<560;y++)scores.fill(10,y*1024+200,y*1024+490);
+  for(let y=650;y<800;y++)scores.fill(10,y*1024+220,y*1024+700);
+  assert.equal(applyMatte(image,scores),null);
+  for(const box of [null,{fill:.48,coverage:.14,clipped:false},{fill:.92,coverage:.05,clipped:false},
+    {fill:.91,coverage:.65,clipped:true}])assert.equal(completeProduct(box,true),false);
 });
 
 test('region bounds clamp context to the image and lock every pixel outside the box',()=>{

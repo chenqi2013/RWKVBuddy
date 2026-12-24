@@ -11,8 +11,21 @@ import {artifact} from '../src/artifact-preview.mjs';
 import {createServer} from 'node:http';
 import {Provider} from '../src/provider.mjs';
 import {Pool} from '../src/runtime.mjs';
-import {imagePlan,withVisionRecovery,createMedia,isVideo,moments,cutPlan,probeVideo,inspectReference} from '../src/media-creator.mjs';
+import {imagePlan,withVisionRecovery,createMedia,isVideo,moments,cutPlan,probeVideo,inspectReference,noOverlay} from '../src/media-creator.mjs';
 import {serviceRoot} from '../src/runtime.mjs';
+
+test('reserve copy space and keep the real logo without adding new captions',()=>{
+  for(const s of ['画面预留标题和卖点文字区域，但不要自己生成文字、水印或logo。','不要自己生成文字','不加字',
+    '不要加字','保留手机的logo，预留标题区域','无字主图','no added text'])assert.ok(noOverlay(s),s);
+  for(const s of ['不要改变手机外观，标题用白色','添加标题和副标题','保留手机的logo'])assert.equal(noOverlay(s),false,s);
+});
+
+test('short product clips sample more angles without exceeding the vision input limit',()=>{
+  assert.equal(moments(7.13,true).length,7);
+  assert.equal(moments(7.13).length,4);
+  assert.equal(moments(60,true).length,10);
+  assert.deepEqual(moments(.3,true),[.15]);
+});
 
 test('photo input is local, single and validated independently of OCR',async t=>{
   const root=await mkdtemp(join(tmpdir(),'buddy-reference-'));
@@ -111,8 +124,20 @@ test('local pipeline samples a silent portrait clip, previews the original and c
     assert.equal(board.artwork.mode,'views');
     assert.match(board.warnings[0],/采用未裁切实拍帧/);
     assert.ok(board.artwork.missing.includes('顶部'));
-    assert.ok(board.artwork.views.every(v=>v.id<=4&&!v.cut));
+    assert.ok(board.artwork.views.every(v=>v.id<=moments(8,true).length&&!v.cut));
     assert.deepEqual(board.deliverables.map(d=>d.name),['视频原帧.png','产品海报.png','智能封面.png']);
+    // A failed segmentation must not turn fragments into the advertised product.
+    const intactDir=join(root,'intact');
+    await mkdir(intactDir);
+    const intact={...state,question:'手机海报，不要自己生成文字',media:{editMode:'product',cover:true,poster:true},deliverables:[],warnings:[]};
+    await createMedia({state:intact,router:viewRouter,command:{},directory:intactDir,
+      signal:new AbortController().signal,event:()=>{},trace:async(_r,_k,name,_i,op)=>{
+        if(name.startsWith('核对产品轮廓'))return {box:null,checked:5};
+        return op(()=>{});
+      }});
+    assert.equal(intact.status,'completed',intact.error);
+    assert.match(intact.answer,/保留原始画面/);
+    assert.deepEqual(intact.deliverables.map(d=>d.name),['视频原帧.png','智能封面.png','产品海报.png']);
     // Simulate a failed local image engine after the cover has already been published.
     const partialDirectory=join(root,'retry');
     await mkdir(partialDirectory);

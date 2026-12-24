@@ -1,10 +1,13 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {artworkBytes} from './artifact-preview.mjs';
-import {imageRoot, posterRequest, posterModels, artworkRequest, textImageRequest} from './poster-models.mjs';
-import {cutoutModel,editBounds,insertPatch} from './product-image.mjs';
+import {imageRoot, posterRequest, posterModels, artworkRequest, textImageRequest,studioModels} from './poster-models.mjs';
+import {planMedia,inspectResult,bestCandidate,qualitySummary} from './media-quality.mjs';
+import {autoEdit} from './video-edit.mjs';
+import {cutoutModel,editBounds,insertPatch,completeProduct} from './product-image.mjs';
 import {selectViews,multipleViews,boardLayout} from './product-views.mjs';
 import {createStudio,presenterRequest,presenterPrompt} from './commercial-studio.mjs';
+import {planTextImage,retryModel} from './image-planner.mjs';
 import {basename, dirname, extname, join, resolve} from 'node:path';
 import {existsSync} from 'node:fs';
 import {copyFile, lstat, mkdir, open, readFile, rename, rm, writeFile} from 'node:fs/promises';
@@ -79,9 +82,14 @@ export async function probeVideo(file,signal){
     height:rotated?video.width:video.height,audio:streams.some(s=>s.codec_type==='audio')};
 }
 
-export function moments(duration){
-  const count=Math.min(10,Math.max(1,Math.ceil(duration/2)));
+export function moments(duration,product=false){
+  // A short handheld product shot can go from full view to clipped in a second.
+  const count=Math.min(10,Math.max(1,product?Math.round(duration):Math.ceil(duration/2)));
   return Array.from({length:count},(_,i)=>Number(((i+.5)*duration/count).toFixed(3)));
+}
+
+export function noOverlay(question){
+  return /(?:不(?:要|用|需|加|添加|生成|显示|出现|含)|禁止|无|去除|去掉|取消|别)[^，。；,;\n]{0,10}(?:文字|文案|标题|字幕|字样|加字|写字|任何字)|不加字|无字|(?:预留|留出).{0,9}(?:标题|文案|文字).{0,6}(?:空间|区域|位置|留白)|no (?:added )?(?:text|typography|captions?)|text[- ]free/i.test(question);
 }
 
 // Pick non-overlapping intervals around the most informative frames, then restore chronological order.
@@ -203,7 +211,7 @@ async function understand(run,file,work,times){
   const images=await Promise.all(frames.times.map(async(_,i)=>
     'data:image/jpeg;base64,'+(await readFile(join(work,i+'.jpg'))).toString('base64')));
   const parent=run.command.mediaParent;
-  const protect=state.media.editMode==='product';
+  const protect=(state.creation?.mode??state.media.editMode)==='product';
   const gallery=protect && multipleViews(state.question);
   const previous=protect||resetArtwork.test(state.question)?null:parent?.artwork;
   const history=state.context?.turns?.slice(-6).map(t=>t.question)||[];
@@ -223,7 +231,8 @@ async function understand(run,file,work,times){
     '严格只返回 JSON 对象，结构为 {'+(gallery?'"views":[{"frame":1,"view":"正面","clear":true,"whole":true}],':'')+
       '"summary":"主要内容及镜头变化","title":"标题不超过10字","tagline":"副标题不超过20字","cover":1,"ranked":[1,2,3],"background":"具体描述颜色、材质、光线和氛围","caption":"可发布的社媒短文案"}。',
     ...(protect?[
-      '产品保真。cover 优先主体完整、无遮挡、清晰的帧。不要把手指当成产品。不得承诺展示未看到的角度。禁止编造品牌、规格和视角。原机身的标识始终保留，不额外添加标识。',
+      '产品保真。cover 和 ranked 优先产品完整入镜、四边都有余量、无遮挡、标识清楚的全景，排除任何边缘被画面切断的特写。不要把手指当成产品。不得承诺展示未看到的角度。禁止编造品牌、规格和视角。原机身的标识始终保留，不额外添加标识。',
+      'background 描述用户期望的新背景，保留风格和配色，根据实拍高光和投影匹配主光方向、色温和明暗。不要照抄视频里的办公桌、杂物或拍摄环境。',
       ...(gallery?['必须添加 views 数组，逐帧标注，每帧一项，结构为 {"frame":1,"view":"正面","clear":true,"whole":true}。view 只选正面、背面、左侧、右侧、顶部、底部、侧面、细节、未知。无法确认左右时写侧面。特写和局部写细节。clear 表示对焦清楚，whole 只在产品完整且没有手指遮挡时为 true。按实物判断，不能为了凑齐六面而猜测。']:[])
     ]:[
     '同时在 JSON 中添加 editImage 布尔值、editPrompt 及 style 字符串。用户要求修改图片、背景、物体颜色、视觉风格或生成风格化图片时 editImage=true。仅要求分析视频、剪辑、制作普通封面海报或改文案时为 false。',
@@ -247,7 +256,8 @@ async function understand(run,file,work,times){
   const summary=clean(result?.summary,900);
   if(!summary)throw Error('未获得有效的视频分析，请重试或检查视觉模型');
   const ranked=Array.isArray(result.ranked)?result.ranked.map(Number).filter(valid):[];
-  const art=protect?{mode:'frame'}:imagePlan(state.question,result,previous,history);
+  const forceEdit=state.creation?.automatic&&state.creation.mode==='free';
+  const art=protect?{mode:'frame'}:imagePlan(state.question,forceEdit?{...result,editImage:true}:result,previous,history);
   const cover=art.mode==='redraw'&&valid(previous?.cover)?previous.cover:
     valid(Number(result.cover))?Number(result.cover):ranked[0]||Math.ceil(times.length/2);
   const copy=(field,max)=>{
@@ -262,19 +272,20 @@ async function understand(run,file,work,times){
     await ff(work,signal,'-start_number','0','-i','%d.jpg','-frames:v',String(times.length),'-vf','scale=32:32:flags=area','-pix_fmt','gray','-f','rawvideo','frames.gray');
     views=selectViews(state.question,times,result.views,[cover,...ranked],await readFile(join(work,'frames.gray')));
   }
-  return {summary,ranked,cover,art,views,protect,title:copy('title',12)||'精彩瞬间',tagline:copy('tagline',22),
+  return {summary,ranked,cover,art,views,protect,clean:noOverlay(state.question),title:copy('title',12)||'精彩瞬间',tagline:copy('tagline',22),
     caption:clean(result.caption,500),background:clean(result.background,350)};
 }
 
-async function clip(work,signal,file,segments,audio){
+async function clip(work,signal,file,segments,audio,captions=false){
   const inputs=[],filters=[],pairs=[];
   for(const [i,{start,end}] of segments.entries()){
-    inputs.push(...localInput,'-ss',String(start),'-t',(end-start).toFixed(3),'-i',resolve(file));
+    inputs.push(...localInput,'-threads','2','-ss',String(start),'-t',(end-start).toFixed(3),'-i',resolve(file));
     filters.push('['+i+':V:0]setpts=PTS-STARTPTS,scale=min(iw\\,1920):min(ih\\,1920):force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1:flags=lanczos,fps=30[v'+i+']');
-    if(audio)filters.push('['+i+':a:0]aresample=48000,asetpts=PTS-STARTPTS[a'+i+']');
+    if(audio)filters.push('['+i+':a:0]aresample=48000,asetpts=PTS-STARTPTS,apad,atrim=duration='+(end-start).toFixed(3)+'[a'+i+']');
     pairs.push('[v'+i+']'+(audio?'[a'+i+']':''));
   }
-  filters.push(pairs.join('')+'concat=n='+segments.length+':v=1:a='+(audio?'1[v][a]':'0[v]'));
+  filters.push(pairs.join('')+'concat=n='+segments.length+':v=1:a='+(audio?'1':'0')+(captions?'[raw]':'[v]')+(audio?'[a]':''));
+  if(captions)filters.push("[raw]subtitles=clip.srt:force_style='FontName=Microsoft YaHei,FontSize=15,Outline=1,Shadow=0,MarginV=18'[v]");
   await ff(work,signal,...inputs,'-filter_complex',filters.join(';'),'-map','[v]',
     ...(audio?['-map','[a]','-c:a','aac','-b:a','160k']:[]),'-c:v','libx264','-preset','veryfast','-crf','19',
     '-pix_fmt','yuv420p','-movflags','+faststart','-map_metadata','-1','clip.mp4');
@@ -329,20 +340,57 @@ async function generateImage(work,signal,{text,args,info}) {
 
 async function createTextImage(run,work,publish){
   const {state,signal}=run;
-  const seed=Number.parseInt(randomUUID().slice(0,7),16);
-  const request=textImageRequest(state.question,state.media,seed);
-  state.template=run.command.responseLanguage==='en'?'Text to image':'文生图';
+  const en=run.command.responseLanguage==='en';
+  state.template=en?'Text to image':'文生图';
   run.event('plan.created',{template:state.template,fileCount:0});
-  const info=await run.trace(null,'tool',state.template+' · '+request.info.model,request.info,
-    ()=>generateImage(work,signal,request));
-  await publish('art.png','生成图片.png');
-  state.artwork={mode:'text',...info};
-  state.answer=state.template+' · '+info.model+' · '+info.width+' × '+info.height;
+  const installed=posterModels();
+  const plan=await planTextImage(run,installed);
+  if(!plan)return;
+  const variants=plan.variants;
+  const info=await bestCandidate(run,work,{
+    files:['art.png'],retry:state.media.optimizePrompt!==false,
+    render:repair=>{
+      const prompt=plan.prompt+(repair?'。'+repair+(variants?'。仅画产品主图，无文字或卡片。':''):'');
+      const posterModel=repair?retryModel(plan,state.media.posterModel,installed):plan.model;
+      const request=textImageRequest(prompt,{...state.media,posterModel},Number.parseInt(randomUUID().slice(0,7),16));
+      return run.trace(null,'tool',state.template+' · '+request.info.model,request.info,()=>generateImage(work,signal,request));
+    },
+    review:()=>inspectResult(run,work,ff,{images:['art.png'],unbranded:plan.unbranded,question:variants?plan.prompt:undefined,
+      guide:variants?'只检查无字产品主图，文字和卡片将另行排版。':''})
+  });
+  state.artwork={mode:'text',...info,kind:plan.kind,optimized:plan.optimized};
+  if(variants){
+    await run.trace(null,'tool',en?'Typeset posters':'海报文字与卡片排版',{languages:variants.map(v=>v.lang)},async()=>{
+      await writeFile(join(work,'layout.json'),JSON.stringify({variants}));
+      const shell=join(process.env.SystemRoot||'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+      await exec(shell,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(serviceRoot,'src','poster-layout.ps1')],
+        {cwd:work,signal,timeout:90000,windowsHide:true});
+      if(variants.length>1)await publish('sheet.png','多语言海报合集.png');
+      for(const [i,v] of variants.entries())await publish('poster-'+i+'.png','宣传海报-'+v.label+'.png');
+      return {count:variants.length};
+    });
+  }
+  await publish('art.png',variants?'海报主图.png':'生成图片.png');
+  const scale=variants?2:1;
+  state.answer=[state.template+' · '+info.model+' · '+info.width*scale+' × '+info.height*scale,
+    plan.optimized?(en?'Prompt optimized locally.':'已在本机优化画面描述。'):'',
+    variants?(en?'Poster text typeset separately. Product specifications and currency are unchanged.':
+      '已单独排版'+variants.map(v=>v.label).join('、')+'海报。售价与配置沿用原文，未换算货币。'):'',
+    ...state.warnings].filter(Boolean).join('\n\n');
   run.event('analysis.completed',{answer:state.answer});
   state.status='completed';
 }
 
 async function compose(work,signal,plan,poster,vertical) {
+  if(plan.clean){
+    const [w,h]=poster?[1080,1440]:vertical?[720,1280]:[1280,720];
+    const input=plan.art.mode==='redraw'?'art.png':'still.png';
+    await ff(work,signal,'-i',input,'-filter_complex',
+      '[0:v]split[full][front];[full]scale='+w+':'+h+':force_original_aspect_ratio=increase,crop='+w+':'+h+',gblur=sigma=60[bg];'+
+      '[front]scale='+w+':'+h+':force_original_aspect_ratio=decrease:flags=lanczos[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2:format=rgb',
+      '-frames:v','1',poster?'poster.png':'cover.png');
+    return;
+  }
   const font=join(process.env.WINDIR||'C:/Windows','Fonts','msyhbd.ttc');
   if(!existsSync(font))throw Error('未找到微软雅黑字体');
   const fontPath=font.replaceAll('\\','/').replace(':','\\:');
@@ -384,7 +432,7 @@ async function makeBoard(run,work,file,plan,vertical,publish){
   const en=run.command.responseLanguage==='en';
   const font=join(process.env.WINDIR||'C:/Windows','Fonts','msyhbd.ttc').replaceAll('\\','/').replace(':','\\:');
   const title=en?'Product views':'实拍视角';
-  const cleanLayout=/(?:不(?:要|生成|加|添加)|无|去除).{0,6}(?:文字|文案|标题|字样)|no (?:added )?(?:text|typography)/i.test(state.question);
+  const cleanLayout=plan.clean;
   const labels={'正面':'Front','背面':'Back','顶部':'Top','底部':'Bottom','左侧':'Left','右侧':'Right','侧面':'Side','细节':'Detail','未知':'Frame'};
   const shots=await run.trace(null,'tool','提取多角度实拍画面',{picked},async()=>{
     const images=[];
@@ -441,17 +489,48 @@ async function cutProducts(work,signal,files){
   return JSON.parse(stdout);
 }
 
-async function productPhoto(run,work,source,description,video=false){
+const flatProduct=s=>/手机|平板|smartphone|tablet|iphone|手机壳/i.test(s);
+
+// Validate before publishing the source so preview, cover and poster use the same frame.
+async function chooseProductFrame(run,work,file,plan,times){
+  const {signal,state}=run;
+  const flat=flatProduct(state.question+' '+plan.summary);
+  const ids=[...new Set([plan.cover,...plan.ranked,...times.map((_,i)=>i+1)])].slice(0,5);
+  const names=ids.map(id=>'candidate-'+id+'.png');
+  return run.trace(null,'tool','核对产品轮廓并选择完整画面',{times:ids.map(id=>times[id-1])},async()=>{
+    for(const [i,id] of ids.entries()){
+      await ff(work,signal,...frameArgs(file,times[id-1]),'-vf','scale=iw:ih:reset_sar=1',names[i]);
+    }
+    const boxes=await cutProducts(work,signal,[flat?'--first-device':'--first-product',...names]);
+    const index=boxes.findIndex(box=>completeProduct(box,flat));
+    if(index<0)return {checked:boxes.length,box:null};
+    await rename(join(work,names[index]),join(work,'still.png'));
+    await rename(join(work,'cut-'+names[index]),join(work,'cut-reference.png'));
+    return {cover:ids[index],time:times[ids[index]-1],checked:boxes.length,box:boxes[index]};
+  });
+}
+
+async function cleanProduct(work,signal,box,w,h,out){
+  // Fit the real silhouette on a single full-bleed background. Leave clear
+  // space above and below for later typesetting; no captions or inset frame.
+  const scale=Math.min(w*.78/box.width,h*.69/box.height);
+  const width=Math.round(box.width*scale),height=Math.round(box.height*scale);
+  const x=Math.round((w-width)/2),y=Math.round((h-height)*.58);
+  const blur=Math.round(w*.024);
+  await ff(work,signal,'-i','background.png','-i','cut-reference.png','-filter_complex',
+    '[0:v]scale='+w+':'+h+':force_original_aspect_ratio=increase,crop='+w+':'+h+',format=rgb24[bg];'+
+    '[1:v]format=rgba,crop='+[box.width,box.height,box.left,box.top].join(':')+',scale='+width+':'+height+':flags=lanczos,split[fg][mask];'+
+    '[mask]pad='+w+':'+h+':'+x+':'+(y+blur)+':color=black@0,colorchannelmixer=rr=0:gg=0:bb=0:aa=0.29,gblur=sigma='+blur+'[shadow];'+
+    '[bg][shadow]overlay=format=rgb[lit];[lit][fg]overlay='+x+':'+y+':format=rgb,format=rgb24','-frames:v','1',out);
+}
+
+async function productPhoto(run,work,source,description,prepared){
   const {state,signal}=run;
-  const [box]=await run.trace(null,'tool','识别并保护实拍主体 · BiRefNet',source,
+  const [box]=prepared?[prepared]:await run.trace(null,'tool','识别并保护实拍主体 · BiRefNet',source,
     ()=>cutProducts(work,signal,['reference.png']));
-  if(video&&(!box||box.clipped)){
-    state.warnings.push('主体轮廓不完整，海报将保留整张实拍帧。');
-    return null;
-  }
-  if(!box)throw Error('未可靠识别产品轮廓，已停止合成。请换用主体清晰的图片或使用局部修改。');
+  if(!box||(!prepared&&flatProduct(state.question)&&!completeProduct(box,true)))throw Error('未可靠识别产品轮廓，已停止合成。请换用主体清晰的图片或使用局部修改。');
   const info=await run.trace(null,'tool','只生成环境背景',{},()=>
-    background(work,signal,{background:description},{...state.media,posterModel:state.media.posterModel||(video?'auto':'flux')}));
+    background(work,signal,{background:description},{...state.media,posterModel:state.media.posterModel||(prepared?'auto':'flux')}));
   const {width:w,height:h}=source;
   await run.trace(null,'tool','合成实拍主体与背景',{width:w,height:h},async()=>{
     const blur=Math.max(1,Math.round(Math.min(w,h)/60));
@@ -480,7 +559,7 @@ async function regionPhoto(run,work,source,edit){
   });
 }
 
-async function editPhoto(run,work,file,publish,scene){
+async function editPhoto(run,work,file,publish,scene,studio){
   const {state,signal}=run;
   state.template=run.command.responseLanguage==='en'?'Image editing':'图生图';
   run.event('plan.created',{template:state.template,fileCount:1});
@@ -503,20 +582,32 @@ async function editPhoto(run,work,file,publish,scene){
     await writeFile(join(work,'reference.png'),bytes);
     return {reference,width:bytes.readUInt32BE(16),height:bytes.readUInt32BE(20)};
   });
-  const mode=state.media.editMode??'free';
+  const strategy=await planMedia(run,work,ff,{video:false,reference:'reference.png',scene,studio:!!studio&&!previous});
+  const mode=strategy.mode;
+  if(mode==='studio')return studio();
   if(!['product','region','free'].includes(mode))throw Error('无效的图片编辑模式');
-  const info=mode==='product'&&!scene?await productPhoto(run,work,source,edit):
-    mode==='region'?await regionPhoto(run,work,source,edit):
-    await run.trace(null,'tool','图生图 · FLUX.2 Klein 4B',source,async()=>{
-    const prompt=scene?presenterPrompt(scene,{}):'Edit the reference image according to this instruction: '+edit+
-      '\nPreserve the original subject, framing and all details not requested to change. No extra text or watermark.';
-    return renderArtwork(run,work,prompt,state.media,await readFile(join(work,'reference.png')),scene?{width:3,height:4}:source);
+  const keep=mode==='product'&&!scene;
+  const info=await bestCandidate(run,work,{
+    files:['art.png'],
+    render:async repair=>{
+      const fix=repair?' '+repair:'';
+      if(keep)return productPhoto(run,work,source,(strategy.background||edit)+fix);
+      const action=(strategy.edit||edit)+fix;
+      if(mode==='region')return regionPhoto(run,work,source,action);
+      return run.trace(null,'tool','图生图 · FLUX.2 Klein 4B',source,async()=>{
+        const prompt=scene?presenterPrompt(scene,{})+fix:'Edit the reference image according to this instruction: '+action+
+          '\nPreserve the original subject, framing and all details not requested to change. No extra text or watermark.';
+        return renderArtwork(run,work,prompt,state.media,await readFile(join(work,'reference.png')),scene?{width:3,height:4}:source);
+      });
+    },
+    review:()=>inspectResult(run,work,ff,{reference:'reference.png',images:['art.png'],
+      guide:keep?'原主体必须保持不变，修正建议仅针对背景和光影，不改动产品结构。':mode==='region'?'只检查用户要求的局部修改。':''})
   });
   const original=await publish('still.png','原图.png');
   await publish('art.png','创意主图.png',original.id);
   state.artwork={mode:'redraw',editMode:mode,sourceRun:parent?.id||run.id,reference,...(scene?{presenter:true}: {})};
   const en=run.command.responseLanguage==='en';
-  const note=scene?(en?'Created a presenter scene. Check the gesture, product and logo manually.':'已按人物手持要求重绘场景。单图模式未自动复核，请对照检查手势、产品结构和 Logo。'):
+  const note=scene?(en?'Created a presenter scene. Check the gesture, product and logo manually.':'已按人物手持要求重绘场景。请对照检查手势、产品结构和 Logo。'):
     mode==='product'?(en?'Generated the background only. Check the subject edges.':'仅生成背景，主体来自实拍图。请对照检查轮廓与遮挡。'):
     mode==='region'?(en?'Edited only the selected area.':'仅合成框选范围内的改动，框外沿用参考图像素。'):'';
   state.answer=(en?(previous?'Edited the previous result.':'Edited your original image.'):
@@ -537,7 +628,7 @@ export async function createMedia(run){
   }else if(state.sourceMode!=='files'||!state.selectedFiles?.length||(!studio&&state.selectedFiles.length!==1))throw Error('请一次选择一张图片或一个视频');
   state.privateData=true;
   const [file]=state.selectedFiles??[];
-  const options=state.media;
+  const options={...state.media};
   const work=join(run.directory,'media-work'),outputs=join(run.directory,'outputs');
   await mkdir(work);
   try{
@@ -555,28 +646,50 @@ export async function createMedia(run){
     };
     if(textOnly)return await createTextImage(run,work,publish);
     const scene=presenterRequest(state.question);
-    const presenterVideo=scene&&isVideo(file)&&options.editMode==='product'&&(options.poster||options.cover);
-    if(studio||presenterVideo)return await createStudio(run,work,{ff,frameArgs,inspectReference,probeVideo,isVideo,publish,invoke,cutPlan,clip,withVisionRecovery,
+    const editVideo=(path,info,seconds,times,ranked)=>autoEdit(run,work,resolve(path),info,seconds,
+      {ff,frameArgs,localInput,clip,publish,fallback:()=>cutPlan(info.duration,seconds,times,ranked)});
+    const makeStudio=()=>createStudio(run,work,{ff,frameArgs,inspectReference,probeVideo,isVideo,publish,invoke,editVideo,withVisionRecovery,
       cutProducts:existsSync(cutoutModel)?cutProducts:null},scene);
+    if(studio)return await makeStudio();
+    const canRetouch=router.edge?.protocol==='chat'&&router.edge.supportsVision!==false&&studioModels().length>0;
     if(imageFormat(file)){
-      await editPhoto(run,work,file,publish,options.editMode==='region'?null:scene);
+      await editPhoto(run,work,file,publish,options.editMode==='region'?null:scene,canRetouch?makeStudio:null);
       return;
+    }
+    if(options.poster||options.cover){
+      if(options.editMode==='auto'){
+        const strategy=await planMedia(run,work,ff,{video:true,scene,studio:canRetouch});
+        options.editMode=strategy.mode;
+      }
+      if(options.editMode==='studio'||(scene&&options.editMode==='product'))return await makeStudio();
     }
     const seconds=Number(options.seconds??15);
     if(!Number.isInteger(seconds)||seconds<5||seconds>60)throw Error('剪辑时长需在 5 到 60 秒之间');
     const info=await run.trace(null,'tool','读取视频信息',{},()=>probeVideo(file,signal));
-    const times=moments(info.duration);
+    const times=moments(info.duration,options.editMode==='product'&&options.poster);
     const plan=await understand(run,file,work,times);
     const gallery=plan.views && (options.cover||options.poster);
     const edit=plan.art.mode==='redraw' && (options.cover||options.poster);
+    const protectedPoster=plan.protect&&!gallery&&options.poster;
+    let selectedFrame;
+    if(protectedPoster&&existsSync(cutoutModel)){
+      try{
+        selectedFrame=await chooseProductFrame(run,work,file,plan,times);
+        if(selectedFrame.box)plan.cover=selectedFrame.cover;
+      }catch(error){
+        checkAbort(signal);
+        (state.warnings??=[]).push('轮廓检测失败，保留原始画面。'+error.message.slice(0,120));
+      }
+    }
+    const matte=selectedFrame?.box;
+    const fullBleed=plan.clean&&matte;
     const copy={title:plan.title,tagline:plan.tagline,cover:plan.cover};
     if(!edit)state.artwork={mode:'frame',...copy};
     const t=times[plan.cover-1];
-    const segments=cutPlan(info.duration,seconds,times,plan.ranked);
     const en=run.command.responseLanguage==='en';
     const answer=['## '+plan.title,plan.summary,plan.caption?(en?'**Social copy**\n\n':'**发布文案**\n\n')+plan.caption:'',
-      en?`Video length ${info.duration.toFixed(1)} s. Analyzed ${times.length} frames sampled over time. Audio was not transcribed.`:
-      '视频时长 '+info.duration.toFixed(1)+' 秒，按时间抽取 '+times.length+' 帧分析，未转写音频。'];
+      en?'Video length '+info.duration.toFixed(1)+' s. Analyzed '+times.length+' preview frames.':
+      '视频时长 '+info.duration.toFixed(1)+' 秒，抽取 '+times.length+' 帧用于画面分析。'];
     if(gallery){
       const points=plan.views.picked.map(v=>(en||v.view==='未知'?'':v.view+' ')+v.time.toFixed(2)+' s').join(' · ');
       const missing=plan.views.missing;
@@ -593,11 +706,9 @@ export async function createMedia(run){
         (en?'**Image edit** · FLUX.2 Klein 4B · AI redrawing may change product details.':'**主图修改** · FLUX.2 Klein 4B · AI 重绘可能改变产品细节，请与原帧对照。'));
     }
     else if(options.cover||options.poster)answer.push(en?`Selected the frame at ${t} s as the main image.`:'选用第 '+t+' 秒画面作为主图。');
-    if(options.clip)answer.push(en?'**Edit plan** · '+Math.min(info.duration,seconds).toFixed(1)+' s'+
-      (info.audio?' · Original audio':' · No audio')+(info.duration<=seconds?' · Full video retained':''):
-      '**剪辑计划** · '+Math.min(info.duration,seconds).toFixed(1)+' 秒'+
-      (info.audio?' · 保留原声':' · 无音轨')+(info.duration<=seconds?' · 素材较短，保留全片':''),
-      [en?'| Clip | Start (s) | End (s) |':'| 片段 | 开始（秒） | 结束（秒） |','|---|---:|---:|',...segments.map(({start,end},i)=>'| '+(i+1)+' | '+start.toFixed(2)+' | '+end.toFixed(2)+' |')].join('\n'));
+    if(protectedPoster&&!matte)answer.push(en?'No intact cutout found. Original frame retained.':'未能可靠分离完整主体，海报保留原始画面，未替换背景。');
+    if(matte&&selectedFrame.checked>1)answer.push(en?'Skipped an incomplete cutout and selected another frame.':'已跳过轮廓不完整的画面，改用其他实拍帧。');
+    if(options.clip)answer.push(en?'Preparing the edit…':'正在分析镜头并编排剪辑…');
     state.answer=answer.filter(Boolean).join('\n\n');
     run.event('analysis.completed',{answer:state.answer});
     const attempt=async(name,operation)=>{
@@ -612,7 +723,7 @@ export async function createMedia(run){
       const parent=run.command.mediaParent;
       if(edit && parent?.deliverables.some(f=>f.name==='视频原帧.png')){
         await writeFile(join(work,'still.png'),artworkBytes(dirname(run.directory),parent,'视频原帧.png'));
-      }else{
+      }else if(!matte){
         await ff(work,signal,...frameArgs(file,t),'-vf','scale=iw:ih:reset_sar=1','still.png');
       }
       original=await publish('still.png','视频原帧.png');
@@ -620,21 +731,31 @@ export async function createMedia(run){
     });
     let artwork;
     if(edit&&original)await attempt(plan.art.reuse?'沿用上轮主图':'重绘主图 · FLUX.2 Klein 4B',async()=>{
-      const generation=await redraw(run,work,plan,options);
+      const generation=await bestCandidate(run,work,{
+        files:['art.png'],retry:!plan.art.reuse,
+        render:repair=>redraw(run,work,{...plan,art:{...plan.art,prompt:plan.art.prompt+' '+repair}},options),
+        review:()=>inspectResult(run,work,ff,{reference:'reference.png',images:['art.png'],guide:'仅检查创意主图，标题与文案后续排版。'})
+      });
       artwork=await publish('art.png','创意主图.png',original.id);
       state.artwork={...plan.art,...copy,sourceRun:run.command.mediaParent?.id||run.id};
       return generation;
     });
     if(gallery)await attempt('多角度实拍排版',()=>makeBoard(run,work,file,plan,info.height>info.width,publish));
-    if(!gallery&&options.cover&&original&&(!edit||artwork))await attempt('智能封面',async()=>{
+    if(!gallery&&!fullBleed&&options.cover&&original&&(!edit||artwork))await attempt('智能封面',async()=>{
       await compose(work,signal,plan,false,info.height>info.width);
       return publish('cover.png','智能封面.png',original.id);
     });
-    if(options.clip)await attempt('自动剪辑',async()=>{
-      const result=await clip(work,signal,file,segments,info.audio);
-      await publish('clip.mp4','精彩剪辑.mp4');
-      return result;
-    });
+    if(options.clip){
+      try{
+        answer[answer.length-1]=await editVideo(file,info,seconds,times,plan.ranked);
+      }catch(e){
+        checkAbort(signal);
+        (state.failedFiles??=[]).push({name:'自动剪辑',error:e.message});
+        answer[answer.length-1]=en?'Video editing failed.':'自动剪辑未完成。';
+      }
+      state.answer=answer.filter(Boolean).join('\n\n');
+      run.event('analysis.completed',{answer:state.answer});
+    }
     if(!gallery&&options.poster&&artwork){
       await attempt('产品海报 · 主图排版',async()=>{
         await compose(work,signal,plan,true,false);
@@ -643,26 +764,64 @@ export async function createMedia(run){
     }else if(!gallery&&options.poster&&original&&!edit){
       const selected=posterModels().find(p=>!options.posterModel||options.posterModel==='auto'||p.id===options.posterModel);
       await attempt('产品海报 · '+(selected?.name??'检查本机模型'),async()=>{
-        if(plan.protect && existsSync(cutoutModel)){
-          await copyFile(join(work,'still.png'),join(work,'reference.png'));
-          const bytes=await readFile(join(work,'reference.png'));
+        if(matte){
+          const bytes=await readFile(join(work,'still.png'));
           const source={width:bytes.readUInt32BE(16),height:bytes.readUInt32BE(20)};
-          if(await productPhoto(run,work,source,plan.background,true)){
-            await publish('art.png','创意主图.png',original.id);
-            await compose(work,signal,{...plan,art:{mode:'redraw'}},true,false);
-            return publish('poster.png','产品海报.png',original.id);
-          }
+          await bestCandidate(run,work,{
+            files:fullBleed?['poster.png','background.png']:['poster.png','art.png'],
+            render:async repair=>{
+              const description=plan.background+(repair?'。'+repair:'');
+              if(fullBleed){
+                const seamless=/展台|底座|台面|桌面|阶梯|pedestal|tabletop/i.test(state.question)?'':
+                  '。无缝弧形摄影棚，顶部到底部连续柔和过渡，没有展台、桌子、道具和水平分界线。';
+                const result=await background(work,signal,{background:description+seamless},options);
+                await cleanProduct(work,signal,matte,1080,1440,'poster.png');
+                return result;
+              }
+              const result=await productPhoto(run,work,source,description,matte);
+              await compose(work,signal,{...plan,art:{mode:'redraw'}},true,false);
+              return result;
+            },
+            review:()=>inspectResult(run,work,ff,{reference:'still.png',images:['poster.png'],
+              guide:'只替换了背景，必须保留原实拍产品。修正建议只描述所需纯背景和光照，禁止加入产品或文字。'})
+          });
+          if(!fullBleed)await publish('art.png','创意主图.png',original.id);
+          return publish('poster.png','产品海报.png',original.id);
         }
-        const generation=await background(work,signal,plan,options);
-        await compose(work,signal,plan,true,false);
+        const generation=await bestCandidate(run,work,{
+          files:['poster.png'],retry:!plan.clean,
+          render:async repair=>{
+            const result=plan.clean?{originalFrame:true}:await background(work,signal,{background:plan.background+' '+repair},options);
+            await compose(work,signal,plan,true,false);
+            return result;
+          },
+          review:()=>inspectResult(run,work,ff,{reference:'still.png',images:['poster.png'],guide:'保留原画面，不补画产品。'})
+        });
         await publish('poster.png','产品海报.png',original.id);
         return generation;
       });
+    }
+    if(fullBleed&&options.cover&&original)await attempt('智能封面',async()=>{
+      if(state.deliverables.some(f=>f.name==='产品海报.png')){
+        const vertical=info.height>info.width;
+        await cleanProduct(work,signal,matte,vertical?720:1280,vertical?1280:720,'cover.png');
+      }else await compose(work,signal,plan,false,info.height>info.width);
+      return publish('cover.png','智能封面.png',original.id);
+    });
+    if(!state.quality&&(options.poster||options.cover)){
+      const output=state.deliverables.find(f=>f.name==='产品海报.png')??state.deliverables.find(f=>f.name==='智能封面.png');
+      if(output)await bestCandidate(run,work,{files:[],retry:false,render:async()=>null,
+        review:()=>inspectResult(run,work,ff,{images:[resolve(output.path)],guide:'实拍排版，只检查现有画面，不要求补画缺失的角度。'})});
     }
     checkAbort(signal);
     state.status=state.failedFiles?.length?'partial':'completed';
     if(state.failedFiles?.length)state.error=state.failedFiles.map(f=>f.name+'未完成，'+f.error).join('\n');
   } finally {
     await rm(work,{recursive:true,force:true,maxRetries:3});
+    const summary=qualitySummary(run);
+    if(summary&&['completed','partial'].includes(state.status)){
+      state.answer+='\n\n'+summary;
+      run.event('analysis.completed',{answer:state.answer});
+    }
   }
 }

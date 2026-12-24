@@ -57,6 +57,7 @@ function normalize(image){
 // Only discard small, detached edge fragments when one subject clearly dominates.
 function trimEdges(mask,solid){
   const queue=new Int32Array(mask.length),visited=new Uint8Array(mask.length);
+  let retained=0,largest=0;
   for(let i=0;i<mask.length;i++){
     if(visited[i]||mask[i]===0)continue;
     let n=1,edge=false;
@@ -68,8 +69,14 @@ function trimEdges(mask,solid){
         if(!visited[v]&&mask[v]>0){visited[v]=1;queue[n++]=v;}
       }
     }
-    if(edge&&n<solid*.18)for(let j=0;j<n;j++)mask[queue[j]]=0;
+    if(edge&&n<solid*.18){
+      for(let j=0;j<n;j++)mask[queue[j]]=0;
+    }else{
+      retained+=n;
+      largest=Math.max(largest,n);
+    }
   }
+  return largest/Math.max(1,retained);
 }
 
 export function applyMatte(image,scores){
@@ -83,8 +90,8 @@ export function applyMatte(image,scores){
   }
   // A blank or ambiguous matte must never trigger whole-object regeneration.
   if(solid<mask.length*.01||solid>mask.length*.98)return null;
-  trimEdges(mask,solid);
-  let left=w,top=h,right=-1,bottom=-1;
+  const connected=trimEdges(mask,solid);
+  let left=w,top=h,right=-1,bottom=-1,area=0;
   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
     const u=clamp((x+.5)*side/w-.5,0,side-1),v=clamp((y+.5)*side/h-.5,0,side-1);
     const l=Math.floor(u),t=Math.floor(v),r=Math.min(l+1,side-1),b=Math.min(t+1,side-1);
@@ -92,16 +99,28 @@ export function applyMatte(image,scores){
     const p=(mask[t*side+l]*(1-a)+mask[t*side+r]*a)*(1-c)+(mask[b*side+l]*(1-a)+mask[b*side+r]*a)*c;
     data[4*(y*w+x)+3]=Math.round(p*255);
     if(p>.5){
+      area++;
       left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
     }
   }
   if(right<=left||bottom<=top)return null;
-  return {left,top,width:right-left+1,height:bottom-top+1,clipped:left===0||top===0||right===w-1||bottom===h-1};
+  const width=right-left+1,height=bottom-top+1;
+  const fill=area/(width*height);
+  // A camera cluster plus an inventory label can have a plausible bounding box
+  // even after the entire chassis disappeared. Reject separated fragments.
+  if(connected<.8||fill<.34)return null;
+  return {left,top,width,height,fill,coverage:area/(w*h),clipped:left===0||top===0||right===w-1||bottom===h-1};
+}
+
+export function completeProduct(box,flatDevice=false){
+  return !!box&&!box.clipped&&box.fill>=(flatDevice ? .56 : .34)&&box.coverage>=(flatDevice ? .12 : .04);
 }
 
 // Isolate native segmentation in one cancellable child per job. All filenames
 // are supplied by the pipeline, never interpolated from the model's response.
 async function cutout(files){
+  const first=files[0]==='--first-device'||files[0]==='--first-product';
+  const flatDevice=first&&files.shift()==='--first-device';
   const {default:ort}=await import('onnxruntime-node');
   const session=await ort.InferenceSession.create(cutoutModel,{intraOpNumThreads:8,executionProviders:['cpu']});
   try{
@@ -114,6 +133,7 @@ async function cutout(files){
       input.dispose();output.dispose();
       if(box)await writeFile('cut-'+file,PNG.sync.write(image,{deflateLevel:3}));
       boxes.push(box);
+      if(first&&completeProduct(box,flatDevice))break;
     }
     process.stdout.write(JSON.stringify(boxes));
   }finally{await session.release();}

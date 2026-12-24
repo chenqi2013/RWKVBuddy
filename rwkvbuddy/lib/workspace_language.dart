@@ -821,6 +821,12 @@ const desktopEnglish = <String, String>{
   '更换素材': 'Replace file',
   '图生图': 'Image editing',
   '文生图': 'Text to image',
+  '按画面自动选模型': 'Auto-select by image type',
+  '智能优化': 'Smart prompt',
+  '本机 Qwen4 优化画面描述，复杂海报独立排版。关闭后直接使用原文。':
+      'Local Qwen4 refines the prompt and separates poster copy. Turn off to use the original prompt.',
+  '未配置本机 Qwen4，使用本地规则识别海报。关闭后直接使用原文。':
+      'Local rules are used without Qwen4. Turn off to use the original prompt.',
   '切换到文生图': 'Switch to text to image',
   '竖图': 'Portrait',
   '方图': 'Square',
@@ -831,6 +837,11 @@ const desktopEnglish = <String, String>{
   '所选生图模型不可用，请重新选择':
       'The selected image model is unavailable. Choose another one.',
   '产品保真': 'Preserve product',
+  '智能创作': 'Smart creation',
+  '两版择优': 'Best of two',
+  '最多生成两版，核对后保留一版，耗时更长': 'Generate up to two versions and keep one after review. Takes longer.',
+  '自动选择保真、精修或重绘，框选请用局部修改': 'Automatically preserve, retouch or redraw. Use region edit for a selection.',
+  '自动选择实拍合成、精修或重绘，并核对成图': 'Automatically compose, retouch or redraw, then check the result.',
   '商业精修': 'Product studio',
   '未检测到精修模型': 'No editing model installed',
   '主图重绘后核对细节，其他视角使用实拍':
@@ -889,6 +900,8 @@ const desktopEnglish = <String, String>{
   "仅调整背景分辨率。商品原帧与文字按 1080 × 1440 海报排版。":
       "Adjust background resolution only. The frame and text use a 1080 × 1440 layout.",
   "自动剪辑": "Auto edit",
+  "自动字幕": "Auto captions",
+  "在本机识别口播，添加字幕并导出 SRT": "Transcribe speech locally, add captions and export SRT",
   "产品海报": "Product poster",
   "智能封面": "Smart cover",
   "更换视频": "Replace video",

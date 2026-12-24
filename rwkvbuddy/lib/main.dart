@@ -1640,7 +1640,11 @@ class _WorkspacePageState extends State<WorkspacePage>
           items: [
             DropdownMenuItem(
               value: 'auto',
-              child: Text('${tr("自动")} · ${models.first['name']}'),
+              child: Text(
+                textImage
+                    ? tr('按画面自动选模型')
+                    : '${tr("自动")} · ${models.first['name']}',
+              ),
             ),
             if (selected != 'auto' && !available)
               DropdownMenuItem(
@@ -1659,6 +1663,26 @@ class _WorkspacePageState extends State<WorkspacePage>
                   agent.update();
                 },
         ),
+        if (textImage)
+          Tooltip(
+            message: tr(
+              agent.imagePlanner != null
+                  ? '本机 Qwen4 优化画面描述，复杂海报独立排版。关闭后直接使用原文。'
+                  : '未配置本机 Qwen4，使用本地规则识别海报。关闭后直接使用原文。',
+            ),
+            child: FilterChip(
+              key: const Key('optimize-image-prompt'),
+              label: Text(tr('智能优化'), style: const TextStyle(fontSize: 12)),
+              visualDensity: VisualDensity.compact,
+              selected: agent.mediaOptions['optimizePrompt'] != false,
+              onSelected: agent.busy
+                  ? null
+                  : (value) {
+                      agent.mediaOptions['optimizePrompt'] = value;
+                      agent.update();
+                    },
+            ),
+          ),
         if (textImage)
           DropdownButton<String>(
             key: const Key('image-aspect-ratio'),
@@ -1763,6 +1787,19 @@ class _WorkspacePageState extends State<WorkspacePage>
           icon: const Icon(Icons.perm_media_outlined, size: 18),
           label: Text(tr(agent.selectedFiles.isEmpty ? '添加图片或视频' : '更换素材')),
         ),
+        if (agent.mediaModel != null &&
+            (!agent.textImageMode || agent.mediaOptions['optimizePrompt'] != false) &&
+            (!agent.hasVideo || agent.studioMode || agent.mediaOptions['poster'] == true))
+          FilterChip(
+            key: const Key('compare-images'),
+            label: Text(tr('两版择优')),
+            tooltip: tr('最多生成两版，核对后保留一版，耗时更长'),
+            selected: agent.mediaOptions['compare'] == true,
+            onSelected: agent.busy ? null : (value) {
+              agent.mediaOptions['compare'] = value;
+              agent.update();
+            },
+          ),
         if (agent.selectedFiles.isNotEmpty)
           TextButton.icon(
             key: const Key('switch-text-image'),
@@ -1776,6 +1813,8 @@ class _WorkspacePageState extends State<WorkspacePage>
             isDense: true,
             value: agent.mediaEditMode,
             items: [
+              if (agent.selectedFiles.length == 1)
+                DropdownMenuItem(value: 'auto', child: Text(tr('智能创作'))),
               if (agent.selectedFiles.length == 1)
                 DropdownMenuItem(value: 'product', child: Text(tr('产品保真'))),
               DropdownMenuItem(value: 'studio', child: Text(tr('商业精修'))),
@@ -1880,6 +1919,7 @@ class _WorkspacePageState extends State<WorkspacePage>
           ),
           Text(
             tr(switch (agent.mediaEditMode) {
+              'auto' => '自动选择保真、精修或重绘，框选请用局部修改',
               'product' => '默认保留主体，要求人物手持时重绘场景',
               'region' => '仅修改选区，框外保持不变',
               _ => '整图重绘，产品细节可能改变',
@@ -1917,33 +1957,49 @@ class _WorkspacePageState extends State<WorkspacePage>
               agent.mediaOptions['cover'] == true)
             Text(
               tr(
-                agent.mediaEditMode == 'product'
-                    ? '多角度使用实拍帧，要求人物手持时重绘并核对'
-                    : '改画风或背景时使用 FLUX.2 Klein 重绘主图',
+                switch (agent.mediaEditMode) {
+                  'auto' => '自动选择实拍合成、精修或重绘，并核对成图',
+                  'product' => '多角度使用实拍帧，要求人物手持时重绘并核对',
+                  _ => '改画风或背景时使用 FLUX.2 Klein 重绘主图',
+                },
               ),
               style: const TextStyle(fontSize: 11, color: muted),
             ),
-          if (agent.mediaOptions['clip'] == true)
-            DropdownButton<int>(
-              value: agent.mediaOptions['seconds'],
-              isDense: true,
-              items: [
-                for (final s in [6, 10, 15, 30, 60])
-                  DropdownMenuItem(
-                    value: s,
-                    child: Text(
-                      '$s ${tr("秒")}',
-                      style: const TextStyle(fontSize: 12),
-                    ),
+        ],
+        if (agent.hasVideo && agent.mediaOptions['clip'] == true) ...[
+          FilterChip(
+            key: const Key('video-subtitles'),
+            label: Text(tr('自动字幕'), style: const TextStyle(fontSize: 12)),
+            tooltip: tr('在本机识别口播，添加字幕并导出 SRT'),
+            visualDensity: VisualDensity.compact,
+            selected: agent.mediaOptions['subtitles'] != false,
+            onSelected: agent.busy
+                ? null
+                : (enabled) {
+                    agent.mediaOptions['subtitles'] = enabled;
+                    agent.update();
+                  },
+          ),
+          DropdownButton<int>(
+            value: agent.mediaOptions['seconds'] ?? 15,
+            isDense: true,
+            items: [
+              for (final s in [6, 10, 15, 30, 60])
+                DropdownMenuItem(
+                  value: s,
+                  child: Text(
+                    '$s ${tr("秒")}',
+                    style: const TextStyle(fontSize: 12),
                   ),
-              ],
-              onChanged: agent.busy
-                  ? null
-                  : (value) {
-                      if (value != null) agent.mediaOptions['seconds'] = value;
-                      agent.update();
-                    },
-            ),
+                ),
+            ],
+            onChanged: agent.busy
+                ? null
+                : (value) {
+                    if (value != null) agent.mediaOptions['seconds'] = value;
+                    agent.update();
+                  },
+          ),
         ],
       ],
     ),
@@ -3296,6 +3352,7 @@ class _WorkspacePageState extends State<WorkspacePage>
             contentPadding: EdgeInsets.zero,
             leading: Icon(switch (item['format']) {
               'mp4' => Icons.movie_outlined,
+              'srt' => Icons.subtitles_outlined,
               'png' => Icons.image_outlined,
               _ => Icons.insert_drive_file_outlined,
             }, color: accent),

@@ -36,6 +36,43 @@ class AttachmentController extends AgentController {
 }
 
 void main() {
+  test(
+    'text image planner only uses the local Qwen4 profile and respects manual settings',
+    () {
+      final a = AttachmentController()
+        ..connected = true
+        ..posterModels = [
+          {'id': 'mage', 'name': 'Mage'},
+          {'id': 'flux', 'name': 'Flux'},
+        ]
+        ..connections = [
+          {
+            'model': 'qwen4-cloud',
+            'baseUrl': 'https://example.com/v1',
+            'protocol': 'chat',
+          },
+          {
+            'model': 'qwen4-35b-a3b',
+            'baseUrl': 'http://127.0.0.1:8041/v1',
+            'protocol': 'chat',
+            'supportsVision': false,
+          },
+        ];
+      addTearDown(a.dispose);
+      a.useTemplate(agentTemplates.firstWhere((t) => t['id'] == 'media'));
+      a.mediaOptions['posterModel'] = 'flux';
+      a.start('生成手机海报');
+      expect(a.commands.last['routing']['edge']['model'], 'qwen4-35b-a3b');
+      expect(a.commands.last['media']['posterModel'], 'flux');
+      expect(a.commands.last['media']['optimizePrompt'], true);
+      a.finish('first');
+      a.mediaOptions['optimizePrompt'] = false;
+      a.start('照原文画');
+      expect(a.commands.last['routing']['edge']['protocol'], 'native');
+      expect(a.commands.last['media']['optimizePrompt'], false);
+    },
+  );
+
   testWidgets(
     'media assistant sends a local text prompt with no attachment or vision profile',
     (tester) async {
@@ -74,6 +111,7 @@ void main() {
       expect(cmd['config']['model'], 'Mage-Flow Turbo Q8');
       expect(cmd['media'], {
         'kind': 'text',
+        'optimizePrompt': true,
         'posterModel': 'auto',
         'posterDetail': true,
         'aspectRatio': '4:3',
@@ -196,7 +234,7 @@ void main() {
       expect(cmd['privateData'], true);
       expect(cmd['media'], {
         'kind': 'image',
-        'editMode': 'product',
+        'editMode': 'auto',
         'posterDetail': true,
         'fromOriginal': false,
       });
@@ -315,7 +353,7 @@ void main() {
       expect(cmd['routing']['deviceOnly'], true);
       expect(cmd['privateData'], true);
       expect(cmd['media'], {
-        'editMode': 'product',
+        'editMode': 'auto',
         'clip': true,
         'cover': true,
         'poster': false,
@@ -359,6 +397,13 @@ void main() {
       a.addFiles(['clip.mp4']);
       await tester.pumpWidget(MyApp(controller: a));
       expect(find.text('自动 · Mage-Flow Turbo Q8'), findsOneWidget);
+      expect(find.text('智能创作'), findsOneWidget);
+      final subtitles = find.byKey(const Key('video-subtitles'));
+      expect(tester.widget<FilterChip>(subtitles).selected, isTrue);
+      await tester.tap(subtitles);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('compare-images')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('poster-model')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('FLUX.2 Klein 4B').last);
@@ -368,6 +413,8 @@ void main() {
       await tester.tap(find.byKey(const Key('send-message')));
       await tester.pump();
       expect(a.commands.last['media']['posterModel'], 'flux');
+      expect(a.commands.last['media']['subtitles'], false);
+      expect(a.commands.last['media']['compare'], true);
       expect(a.commands.last['media']['posterDetail'], true);
     },
   );

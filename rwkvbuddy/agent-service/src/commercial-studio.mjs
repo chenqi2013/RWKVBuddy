@@ -4,6 +4,7 @@ import {randomInt} from 'node:crypto';
 import {onDevice} from './inference-routing.mjs';
 import {checkAbort} from './runtime.mjs';
 import {studioRequest} from './poster-models.mjs';
+import {bestCandidate} from './media-quality.mjs';
 import {multipleViews,selectViews} from './product-views.mjs';
 
 export function studioTimes(duration){
@@ -113,7 +114,7 @@ async function layout(ff,work,signal,main,extra,out){
 
 export async function createStudio(run,work,tools,scene=null){
   const {state,router,signal}=run;
-  const {ff,frameArgs,inspectReference,probeVideo,isVideo,publish,invoke,cutPlan,clip,withVisionRecovery}=tools;
+  const {ff,frameArgs,inspectReference,probeVideo,isVideo,publish,invoke,editVideo,withVisionRecovery}=tools;
   const options=state.media,files=state.selectedFiles,video=files.find(isVideo);
   if(files.length>6||files.filter(isVideo).length>1)throw Error('商业精修最多选择 6 份素材，其中视频最多 1 个');
   const seconds=Number(options.seconds??15);
@@ -182,47 +183,54 @@ export async function createStudio(run,work,tools,scene=null){
     hero.style||'Soft studio reflections and a pale seamless gradient background.',
     'One complete product, accurate proportions, soft contact shadow, generous empty space above. No captions, watermarks or new branding.'].join(' ');
   const settings=scene?.logo&&options.posterDetail==null?{...options,posterDetail:true}:options;
-  const {args,text,info:model}=studioRequest(prompt,settings,refs.length,randomInt(1,2147483647));
-  await run.trace(null,'tool',state.template+' · '+model.model,scene?{...model,thumbsUp:scene.thumbs,checkLogo:scene.logo}:model,async()=>{
-    await writeFile(join(work,'prompt.txt'),text);
-    await invoke('sd-cli',args,work,signal,600000);
-    const png=await readFile(join(work,'art.png'));
-    if(png.length<24||png.subarray(0,8).toString('hex')!=='89504e470d0a1a0a'||
-      png.readUInt32BE(16)!==model.width||png.readUInt32BE(20)!==model.height)throw Error('精修未产生有效图片');
-    return model;
+  const model=await bestCandidate(run,work,{
+    files:['art.png'],
+    render:async repair=>{
+      const {args,text,info:model}=studioRequest(prompt+(repair?' Correction: '+repair:''),settings,refs.length,randomInt(1,2147483647));
+      return run.trace(null,'tool',state.template+' · '+model.model,scene?{...model,thumbsUp:scene.thumbs,checkLogo:scene.logo}:model,async()=>{
+        await writeFile(join(work,'prompt.txt'),text);
+        await invoke('sd-cli',args,work,signal,600000);
+        const png=await readFile(join(work,'art.png'));
+        if(png.length<24||png.subarray(0,8).toString('hex')!=='89504e470d0a1a0a'||
+          png.readUInt32BE(16)!==model.width||png.readUInt32BE(20)!==model.height)throw Error('精修未产生有效图片');
+        return model;
+      });
+    },
+    review:async()=>{
+      await ff(work,signal,'-i','art.png','-q:v','2','review.jpg');
+      // Inspect the result in isolation first so source stickers do not leak into the verdict.
+      const observed=await vision('检查成图杂物与标识',['review.jpg'],[
+        '只观察本图。逐字抄录产品上的品牌文字，不能按品牌常识补齐，不清楚填 unknown，确认无标识填 none。',
+        '确认有无'+(scene?'':'手指、')+'库存贴纸、临时纸质标签、水印或广告文案。有杂物 clean 为 changed，写明位置。没有则 ok，不确定填 unknown。',
+        '只返回 {"printed":"...","clean":"ok","issues":[]}。issues 用'+(en?'英文':'中文')+'短句。',
+        ...(scene?['另加三个布尔字段。holding 表示人物露脸且确实一手拿着产品；thumbsUp 表示另一只手明确竖起大拇指；logoClear 表示产品自带的品牌字样清晰可辨且无遮挡。看不清填 false，正常手持不算杂物。']:[])
+      ].join('\n'));
+      const result=await vision('核对精修图与原产品',[hero.thumb,'review.jpg'],[
+        '第一张为实拍参考，第二张是生成图。只核对外形和平整度 shape，摄像头、按键、滚轮等数量位置 components，原厂标识文字 logo，颜色和材质 surface。忽略临时标签、手指及背景，这些已经另行检查。',
+        '第二张单独识别到的印字为 '+JSON.stringify(clean(observed?.printed,100))+'。与第一张逐字比较，有字形变化、错字、缺字须报告。不能确认时不得写 ok。issues 只描述差异类别和位置，不引用具体品牌或型号，不要猜测文字。',
+        '逐项只填 ok、changed、unknown，看不清填 unknown。任一项有问题或不确定须写入 issues。只返回',
+        '{"shape":"ok","components":"ok","logo":"ok","surface":"ok","matches":true,"issues":[]}。issues 用'+(en?'英文':'中文')+'短句。'
+      ].join('\n'));
+      const issues=reviewIssues({...result,clean:observed?.clean,
+        logo:!clean(observed?.printed)||observed.printed==='unknown'?'unknown':result?.logo,
+        issues:Array.isArray(result?.issues)&&Array.isArray(observed?.issues)?[...result.issues,...observed.issues]:null},en);
+      if(scene)issues.unshift(...presenterIssues(scene,observed,en));
+      if(hero.brand&&clean(observed?.printed,60)!==hero.brand)
+        issues.unshift(en?'Printed text differs from the source frames.':'成图标识未能与多帧实拍文字一致匹配');
+      const changed=[result?.shape,result?.components,result?.logo,result?.surface,observed?.clean].includes('changed')||
+        (scene&&(observed?.holding===false||(scene.thumbs&&observed?.thumbsUp===false)))||
+        (hero.brand&&observed?.printed&&observed.printed!=='unknown'&&observed.printed!==hero.brand);
+      return {status:!issues.length?'pass':changed?'fail':'uncertain',issues,score:100-issues.length*10,
+        repair:changed?'Fix these differences from the reference, do not print these instructions: '+issues.join(' ').slice(0,240):''};
+    }
   });
-  let issues;
-  try{
-    await ff(work,signal,'-i','art.png','-q:v','2','review.jpg');
-    // Inspect the result in isolation first so source stickers do not leak into the verdict.
-    const observed=await vision('检查成图杂物与标识',['review.jpg'],[
-      '只观察本图。逐字抄录产品上的品牌文字，不能按品牌常识补齐，不清楚填 unknown，确认无标识填 none。',
-      '确认有无'+(scene?'':'手指、')+'库存贴纸、临时纸质标签、水印或广告文案。有杂物 clean 为 changed，写明位置。没有则 ok，不确定填 unknown。',
-      '只返回 {"printed":"...","clean":"ok","issues":[]}。issues 用'+(en?'英文':'中文')+'短句。',
-      ...(scene?['另加三个布尔字段。holding 表示人物露脸且确实一手拿着产品；thumbsUp 表示另一只手明确竖起大拇指；logoClear 表示产品自带的品牌字样清晰可辨且无遮挡。看不清填 false，正常手持不算杂物。']:[])
-    ].join('\n'));
-    const result=await vision('核对精修图与原产品',[hero.thumb,'review.jpg'],[
-      '第一张为实拍参考，第二张是生成图。只核对外形和平整度 shape，摄像头、按键、滚轮等数量位置 components，原厂标识文字 logo，颜色和材质 surface。忽略临时标签、手指及背景，这些已经另行检查。',
-      '第二张单独识别到的印字为 '+JSON.stringify(clean(observed?.printed,100))+'。与第一张逐字比较，有字形变化、错字、缺字须报告。不能确认时不得写 ok。issues 只描述差异类别和位置，不引用具体品牌或型号，不要猜测文字。',
-      '逐项只填 ok、changed、unknown，看不清填 unknown。任一项有问题或不确定须写入 issues。只返回',
-      '{"shape":"ok","components":"ok","logo":"ok","surface":"ok","matches":true,"issues":[]}。issues 用'+(en?'英文':'中文')+'短句。'
-    ].join('\n'));
-    issues=reviewIssues({...result,clean:observed?.clean,
-      logo:!clean(observed?.printed)||observed.printed==='unknown'?'unknown':result?.logo,
-      issues:Array.isArray(result?.issues)&&Array.isArray(observed?.issues)?[...result.issues,...observed.issues]:null},en);
-    if(scene)issues.unshift(...presenterIssues(scene,observed,en));
-    if(hero.brand&&clean(observed?.printed,60)!==hero.brand)
-      issues.unshift(en?'Printed text differs from the source frames.':'成图标识未能与多帧实拍文字一致匹配');
-  }catch(error){
-    checkAbort(signal);
-    issues=[en?'Review unavailable. Compare with the original.':'自动核对暂不可用，请与原图对照'];
-  }
+  const issues=state.quality.status==='unavailable'?[en?'Review unavailable. Compare with the original.':'自动核对暂不可用，请与原图对照']:state.quality.issues;
   const views=[hero,...extra].map(({frame,view,time,source})=>({frame,view,time,source}));
   state.artwork={mode:'studio',...model,views,missing,issues,...(scene?{presenter:true,thumbsUp:scene.thumbs}: {})};
-  const mainName=scene&&!extra.length&&options.poster!==false?
+  const mainName=(scene||state.creation?.automatic&&video)&&!extra.length&&options.poster!==false?
     (issues.length?'人物海报草稿.png':'产品海报.png'):(issues.length?'精修草稿.png':'创意主图.png');
   await publish('art.png',mainName,original.id);
-  if(scene&&options.cover&&info){
+  if(options.cover&&info){
     await ff(work,signal,'-i','art.png','-vf','scale=720:960:flags=lanczos,pad=720:1280:0:160:color=0x101c30','cover.png');
     await publish('cover.png',issues.length?'封面草稿.png':'智能封面.png',original.id);
   }
@@ -256,11 +264,7 @@ export async function createStudio(run,work,tools,scene=null){
     extra.length?(en?(issues.length?'The poster uses originals only.':'Supporting views are original images.'):
       issues.length?'海报已改用实拍主图，精修草稿单独保留。':'海报辅助视角均为实拍画面。'):''];
   if(info&&options.clip){
-    await run.trace(null,'tool','自动剪辑',{},async()=>{
-      const result=await clip(work,signal,video,cutPlan(info.duration,seconds,times,views.map(v=>v.frame)),info.audio);
-      await publish('clip.mp4','精彩剪辑.mp4');
-      return result;
-    });
+    lines.push(await editVideo(video,info,seconds,times,views.map(v=>v.frame)));
   }
   checkAbort(signal);
   state.answer=lines.filter(Boolean).join('\n\n');

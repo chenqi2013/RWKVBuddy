@@ -862,10 +862,10 @@ class AgentController extends ChangeNotifier {
     final selected = mediaOptions['editMode'];
     if (mediaMode && (selected == 'studio' || selectedFiles.length > 1))
       return 'studio';
-    if (selected == 'free' || (photoMode && selected == 'region')) {
+    if (selected == 'free' || selected == 'product' || (photoMode && selected == 'region')) {
       return selected;
     }
-    return 'product';
+    return 'auto';
   }
 
   bool _video(String path) =>
@@ -888,6 +888,16 @@ class AgentController extends ChangeNotifier {
   }
 
   bool get hasVideo => selectedFiles.any(_video);
+  Json? get imagePlanner => [config, ...connections]
+      .where(
+        (p) =>
+            localProfile(p) &&
+            p['localModelId'] == null &&
+            connectionExecutionLocation(p) == 'edge' &&
+            p['protocol'] == 'chat' &&
+            p['model'].toString().toLowerCase().contains('qwen4'),
+      )
+      .firstOrNull;
   String? get studioModel =>
       studioModels.any((m) => m['id'] == mediaOptions['studioModel'])
       ? mediaOptions['studioModel']
@@ -911,6 +921,8 @@ class AgentController extends ChangeNotifier {
 
   void _startMedia(String question) {
     final textImage = textImageMode;
+    final optimize = textImage && mediaOptions['optimizePrompt'] != false;
+    final planner = optimize ? imagePlanner ?? mediaModel : mediaModel;
     final image = photoMode && !studioMode;
     final native = textImage || image;
     final modelName = textImage ? (textImageModel?['name']) : 'FLUX.2 Klein 4B';
@@ -922,6 +934,7 @@ class AgentController extends ChangeNotifier {
             'inferenceMode': 'local',
           }
         : mediaModel;
+    final compare = mediaOptions['compare'] == true;
     if (textImage && modelName == null) {
       error = posterModels.isEmpty ? '未检测到本机生图模型，请安装后重启应用' : '所选生图模型不可用，请重新选择';
     } else if (studioMode &&
@@ -951,6 +964,8 @@ class AgentController extends ChangeNotifier {
         'media': textImage
             ? {
                 'kind': 'text',
+                if (compare && optimize) 'compare': true,
+                'optimizePrompt': optimize,
                 'posterModel': mediaOptions['posterModel'] ?? 'auto',
                 'posterDetail': mediaOptions['posterDetail'] == true,
                 'aspectRatio': mediaOptions['aspectRatio'] ?? '3:4',
@@ -958,6 +973,7 @@ class AgentController extends ChangeNotifier {
             : image
             ? {
                 'kind': 'image',
+                if (compare) 'compare': true,
                 'editMode': mediaEditMode,
                 if (mediaEditMode == 'region') 'region': mediaOptions['region'],
                 'posterDetail': mediaOptions['posterDetail'] == true,
@@ -966,9 +982,12 @@ class AgentController extends ChangeNotifier {
             : studioMode
             ? {
                 'editMode': 'studio',
+                if (compare) 'compare': true,
                 'studioModel': studioModel,
                 'posterDetail': mediaOptions['posterDetail'] == true,
                 'clip': hasVideo && mediaOptions['clip'] == true,
+                if (hasVideo && mediaOptions['subtitles'] == false)
+                  'subtitles': false,
                 'seconds': mediaOptions['seconds'] ?? 15,
               }
             : {...mediaOptions, 'editMode': mediaEditMode},
@@ -987,7 +1006,11 @@ class AgentController extends ChangeNotifier {
         'reuseInputs': false,
         'config': profile,
         'price': referencePrice,
-        'routing': {'mode': 'edge', 'deviceOnly': true, 'edge': profile},
+        'routing': {
+          'mode': 'edge',
+          'deviceOnly': true,
+          'edge': planner ?? profile,
+        },
       });
       if (error.isEmpty) {
         mediaOptions.remove('fromOriginal');
