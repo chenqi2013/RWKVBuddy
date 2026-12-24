@@ -304,9 +304,10 @@ function processCommand(command) {
             localModels.assertReady(command.config);
             backend.assertReady(command.config);
             if (command.generate) {
-              const provider = new Provider({ ...command.config, maxTokens: 256 }, new Pool(1), localModels);
+              const cloud = command.config?.executionLocation === 'cloud';
+              const provider = new Provider({ ...command.config, maxTokens: cloud ? 2048 : 256 }, new Pool(1), localModels);
               const answer = await provider.generate('连接测试。仅返回 {"ok":true}。', {},
-                deadline(command.config?.inferenceMode === 'local' ? 120000 : 20000));
+                deadline(command.config?.inferenceMode === 'local' ? 120000 : cloud ? 25000 : 20000));
               if (answer.ok !== true) throw new Error('服务已响应，但生成测试未返回预期的 JSON');
               send({ type: 'connection.result', payload: { requestId: id, ok: true, generation: true,
                 latencyMs: Date.now() - start, summary: '生成测试通过，服务已返回有效回答' } });
@@ -316,7 +317,10 @@ function processCommand(command) {
                 : await listModels(command.config,command.healthOnly?deadline(5000):probeSignal);
               send({ type: 'connection.result', payload: { requestId: id, ok: true, ...result } });
             }
-          } catch (error) { send({ type: 'connection.result', payload: { requestId: id, ok: false, summary: error.message } }); }
+          } catch (error) {
+            send({ type: 'connection.result', payload: { requestId: id, ok: false, summary: error.message,
+              ...(!command.generate && error.code === 'MODEL_LIST_UNAVAILABLE' ? { listUnavailable: true } : {}) } });
+          }
         })();
         break;
       }

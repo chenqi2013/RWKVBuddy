@@ -20,7 +20,7 @@ void main() {
       await agent.saveConnection({
         'id': 'qwen',
         'name': '千问 · 服务器',
-        'baseUrl': 'https://example.org/v1',
+        'baseUrl': 'http://127.0.0.1:8041/v1',
         'inferenceMode': 'online',
         'concurrency': 8,
       });
@@ -94,7 +94,7 @@ void main() {
     expect(find.textContaining('无需启动 HTTP 服务'), findsOneWidget);
     expect(find.text('新建连接'), findsNothing);
     expect(find.widgetWithText(TextField, '服务地址'), findsNothing);
-    await tester.tap(find.text('API 连接'));
+    await tester.tap(find.text('本地 API'));
     await tester.pumpAndSettle();
     expect(find.text('新建连接'), findsOneWidget);
   });

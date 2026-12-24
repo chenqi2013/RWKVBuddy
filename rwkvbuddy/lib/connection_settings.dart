@@ -10,6 +10,7 @@ import 'backend_deployment.dart';
 import 'worker_routing_panel.dart';
 import 'inference_routing.dart';
 import 'inference_routing_panel.dart';
+import 'cloud_providers.dart';
 
 class ConnectionSettings extends StatefulWidget {
   const ConnectionSettings({super.key, required this.agent, this.onClose});
@@ -35,6 +36,12 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
   String executionLocation = 'edge';
   bool supportsVision = true;
   bool cloudRouteEditor = false;
+  CloudProvider provider = cloudProviders.last;
+  bool get cloud => executionLocation == 'cloud';
+  bool get cloudLocked =>
+      widget.agent.offline ||
+      widget.agent.privateData ||
+      widget.agent.run?['privateData'] == true;
   String sourceFilter = 'online';
   int maxTokens = 4096;
   int requestTimeoutSeconds = 900;
@@ -48,7 +55,11 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
   @override
   void initState() {
     super.initState();
-    sourceFilter = widget.agent.usesLocalModel ? 'local' : 'online';
+    sourceFilter = widget.agent.inferenceRoute == 'cloud'
+        ? 'cloud'
+        : widget.agent.usesLocalModel
+        ? 'local'
+        : 'online';
   }
 
   @override
@@ -69,6 +80,22 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
     super.dispose();
   }
 
+  void newCloud(CloudProvider preset) {
+    edit({
+      if (preset.id == 'rwkv') ...cloudRoutingPreset,
+      'id': '',
+      'name': preset.name,
+      'baseUrl': preset.url,
+      'model': preset.models.firstOrNull ?? '',
+      'cloudProvider': preset.id,
+      'executionLocation': 'cloud',
+      'inferenceMode': 'online',
+      'protocol': 'chat',
+      'supportsVision': !['deepseek', 'custom'].contains(preset.id),
+      'maxTokens': 8192,
+    });
+  }
+
   void edit(Json? profile) {
     final value = profile ?? <String, dynamic>{};
     setState(() {
@@ -76,6 +103,8 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       editing = value['id'] as String? ?? '';
       inferenceMode = value['inferenceMode'] as String? ?? sourceFilter;
       executionLocation = connectionExecutionLocation(value);
+      provider = providerFor(value);
+      if (cloud) sourceFilter = 'cloud';
       supportsVision = value['supportsVision'] != false;
       contextWindow.text = value['contextWindowTokens']?.toString() ?? '';
       if (profile != null && value['inferenceMode'] == null) {
@@ -119,7 +148,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
     });
   }
 
-  Json draft() {
+  Json draft({bool listOnly = false}) {
     final requestLimit = inferenceMode == 'local'
         ? 1
         : int.tryParse(concurrency.text.trim());
@@ -140,6 +169,17 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
     if (inferenceMode == 'local' &&
         !['127.0.0.1', 'localhost', '::1', '[::1]'].contains(url.host)) {
       throw const FormatException('本地模型地址必须是 localhost、127.0.0.1 或 ::1');
+    }
+    if (!cloud &&
+        connectionExecutionLocation({'baseUrl': address.text.trim()}) ==
+            'cloud') {
+      throw const FormatException('公网服务请在“云端 API”中添加');
+    }
+    if (cloud && token.text.trim().isEmpty) {
+      throw const FormatException('请填写 API Key');
+    }
+    if (cloud && !listOnly && model.text.trim().isEmpty) {
+      throw const FormatException('请填写或选择模型 ID');
     }
     final custom = <String, String>{};
     final window = contextWindow.text.trim().isEmpty
@@ -169,6 +209,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       'supportsVision': supportsVision,
       if (window != null) 'contextWindowTokens': window,
       if (executionLocation == 'cloud') ...{
+        'cloudProvider': provider.id,
         'htmlTransport': 'openai-chat',
         'logprobs': false,
       },
@@ -203,7 +244,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
 
   Future<void> test(bool generate) async {
     try {
-      final value = draft();
+      final value = draft(listOnly: !generate);
       setState(() {
         testing = true;
         result = null;
@@ -233,16 +274,17 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
     }
   }
 
-  Future<void> save() async {
+  Future<void> save({bool activate = true}) async {
     try {
       final value = draft();
       setState(() => saving = true);
-      await widget.agent.saveConnection(value, activate: !cloudRouteEditor);
-      if (executionLocation == 'cloud')
+      await widget.agent.saveConnection(value, activate: activate);
+      if (cloudRouteEditor && !activate) {
         widget.agent.setCloudConnection(
           value['id'] as String? ??
               widget.agent.connections.last['id'] as String,
         );
+      }
       if (mounted) {
         setState(() {
           editing = null;
@@ -421,27 +463,14 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
     );
   }
 
+  bool inTab(Json profile) {
+    if (profile['localModelId'] != null) return false;
+    if (profile['inferenceMode'] == 'local') return sourceFilter == 'local';
+    return sourceFilter ==
+        (connectionExecutionLocation(profile) == 'cloud' ? 'cloud' : 'online');
+  }
+
   List<Widget> _list() => [
-    InferenceRoutingPanel(
-      agent: widget.agent,
-      onEditCloud: (profile) {
-        edit(profile);
-        setState(() => cloudRouteEditor = true);
-      },
-    ),
-    const SizedBox(height: 16),
-    WorkerRoutingPanel(agent: widget.agent),
-    const SizedBox(height: 16),
-    Card(
-      child: ListTile(
-        leading: const Icon(Icons.install_desktop_outlined),
-        title: Text(ui(widget.agent.uiLanguage, '部署本机推理')),
-        subtitle: Text(ui(widget.agent.uiLanguage, '选择已有模型或网络下载，自动安装、启动并连接')),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: () => showBackendDeployment(context, widget.agent),
-      ),
-    ),
-    const SizedBox(height: 16),
     SegmentedButton<String>(
       showSelectedIcon: false,
       style: ButtonStyle(
@@ -470,14 +499,19 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       ),
       segments: [
         ButtonSegment(
-          value: 'online',
-          label: Text(ui(widget.agent.uiLanguage, 'API 连接')),
-          icon: Icon(Icons.cloud_outlined),
-        ),
-        ButtonSegment(
           value: 'local',
           label: Text(ui(widget.agent.uiLanguage, '本地模型')),
           icon: Icon(Icons.computer_outlined),
+        ),
+        ButtonSegment(
+          value: 'online',
+          label: Text(ui(widget.agent.uiLanguage, '本地 API')),
+          icon: const Icon(Icons.dns_outlined),
+        ),
+        ButtonSegment(
+          value: 'cloud',
+          label: Text(ui(widget.agent.uiLanguage, '云端 API')),
+          icon: const Icon(Icons.cloud_outlined),
         ),
       ],
       selected: {sourceFilter},
@@ -485,6 +519,49 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
           setState(() => sourceFilter = value.single),
     ),
     const SizedBox(height: 20),
+    if (sourceFilter == 'cloud') ...[
+      Text(
+        ui(widget.agent.uiLanguage, '选择服务商，添加云端连接'),
+        style: Theme.of(context).textTheme.titleMedium,
+      ),
+      const SizedBox(height: 10),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final preset in cloudProviders)
+            ActionChip(
+              key: ValueKey('cloud-preset-${preset.id}'),
+              avatar: const Icon(Icons.add, size: 16),
+              label: Text(ui(widget.agent.uiLanguage, preset.name)),
+              onPressed: widget.agent.busy ? null : () => newCloud(preset),
+            ),
+        ],
+      ),
+      const SizedBox(height: 16),
+    ],
+    InferenceRoutingPanel(
+      agent: widget.agent,
+      onEditCloud: (profile) {
+        edit(profile);
+        setState(() => cloudRouteEditor = true);
+      },
+    ),
+    const SizedBox(height: 16),
+    if (sourceFilter != 'cloud') ...[
+      WorkerRoutingPanel(agent: widget.agent),
+      const SizedBox(height: 16),
+      Card(
+        child: ListTile(
+          leading: const Icon(Icons.install_desktop_outlined),
+          title: Text(ui(widget.agent.uiLanguage, '部署本机推理')),
+          subtitle: Text(ui(widget.agent.uiLanguage, '选择已有模型或网络下载，自动安装、启动并连接')),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => showBackendDeployment(context, widget.agent),
+        ),
+      ),
+      const SizedBox(height: 16),
+    ],
     if (sourceFilter == 'local') LocalModelPanel(agent: widget.agent),
     Row(
       children: [
@@ -503,11 +580,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       ],
     ),
     const SizedBox(height: 24),
-    for (final profile in widget.agent.connections.where(
-      (profile) =>
-          (profile['inferenceMode'] ?? 'online') == sourceFilter &&
-          profile['localModelId'] == null,
-    ))
+    for (final profile in widget.agent.connections.where(inTab))
       Card(
         margin: const EdgeInsets.only(bottom: 12),
         child: Padding(
@@ -532,7 +605,11 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
                       ),
                     ),
                   ),
-                  if (widget.agent.activeConnectionId == profile['id'] &&
+                  if (sourceFilter == 'cloud' &&
+                      widget.agent.cloudConnectionId == profile['id'])
+                    Chip(label: Text(ui(widget.agent.uiLanguage, '已选云端模型')))
+                  else if (sourceFilter != 'cloud' &&
+                      widget.agent.activeConnectionId == profile['id'] &&
                       widget.agent.mode == 'rwkv')
                     Chip(label: Text(ui(widget.agent.uiLanguage, '当前连接'))),
                   IconButton(
@@ -560,7 +637,9 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
                 spacing: 10,
                 children: [
                   OutlinedButton(
-                    onPressed: widget.agent.busy
+                    onPressed:
+                        widget.agent.busy ||
+                            (sourceFilter == 'cloud' && cloudLocked)
                         ? null
                         : () {
                             widget.agent.activateConnection(
@@ -568,8 +647,23 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
                             );
                             Navigator.pop(context);
                           },
-                    child: Text(ui(widget.agent.uiLanguage, '使用此连接')),
+                    child: Text(
+                      ui(
+                        widget.agent.uiLanguage,
+                        sourceFilter == 'cloud' ? '切换到全云端' : '使用此连接',
+                      ),
+                    ),
                   ),
+                  if (sourceFilter == 'cloud' &&
+                      widget.agent.inferenceRoute == 'hybrid')
+                    OutlinedButton(
+                      onPressed: widget.agent.busy || cloudLocked
+                          ? null
+                          : () => widget.agent.setCloudConnection(
+                              profile['id'] as String,
+                            ),
+                      child: Text(ui(widget.agent.uiLanguage, '用于智能混合')),
+                    ),
                   TextButton(
                     onPressed: widget.agent.busy
                         ? null
@@ -610,10 +704,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
           ),
         ),
       ),
-    if (sourceFilter == 'online' &&
-        !widget.agent.connections.any(
-          (profile) => (profile['inferenceMode'] ?? 'online') == sourceFilter,
-        ))
+    if (sourceFilter == 'online' && !widget.agent.connections.any(inTab))
       const Padding(
         padding: EdgeInsets.symmetric(vertical: 36),
         child: Text('尚未添加此类模型服务，点击“新建连接”配置。'),
@@ -651,65 +742,36 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       label: Text(ui(widget.agent.uiLanguage, '连接列表')),
     ),
     const SizedBox(height: 14),
-    if (inferenceMode != 'local') ...[
-      DropdownButtonFormField<String>(
-        key: const Key('connection-execution-location'),
-        initialValue: executionLocation,
-        decoration: InputDecoration(
-          labelText: ui(widget.agent.uiLanguage, '服务位置'),
+    if (cloud) ...[
+      Text(
+        '${ui(widget.agent.uiLanguage, provider.name)} · Chat Completions',
+        style: Theme.of(context).textTheme.titleMedium,
+      ),
+      if (provider.hint != null)
+        Text(ui(widget.agent.uiLanguage, provider.hint!)),
+      const SizedBox(height: 16),
+      _field(token, 'API Key', secret: true),
+      _field(model, '模型 ID', hint: ui(widget.agent.uiLanguage, '可手动输入或选择下方模型')),
+      if (provider.models.isNotEmpty && models.isEmpty)
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            for (final id in provider.models)
+              ChoiceChip(
+                label: Text(id),
+                selected: model.text.trim() == id,
+                onSelected: testing || saving
+                    ? null
+                    : (_) => setState(() {
+                        model.text = id;
+                        result = null;
+                      }),
+              ),
+          ],
         ),
-        items: const [
-          DropdownMenuItem(value: 'edge', child: Text('端侧（本机 / 局域网）')),
-          DropdownMenuItem(value: 'cloud', child: Text('云端')),
-        ],
-        onChanged: testing || saving
-            ? null
-            : (value) => setState(() => executionLocation = value!),
-      ),
-      SwitchListTile(
-        contentPadding: EdgeInsets.zero,
-        title: Text(ui(widget.agent.uiLanguage, '支持图片识别（OCR）')),
-        value: supportsVision,
-        onChanged: testing || saving
-            ? null
-            : (v) => setState(() => supportsVision = v),
-      ),
-      const SizedBox(height: 14),
+      const SizedBox(height: 16),
     ],
-    DropdownButtonFormField<String>(
-      dropdownColor: Colors.white,
-      borderRadius: BorderRadius.circular(12),
-      elevation: 4,
-      style: const TextStyle(fontSize: 13, color: Color(0xFF252525)),
-      value: inferenceMode,
-      decoration: InputDecoration(
-        labelText: ui(widget.agent.uiLanguage, '运行模式'),
-      ),
-      items: [
-        const DropdownMenuItem(value: 'online', child: Text('本地 API')),
-        if (inferenceMode == 'local')
-          const DropdownMenuItem(value: 'local', child: Text('本机 API（旧连接）')),
-      ],
-      onChanged: testing || saving
-          ? null
-          : (value) => setState(() {
-              inferenceMode = value!;
-              sourceFilter = value;
-              if (value == 'local') {
-                address.text = 'http://127.0.0.1:8099/v1';
-                model.text = 'rwkv7-g1l-1.5b-Q4_K_M';
-                protocol = 'chat';
-                enableThinking = false;
-                concurrency.text = '1';
-                maxTokens = 1024;
-                token.clear();
-                headers.clear();
-              }
-              result = null;
-              models = [];
-            }),
-    ),
-    const SizedBox(height: 16),
     if (inferenceMode == 'local')
       const Padding(
         padding: EdgeInsets.only(bottom: 16),
@@ -719,30 +781,59 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
     _field(
       address,
       ui(widget.agent.uiLanguage, '服务地址'),
-      hint: 'http://127.0.0.1:8000 或 https://…/v1',
+      hint: cloud ? 'https://…/v1' : 'http://127.0.0.1:8000/v1',
     ),
-    DropdownButtonFormField<String>(
-      dropdownColor: Colors.white,
-      borderRadius: BorderRadius.circular(12),
-      elevation: 4,
-      style: const TextStyle(fontSize: 13, color: Color(0xFF252525)),
-      value: protocol,
-      decoration: const InputDecoration(labelText: '接口协议'),
-      items: const [
-        DropdownMenuItem(
-          value: 'chat',
-          child: Text('OpenAI 兼容 · Chat Completions'),
-        ),
-        DropdownMenuItem(
-          value: 'rwkv',
-          child: Text('RWKV Lightning CUDA · Batch'),
-        ),
-        DropdownMenuItem(value: 'python', child: Text('RWKV Lightning Python')),
-      ],
-      onChanged: testing ? null : (value) => setState(() => protocol = value!),
-    ),
+    if (cloud && address.text.trim().startsWith('http://'))
+      Text(
+        ui(widget.agent.uiLanguage, 'HTTP 未加密，建议使用 HTTPS 保护密钥和数据。'),
+        style: const TextStyle(color: Colors.deepOrange),
+      ),
+    if (cloud) ..._connectionTests(),
+    ..._protocolOptions(),
+    if (!cloud) ..._connectionTests(),
+    ..._generationOptions(),
+  ];
+
+  List<Widget> _protocolOptions() => [
+    if (inferenceMode != 'local')
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text(ui(widget.agent.uiLanguage, '支持图片识别（OCR）')),
+        value: supportsVision,
+        onChanged: testing || saving
+            ? null
+            : (v) => setState(() => supportsVision = v),
+      ),
+    if (!cloud || protocol != 'chat')
+      DropdownButtonFormField<String>(
+        dropdownColor: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        elevation: 4,
+        style: const TextStyle(fontSize: 13, color: Color(0xFF252525)),
+        value: protocol,
+        decoration: const InputDecoration(labelText: '接口协议'),
+        items: const [
+          DropdownMenuItem(
+            value: 'chat',
+            child: Text('OpenAI 兼容 · Chat Completions'),
+          ),
+          DropdownMenuItem(
+            value: 'rwkv',
+            child: Text('RWKV Lightning CUDA · Batch'),
+          ),
+          DropdownMenuItem(
+            value: 'python',
+            child: Text('RWKV Lightning Python'),
+          ),
+        ],
+        onChanged: testing
+            ? null
+            : (value) => setState(() => protocol = value!),
+      ),
     const SizedBox(height: 16),
-    if (protocol == 'chat' && inferenceMode != 'local')
+    if (protocol == 'chat' &&
+        inferenceMode != 'local' &&
+        (!cloud || provider.id != 'anthropic'))
       SwitchListTile(
         title: Text(ui(widget.agent.uiLanguage, 'JSON 输出模式')),
         subtitle: const Text('RWKV 模型默认开启，约束工具调用和结果格式。服务不支持时可关闭。'),
@@ -751,7 +842,9 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
             ? null
             : (value) => setState(() => jsonOutput = value),
       ),
-    if (protocol == 'chat' && inferenceMode != 'local')
+    if (protocol == 'chat' &&
+        inferenceMode != 'local' &&
+        (!cloud || provider.id == 'rwkv'))
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
         title: Text(ui(widget.agent.uiLanguage, '关闭模型深度思考')),
@@ -764,7 +857,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
                 result = null;
               }),
       ),
-    if (inferenceMode != 'local')
+    if (!cloud && inferenceMode != 'local')
       _field(token, 'API Key / Password', secret: true, hint: '留空使用环境变量'),
     if (inferenceMode != 'local')
       ExpansionTile(
@@ -787,23 +880,45 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
           const SizedBox(height: 16),
         ],
       ),
+  ];
+
+  List<Widget> _connectionTests() => [
+    if (cloud && cloudLocked)
+      Text(ui(widget.agent.uiLanguage, '离线或敏感会话中仅可保存配置。'))
+    else if (cloud && widget.agent.inferenceRoute == 'edge') ...[
+      Text(ui(widget.agent.uiLanguage, '全端侧已禁止外部请求。测试云端前请切换路由。')),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton(
+          onPressed: widget.agent.busy || saving
+              ? null
+              : () => widget.agent.setInferenceRoute('hybrid'),
+          child: Text(ui(widget.agent.uiLanguage, '切换到智能混合')),
+        ),
+      ),
+    ],
     const SizedBox(height: 12),
     Wrap(
       spacing: 12,
       runSpacing: 8,
       children: [
         OutlinedButton.icon(
-          onPressed: testing ? null : () => test(false),
+          onPressed: cannotTest ? null : () => test(false),
           icon: const Icon(Icons.sync),
           label: Text(ui(widget.agent.uiLanguage, '测试连接 / 获取模型')),
         ),
         OutlinedButton.icon(
-          onPressed: testing ? null : () => test(true),
+          onPressed: cannotTest ? null : () => test(true),
           icon: const Icon(Icons.play_arrow_outlined),
           label: Text(ui(widget.agent.uiLanguage, '测试生成')),
         ),
       ],
     ),
+    if (cloud)
+      Text(
+        ui(widget.agent.uiLanguage, '部分服务不提供模型列表，可直接填写模型 ID 测试生成。测试生成可能产生费用。'),
+        style: const TextStyle(fontSize: 12, color: Colors.grey),
+      ),
     if (testing)
       const Padding(
         padding: EdgeInsets.all(12),
@@ -820,7 +935,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
         ),
       ),
     const SizedBox(height: 16),
-    _field(model, '模型名称（可选）', hint: '留空自动获取，或填写模型 ID'),
+    if (!cloud) _field(model, '模型名称（可选）', hint: '留空自动获取，或填写模型 ID'),
     if (models.isNotEmpty)
       DropdownButtonFormField<String>(
         dropdownColor: Colors.white,
@@ -840,9 +955,17 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
               ),
             )
             .toList(),
-        onChanged: (value) => setState(() => model.text = value!),
+        onChanged: testing || saving
+            ? null
+            : (value) => setState(() {
+                model.text = value!;
+                result = null;
+              }),
       ),
     const SizedBox(height: 12),
+  ];
+
+  List<Widget> _generationOptions() => [
     ExpansionTile(
       title: Text(ui(widget.agent.uiLanguage, '生成与并发参数')),
       initiallyExpanded: false,
@@ -942,16 +1065,38 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       ],
     ),
     const SizedBox(height: 24),
-    FilledButton(
-      onPressed: testing || saving ? null : save,
-      child: Text(ui(widget.agent.uiLanguage, saving ? '正在保存…' : '保存并使用')),
-    ),
+    if (cloud)
+      OutlinedButton(
+        onPressed: testing || saving || widget.agent.busy
+            ? null
+            : () => save(activate: false),
+        child: Text(ui(widget.agent.uiLanguage, '保存配置')),
+      ),
+    if (!cloud || !cloudLocked && !cloudRouteEditor)
+      FilledButton(
+        onPressed: testing || saving || widget.agent.busy ? null : () => save(),
+        child: Text(
+          ui(
+            widget.agent.uiLanguage,
+            saving
+                ? '正在保存…'
+                : cloud
+                ? '保存并切换到全云端'
+                : '保存并使用',
+          ),
+        ),
+      ),
     const SizedBox(height: 12),
     const Text(
       '获取模型成功仅代表列表接口可达；“测试生成”会实际请求一次模型。',
       style: TextStyle(color: Colors.grey, fontSize: 12),
     ),
   ];
+  bool get cannotTest =>
+      testing ||
+      saving ||
+      (cloud && (cloudLocked || widget.agent.inferenceRoute == 'edge'));
+
   Widget _field(
     TextEditingController controller,
     String label, {
@@ -965,7 +1110,10 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       enabled: !testing && !saving,
       child: TextField(
         controller: controller,
-        onChanged: controller == model ? (_) => setState(() {}) : null,
+        onChanged: (_) => setState(() {
+          result = null;
+          if (controller == address || controller == token) models = [];
+        }),
         enabled: !testing && !saving,
         obscureText: secret,
         decoration: InputDecoration(

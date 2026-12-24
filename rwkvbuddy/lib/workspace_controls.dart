@@ -272,6 +272,7 @@ class _ControlsState extends State<WorkspaceControls> {
                     'weak' => '弱网，云端延迟较高',
                     'online' => '云端模型列表已验证，生成能力以实际调用为准',
                     'missing' => '云端未列出所选模型，请检查模型名称和加载状态',
+                    'unlisted' => '无法获取云端模型列表，可填写模型 ID 测试生成',
                     'unavailable' => '云端服务异常，请检查鉴权或服务配置',
                     'offline' => '当前处于离线状态',
                     _ => '未探测外网',

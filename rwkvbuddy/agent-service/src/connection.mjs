@@ -15,7 +15,8 @@ export function connection(config = {}) {
   const protocol = config.protocol || defaultConnection.protocol;
   if (!['rwkv', 'python', 'chat'].includes(protocol)) throw new Error('请选择有效服务协议');
   let path = url.pathname.replace(/\/+$/, '').replace(/\/(?:models|batch\/completions|chat\/completions)$/, '');
-  if (!path.endsWith('/v1')) path += '/v1';
+  // Explicit compatibility roots (e.g. Gemini /v1beta/openai) are already versioned.
+  if (!path || (!config.cloudProvider && !/\/(?:v\d+|v1beta\/openai)$/.test(path))) path += '/v1';
   url.pathname = path;
   const baseUrl = url.toString().replace(/\/$/, '');
   const headers = { 'Content-Type': 'application/json' };
@@ -24,11 +25,11 @@ export function connection(config = {}) {
         /^(host|content-length|connection|transfer-encoding)$/i.test(key)) throw new Error('自定义请求头格式无效');
     headers[key] = String(value);
   }
-  const apiKey = local ? '' : config.apiKey || process.env.FOREMAN_PASSWORD ||
+  const apiKey = local ? '' : config.apiKey || (config.cloudProvider ? '' : process.env.FOREMAN_PASSWORD) ||
     (!config.baseUrl && !process.env.FOREMAN_BASE_URL ? defaultConnection.apiKey : '');
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-  const accessId = local ? '' : config.accessId || process.env.FOREMAN_CF_ACCESS_CLIENT_ID;
-  const accessSecret = local ? '' : config.accessSecret || process.env.FOREMAN_CF_ACCESS_CLIENT_SECRET;
+  const accessId = local ? '' : config.accessId || (!config.cloudProvider && process.env.FOREMAN_CF_ACCESS_CLIENT_ID);
+  const accessSecret = local ? '' : config.accessSecret || (!config.cloudProvider && process.env.FOREMAN_CF_ACCESS_CLIENT_SECRET);
   if (accessId) headers['CF-Access-Client-Id'] = accessId;
   if (accessSecret) headers['CF-Access-Client-Secret'] = accessSecret;
   const session = config.sessionId || (config.executionLocation === 'cloud' ? `rwkvbuddy-probe-${randomUUID()}` : '');
@@ -39,6 +40,25 @@ export function connection(config = {}) {
   }
   return { baseUrl, protocol, headers, apiKey, endpoint: `${baseUrl}/${protocol === 'rwkv' ? 'batch/completions' : 'chat/completions'}` };
 }
+// Keep server-specific decoding options out of third-party Chat Completions requests.
+export function compatibleBody(config, body) {
+  if (!config.cloudProvider || config.cloudProvider === 'rwkv' || !body.messages) return body;
+  const result = { ...body };
+  for (const key of ['chat_template_kwargs', 'enable_thinking', 'reasoning_effort',
+    'reasoning_budget_tokens', 'presence_penalty', 'frequency_penalty', 'logprobs']) delete result[key];
+  if (config.cloudProvider === 'anthropic') {
+    delete result.response_format;
+    delete result.top_p;
+  }
+  if (/^(gpt-5|o\d)/i.test(body.model)) {
+    result.max_completion_tokens = result.max_tokens;
+    delete result.max_tokens;
+    delete result.temperature;
+    delete result.top_p;
+  }
+  return result;
+}
+
 // Use reported serving limits only for the matching endpoint and model.
 // Never infer an active context from a model's theoretical training length.
 const modelWindows=new Map();
@@ -68,6 +88,11 @@ export async function listModels(config, signal) {
   } catch { throw new Error('连接失败或超过 15 秒，请检查地址、网络和代理配置'); }
   if (!response.ok) {
     await response.body?.cancel();
+    if (config.executionLocation === 'cloud' && [404, 405, 501].includes(response.status)) {
+      const error = new Error(`HTTP ${response.status}：模型列表接口不可用，请核对地址或填写模型 ID 测试生成`);
+      error.code = 'MODEL_LIST_UNAVAILABLE';
+      throw error;
+    }
     throw new Error(`HTTP ${response.status}：${response.status === 401 || response.status === 403 ? '服务拒绝访问，请检查令牌和请求头' : '无法获取模型列表'}`);
   }
   const reader = response.body.getReader();

@@ -321,6 +321,7 @@ void main() {
       await tester.pumpAndSettle();
       final address = find.widgetWithText(TextField, '服务地址');
       await tester.enterText(address, 'file:///invalid');
+      await tester.pumpAndSettle();
       final button = find.text('测试连接 / 获取模型');
       await tester.dragUntilVisible(
         button,

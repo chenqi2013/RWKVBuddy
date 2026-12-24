@@ -204,7 +204,12 @@ class AgentController extends ChangeNotifier {
   }
 
   void _applyModelProbe(Json result, bool generate) {
-    if (result['ok'] != true) {
+    if (!generate && result['listUnavailable'] == true) {
+      if (modelApiState != 'failed') {
+        modelApiState = lastModelSuccess == null ? 'unknown' : 'verified';
+        modelApiDetail = result['summary'] as String? ?? '无法获取模型列表';
+      }
+    } else if (result['ok'] != true) {
       _setModelFailure(result['summary'] as String? ?? '模型连接检查失败');
     } else if (generate) {
       _setModelSuccess();
@@ -408,6 +413,7 @@ class AgentController extends ChangeNotifier {
   DateTime? _lastHealth;
   int _networkEpoch = 0;
   static String cloudHealth(Json result, String model) {
+    if (result['listUnavailable'] == true) return 'unlisted';
     if (result['ok'] != true) return 'unavailable';
     if (model.isEmpty || !(result['models'] as List? ?? []).contains(model))
       return 'missing';
@@ -2005,7 +2011,7 @@ class AgentController extends ChangeNotifier {
         inferenceRoute != 'edge' &&
         (cloudConnection == null ||
             (cloudConnection!['apiKey'] as String? ?? '').isEmpty)) {
-      error = '请先在“模型服务 → 端云路由”配置云端连接与 API Key';
+      error = '请先在“模型服务 → 云端 API”配置云端连接与 API Key';
       update();
       return;
     }
@@ -2557,7 +2563,7 @@ class AgentController extends ChangeNotifier {
   void activateConnection(String id) {
     if (busy) return;
     final profile = connections.firstWhere((item) => item['id'] == id);
-    if (profile['executionLocation'] == 'cloud') {
+    if (connectionExecutionLocation(profile) == 'cloud') {
       if (offline) {
         error = '当前处于离线状态';
         update();
@@ -2607,6 +2613,7 @@ class AgentController extends ChangeNotifier {
         _loadComparison();
         if (!offline) inferenceRoute = 'cloud';
       } else {
+        if (inferenceRoute == 'cloud') setInferenceRoute('edge');
         activeConnectionId = id;
         config = {...value};
       }
@@ -2643,7 +2650,7 @@ class AgentController extends ChangeNotifier {
     if (cloudConnectionId == id) {
       cloudConnectionId =
           connections
-              .where((item) => item['executionLocation'] == 'cloud')
+              .where((item) => connectionExecutionLocation(item) == 'cloud')
               .firstOrNull?['id'] ??
           '';
       _loadComparison();

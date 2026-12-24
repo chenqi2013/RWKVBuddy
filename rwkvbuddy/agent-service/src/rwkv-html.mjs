@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { directRequest } from './rwkv-worker.mjs';
-import { connection } from './connection.mjs';
+import { connection, compatibleBody } from './connection.mjs';
 import { GenerationMetrics } from './generation-metrics.mjs';
 import { checkAbort } from './runtime.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -377,7 +377,7 @@ export class RwkvHtml {
       consumeEvent(JSON.parse(raw));
     };
     let response;
-    try { response = await this.request(this.target.endpoint, { body, headers: this.target.headers, signal: requestSignal,
+    try { response = await this.request(this.target.endpoint, { body: compatibleBody(this.config, body), headers: this.target.headers, signal: requestSignal,
       limit: chat ? 16 * 1024 * 1024 : 2 * 1024 * 1024, onLine: consume }); }
     catch (error) { checkAbort(signal); if(localFailure)throw localFailure;
       if(layout && deadline.aborted)completed=layout;

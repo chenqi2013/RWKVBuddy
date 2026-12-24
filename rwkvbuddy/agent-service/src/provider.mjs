@@ -1,5 +1,5 @@
 import { checkAbort } from './runtime.mjs';
-import { connection, listModels } from './connection.mjs';
+import { connection, listModels, compatibleBody } from './connection.mjs';
 import { GenerationMetrics } from './generation-metrics.mjs';
 import { loopbackFetch } from './loopback-http.mjs';
 import { conversationMessages } from './conversation.mjs';
@@ -169,7 +169,7 @@ export class Provider {
         try {
           onDelta(0, '', { phase: 'requesting' });
           response = await (config.inferenceMode === 'local' || config.managedGufo === true ? loopbackFetch : fetch)(target.endpoint, {
-            method: 'POST', headers, body: JSON.stringify(body), signal: requestSignal,
+            method: 'POST', headers, body: JSON.stringify(compatibleBody(config, body)), signal: requestSignal,
             redirect: config.inferenceMode === 'local' || config.managedGufo === true || /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/i.test(config.baseUrl) ? 'error' : 'follow',
           });
         } catch (error) {
