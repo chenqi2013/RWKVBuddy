@@ -190,6 +190,7 @@ class _TraceViewState extends State<TraceView> {
       : trace['kind'] == 'ocr'
       ? '图片识别'
       : switch (trace['name']) {
+          _ when _isCloudImage(trace) => trace['input']['purpose'] as String,
           _ when trace['kind'] == 'html' =>
             trace['input']?['purpose'] == 'data-report-layout'
                 ? '网页解读与排版'
@@ -331,7 +332,9 @@ class _TraceViewState extends State<TraceView> {
             padding: const EdgeInsets.symmetric(vertical: 10),
             child: Text(
               (turn ?? agent.run)?['status'] == 'running'
-                  ? '正在准备资料…'
+                  ? (turn ?? agent.run)?['media']?['cloud'] == true
+                        ? '正在准备云端生图请求…'
+                        : '正在准备资料…'
                   : '暂无处理记录',
               style: const TextStyle(fontSize: 12, color: Colors.grey),
             ),
@@ -340,6 +343,7 @@ class _TraceViewState extends State<TraceView> {
           _readList(reads),
         ..._steps(traces, reads, runStatus),
         if (runStatus == 'completed' &&
+            !traces.any(_isCloudImage) &&
             traces.any((trace) => trace['kind'] == 'model') &&
             !traces.any(
               (trace) =>
@@ -503,8 +507,67 @@ class _TraceViewState extends State<TraceView> {
     return rows;
   }
 
+  bool _isCloudImage(Json trace) =>
+      trace['kind'] == 'model' &&
+      const ['云端改图', '云端文生图'].contains(trace['input']?['purpose']);
+
+  Widget _imageOperation(Json trace, Json input) {
+    final running = trace['status'] == 'running';
+    final started = DateTime.tryParse('${trace['startedAt']}');
+    final elapsed = started == null
+        ? 0
+        : DateTime.now().difference(started).inSeconds.clamp(0, 86400);
+    final timeout = input['imageTimeoutSeconds'] as num?;
+    final bytes = trace['imageBytes'] as num? ?? 0;
+    final phase = trace['phase'];
+    final stage = switch (phase) {
+      'image_sending' =>
+        input['reference'] == true ? '正在连接服务并上传参考图' : '正在发送生图请求',
+      'image_waiting' => '请求已发出，等待云端返回',
+      'image_receiving' => '已收到响应，正在接收数据',
+      'image_downloading' => '正在下载成图',
+      'image_checking' => '正在校验图片',
+      'image_saving' => '正在保存到成果文件',
+      _ => '正在准备生图请求',
+    };
+    String size(num n) => n >= 1048576
+        ? '${(n / 1048576).toStringAsFixed(1)} MB'
+        : '${(n / 1024).ceil()} KB';
+    final details = [
+      if (input['referenceBytes'] is num)
+        '参考图 ${size(input['referenceBytes'])}',
+      if (trace['httpStatus'] != null) 'HTTP ${trace['httpStatus']}',
+      if (bytes > 0)
+        '${phase == 'image_receiving' ? '已接收' : '图片'} ${size(bytes)}',
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (running) ...[
+          const SizedBox(height: 8),
+          const LinearProgressIndicator(minHeight: 3),
+          const SizedBox(height: 6),
+          Text(
+            '$stage · 已用 $elapsed 秒',
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          ),
+          if (timeout != null)
+            _note(
+              '本次请求超时设置为 ${timeout % 60 == 0 ? "${timeout ~/ 60} 分钟" : "$timeout 秒"}',
+            ),
+          if (elapsed >= 60 &&
+              (phase == 'image_waiting' || phase == 'image_receiving'))
+            _note('服务尚未返回完整图片，无法判断排队或生成进度。可以继续等待，请勿重复提交，以免重复计费。'),
+        ] else if (trace['status'] != 'completed' && phase != null)
+          _note('停止时的阶段 · $stage'),
+        if (details.isNotEmpty) _note(details.join(' · ')),
+      ],
+    );
+  }
+
   Widget _operation(Json trace) {
     final input = parsed(trace['input']);
+    if (_isCloudImage(trace)) return _imageOperation(trace, input);
     final output = parsed(trace['output']);
     final name = trace['name'];
     final rows = <Widget>[];

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'agent_controller.dart';
+import 'cloud_providers.dart';
 import 'workspace_language.dart';
 import 'inference_routing.dart';
 
@@ -17,7 +18,11 @@ class InferenceRoutingPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cloudProfiles = agent.connections
-        .where((p) => connectionExecutionLocation(p) == 'cloud')
+        .where(
+          (p) =>
+              connectionExecutionLocation(p) == 'cloud' &&
+              !isImageConnection(p),
+        )
         .toList();
     final edgeProfiles = agent.connections
         .where(

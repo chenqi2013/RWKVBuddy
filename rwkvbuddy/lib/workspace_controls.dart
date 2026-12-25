@@ -328,6 +328,7 @@ class _ControlsState extends State<WorkspaceControls> {
                   Icons.alt_route_rounded,
                   (v) {
                     if (v != 'edge' &&
+                        a.cloudImage == null &&
                         (a.cloudConnection?['apiKey'] as String? ?? '')
                             .isEmpty) {
                       widget.settings();

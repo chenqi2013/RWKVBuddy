@@ -1,5 +1,6 @@
 import { checkAbort } from './runtime.mjs';
 import { connection, listModels, compatibleBody } from './connection.mjs';
+import { imageProfile } from './cloud-images.mjs';
 import { GenerationMetrics } from './generation-metrics.mjs';
 import { loopbackFetch } from './loopback-http.mjs';
 import { conversationMessages } from './conversation.mjs';
@@ -88,6 +89,8 @@ export class Provider {
       const headers = target.headers;
       const password = target.apiKey;
       const model = await this.resolveModel(signal);
+      if (config.executionLocation === 'cloud' && imageProfile({...config,model}))
+        throw new Error('当前是生图模型，请在云端 API 中另外选择对话模型');
       if (options.images?.length && (mode !== 'chat' || native)) {
         throw new Error('模型 OCR 需要支持图片输入的在线 Chat Completions 连接，请在模型服务中选择视觉模型');
       }

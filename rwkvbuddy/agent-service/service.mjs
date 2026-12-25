@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {artifact,attachImage,saveArtifact} from './src/artifact-preview.mjs';
 import {posterModels,studioModels} from './src/poster-models.mjs';
 import { isVideo,probeVideo,inspectReference } from './src/media-creator.mjs';
+import { imageProfile, requestCloudImage } from './src/cloud-images.mjs';
 import { inspectAttachment } from './src/attachments.mjs';
 import readline from 'node:readline';
 import { mkdirSync, existsSync, readFileSync, copyFileSync, writeFileSync, renameSync, rmSync, lstatSync } from 'node:fs';
@@ -295,6 +296,13 @@ function processCommand(command) {
         void (async () => {
           try {
             const start = Date.now();
+            if (command.generate && command.config?.executionLocation === 'cloud' && imageProfile(command.config)) {
+              if (!command.confirmImageTest) throw Error('测试生图可能产生费用，请先确认');
+              await requestCloudImage(command.config, 'A single blue circle on a white background.', deadline(180000));
+              send({ type:'connection.result',payload:{requestId:id,ok:true,generation:true,
+                latencyMs:Date.now()-start,summary:'云端生图测试通过，已收到图片'} });
+              return;
+            }
             if (command.config?.workerBatch === true && command.generate) {
               await new RwkvHtml(command.config).generate('制作连接测试页面', '连接测试成功。', deadline(180000));
               send({ type: 'connection.result', payload: { requestId: id, ok: true, generation: true, latencyMs: Date.now() - start,
@@ -394,11 +402,17 @@ function processCommand(command) {
               command.pageSourceAnswer = parent.answer;
             const outputSnapshot = join(dataRoot, parent.id, 'outputs.snapshot.json');
             const previousSnapshot = existsSync(outputSnapshot) ? outputSnapshot : join(dataRoot, parent.id, 'inputs.snapshot.json');
-            if (!existsSync(previousSnapshot)&&!command.takeover&&!command.revision) throw new Error('该历史任务缺少可复用资料，请重新添加文件');
+            if (!existsSync(previousSnapshot)&&!command.takeover&&!command.revision&&!parent.media?.cloud) throw new Error('该历史任务缺少可复用资料，请重新添加文件');
             if(existsSync(previousSnapshot))command.reuseSnapshot = previousSnapshot;
             command.sourceMode = parent.sourceMode || 'directory';
             command.selectedFiles = parent.selectedFiles || [];
             command.workspace = parent.workspace || '';
+            if (parent.media?.cloud) {
+              command.selectedFiles = [];
+              command.sourceMode = 'text';
+              command.workspace = '';
+              delete command.reuseSnapshot;
+            }
           }
         }
         if(command.privateData && command.routing?.mode==='cloud') throw new Error('敏感会话不能发送至云端');
@@ -427,7 +441,7 @@ function processCommand(command) {
         });
         break;
       }
-      case 'cancel': if (active && (!command.runId || command.runId === active.id)) active.cancel(); break;
+      case 'cancel': if (active && (!command.runId || command.runId === active.id)) active.cancel('client'); break;
       case 'html.retry': {
         if (active) throw new Error('请先等待当前任务完成');
         const state = savedRun(command.runId);
@@ -520,7 +534,7 @@ function processCommand(command) {
 async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
-  active?.cancel();
+  active?.cancel('shutdown');
   const backendClosed = backend.close();
   if (activePromise) await activePromise;
   if(demoRoot)try { switchExhibition('exit'); } catch(e){console.error(e.message);}

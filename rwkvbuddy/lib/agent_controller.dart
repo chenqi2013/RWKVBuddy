@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'inference_routing.dart';
+import 'cloud_providers.dart';
 import 'agent_templates.dart';
 
 export 'agent_templates.dart' show Json;
@@ -433,7 +434,7 @@ class AgentController extends ChangeNotifier {
         networkChange('offline');
         return;
       }
-      final url = Uri.tryParse('${cloudConnection?['baseUrl']}');
+      final url = Uri.tryParse('${networkProfile?['baseUrl']}');
       if (route != inferenceRoute) return;
       // Automatic fallback may test TCP reachability, never replay work or send credentials.
       // An explicit device-only lock suppresses even these probes.
@@ -458,7 +459,7 @@ class AgentController extends ChangeNotifier {
         return;
       }
       // An authenticated model-list check never sends user content or triggers generation.
-      final profile = cloudConnection;
+      final profile = networkProfile;
       if (profile == null) return;
       final key = _modelKey(profile);
       if (_probeKey != key ||
@@ -471,8 +472,8 @@ class AgentController extends ChangeNotifier {
         if (epoch != _networkEpoch ||
             _disposed ||
             inferenceRoute != route ||
-            cloudConnection == null ||
-            key != _modelKey(cloudConnection!))
+            networkProfile == null ||
+            key != _modelKey(networkProfile!))
           return;
         _lastHealth = DateTime.now();
         _probeKey = key;
@@ -556,7 +557,8 @@ class AgentController extends ChangeNotifier {
     final originalRoute = inferenceRoute,
         originalMode = mode,
         active = activeConnectionId,
-        cloud = cloudConnectionId;
+        cloud = cloudConnectionId,
+        image = cloudImageId;
     final language = uiLanguage,
         response = responseLanguage,
         folder = toolFolder,
@@ -588,6 +590,7 @@ class AgentController extends ChangeNotifier {
       mode = originalMode;
       activeConnectionId = active;
       cloudConnectionId = cloud;
+      cloudImageId = image;
       uiLanguage = language;
       responseLanguage = response;
       toolFolder = exhibition ? '' : folder;
@@ -653,10 +656,26 @@ class AgentController extends ChangeNotifier {
   bool delegateToRwkv = false;
   String inferenceRoute = 'edge';
   String cloudConnectionId = 'rwkv-cloud-shenzhen';
-  Json? get cloudConnection =>
-      connections.where((p) => p['id'] == cloudConnectionId).firstOrNull;
+  String cloudImageId = '';
+  Json? get cloudImage => connections
+      .where(
+        (p) =>
+            p['id'] == cloudImageId &&
+            isImageConnection(p) &&
+            connectionExecutionLocation(p) == 'cloud',
+      )
+      .firstOrNull;
+  bool get imageOnly =>
+      cloudImage != null && (cloudConnection?['apiKey'] ?? '').isEmpty;
+  Json? get networkProfile => imageOnly ? cloudImage : cloudConnection;
+  bool get localChatWithCloudImages => inferenceRoute == 'hybrid' && imageOnly;
+  Json? get cloudConnection => connections
+      .where((p) => p['id'] == cloudConnectionId && !isImageConnection(p))
+      .firstOrNull;
   Json get taskConfig => inferenceRoute == 'cloud'
-      ? cloudConnection ?? {...cloudRoutingPreset}
+      ? imageOnly
+            ? cloudImage!
+            : cloudConnection ?? {...cloudRoutingPreset}
       : config;
   Json? get htmlConnection => inferenceRoute == 'cloud'
       ? cloudConnection == null
@@ -670,7 +689,7 @@ class AgentController extends ChangeNotifier {
                 ? {...config, 'htmlTransport': 'openai-chat'}
                 : null);
   Json get routingCommand => {
-    'mode': inferenceRoute,
+    'mode': localChatWithCloudImages ? 'edge' : inferenceRoute,
     'deviceOnly': true,
     'privacyRoots': policies['folders'] ?? [],
     'sensitiveWords': policies['words'] ?? [],
@@ -682,7 +701,7 @@ class AgentController extends ChangeNotifier {
       'inputNames': [workspace, ...selectedFiles],
     },
     'edge': config,
-    if (cloudConnection != null)
+    if (cloudConnection != null && !localChatWithCloudImages)
       'cloud': {...cloudConnection!, 'executionLocation': 'cloud'},
     if (inferenceRoute == 'cloud' && workerConnection != null)
       'edgeHtml': workerConnection,
@@ -725,15 +744,25 @@ class AgentController extends ChangeNotifier {
       return;
     }
     inferenceRoute = value;
-    if (value == 'cloud' && cloudConnection != null) mode = 'rwkv';
+    if (value == 'cloud' && (cloudConnection != null || cloudImage != null))
+      mode = 'rwkv';
     update();
     unawaited(savePreferences());
   }
 
   void setCloudConnection(String id) {
     if (busy) return;
+    if (connections.any((p) => p['id'] == id && isImageConnection(p))) return;
     cloudConnectionId = id;
     _loadComparison();
+    update();
+    unawaited(savePreferences());
+  }
+
+  void selectCloudImage(String id) {
+    if (busy || !connections.any((p) => p['id'] == id && isImageConnection(p)))
+      return;
+    cloudImageId = id;
     update();
     unawaited(savePreferences());
   }
@@ -838,6 +867,94 @@ class AgentController extends ChangeNotifier {
   bool get mediaMode => !groupChat && persona?['id'] == 'hub_media_0';
   bool get textImageMode => mediaMode && selectedFiles.isEmpty;
 
+  bool get cloudMediaMode =>
+      (textImageMode || photoMode) && mediaOptions['cloud'] == true;
+  bool get hasCloudArtwork =>
+      run?['media']?['cloud'] == true &&
+      pendingFiles.isEmpty &&
+      !inputsChanged &&
+      (run?['deliverables'] as List? ?? []).any(
+        (f) => f['name'] == '创意主图.png' && f['imported'] != true,
+      );
+
+  bool usePreviousImage(String question) =>
+      hasCloudArtwork &&
+      (mediaMode ? mediaOptions['fromOriginal'] != true : true) &&
+      (photoMode || requestsImageEdit(question));
+
+  bool wantsCloudImage(String question) {
+    if (mediaMode) return cloudMediaMode;
+    if (inferenceRoute == 'edge' ||
+        cloudImage == null ||
+        groupChat ||
+        persona != null ||
+        useMcp ||
+        useStatistics ||
+        useFolder ||
+        workspace.isNotEmpty ||
+        selectedFiles.isNotEmpty)
+      return false;
+    return requestsImage(question) || usePreviousImage(question);
+  }
+
+  void _startCloudImage(String question, bool uploadConfirmed) {
+    final image = cloudImage;
+    final previous = usePreviousImage(question);
+    final edit = photoMode || previous;
+    if (inferenceRoute == 'edge' || offline) {
+      error = '当前仅允许本机处理，请先切换到智能混合或全云端';
+    } else if (image == null || (image['apiKey'] ?? '').isEmpty) {
+      error = '请在模型服务 → 云端 API 中选择生图模型并填写 API Key';
+    } else if (edit && !uploadConfirmed) {
+      error = '请在输入框重新提交并确认上传参考图';
+    } else {
+      busy = true;
+      error = notice = '';
+      final profile = {
+        ...image,
+        'executionLocation': 'cloud',
+        'modelType': 'image',
+      };
+      send({
+        'type': 'run',
+        'mode': 'rwkv',
+        if (mediaMode) 'persona': persona,
+        'media': {
+          'cloud': true,
+          'kind': edit ? 'image' : 'text',
+          if (previous) 'previous': true,
+          if (mediaMode) 'size': mediaOptions['size'] ?? 'auto',
+        },
+        if (edit) 'confirmImageUpload': true,
+        if (pendingFiles.isNotEmpty) 'newMediaInput': true,
+        'question': question.trim(),
+        'workspace': '',
+        'sourceMode': photoMode ? 'files' : 'text',
+        'selectedFiles': photoMode ? List.of(selectedFiles) : <String>[],
+        if (runId.isNotEmpty) 'parentRunId': runId,
+        if (revision != null) 'revision': revision,
+        if (exhibition) 'exhibition': true,
+        if (projectRoot.isNotEmpty)
+          'project': {'root': projectRoot, ...projectSettings},
+        'reuseInputs': false,
+        'config': profile,
+        'routing': {
+          'mode': 'cloud',
+          'deviceOnly': true,
+          'cloud': profile,
+          'privacyRoots': policies['folders'] ?? [],
+          'sensitiveWords': policies['words'] ?? [],
+        },
+      });
+      if (error.isEmpty) {
+        inputsChanged = false;
+        pendingFiles = [];
+        mediaOptions.remove('fromOriginal');
+      }
+    }
+    update();
+  }
+
   void useTextImage() {
     if (busy || !mediaMode) return;
     inspections.clear();
@@ -868,7 +985,9 @@ class AgentController extends ChangeNotifier {
     final selected = mediaOptions['editMode'];
     if (mediaMode && (selected == 'studio' || selectedFiles.length > 1))
       return 'studio';
-    if (selected == 'free' || selected == 'product' || (photoMode && selected == 'region')) {
+    if (selected == 'free' ||
+        selected == 'product' ||
+        (photoMode && selected == 'region')) {
       return selected;
     }
     return 'auto';
@@ -1925,7 +2044,12 @@ class AgentController extends ChangeNotifier {
   }
 
   void start(String question) => startManaged(question, null);
-  void startManaged(String question, Json? managedTeam) {
+  void startManaged(
+    String question,
+    Json? managedTeam, {
+    bool confirmImageUpload = false,
+    bool chatOnly = false,
+  }) {
     if (busy || switchingExhibition || question.trim().isEmpty) return;
     final members =
         (managedTeam ?? (groupChat ? team : null))?['members'] as List? ?? [];
@@ -1960,8 +2084,22 @@ class AgentController extends ChangeNotifier {
       update();
       return;
     }
+    if (!chatOnly && managedTeam == null && wantsCloudImage(question)) {
+      if (locked) {
+        error = '财务、敏感资料或未授权项目不能用于云端生图，请使用本机生图';
+        update();
+        return;
+      }
+      _startCloudImage(question, confirmImageUpload);
+      return;
+    }
     if (mediaMode) {
       _startMedia(question);
+      return;
+    }
+    if (inferenceRoute == 'cloud' && !forceDevice && imageOnly) {
+      error = '当前仅配置了云端生图模型。普通问答请另选云端对话模型，或切换到全端侧';
+      update();
       return;
     }
     if (selectedFiles.any(_video)) {
@@ -2008,6 +2146,7 @@ class AgentController extends ChangeNotifier {
     }
     if (mode == 'rwkv' &&
         !forceDevice &&
+        !localChatWithCloudImages &&
         inferenceRoute != 'edge' &&
         (cloudConnection == null ||
             (cloudConnection!['apiKey'] as String? ?? '').isEmpty)) {
@@ -2049,7 +2188,10 @@ class AgentController extends ChangeNotifier {
     notice = '';
     busy = true;
     final parentRunId = runId;
-    final reuse = parentRunId.isNotEmpty && !inputsChanged;
+    final reuse =
+        parentRunId.isNotEmpty &&
+        !inputsChanged &&
+        run?['media']?['cloud'] != true;
     final actualSource = sourceMode == 'files'
         ? 'files'
         : workspace.isEmpty
@@ -2316,9 +2458,12 @@ class AgentController extends ChangeNotifier {
         final template = agentTemplates.firstWhere((t) => t['id'] == 'media');
         persona = _maps(template['members']).single;
       }
+      final keepCloud = cloudMediaMode && !added.any(_video) && !multi;
+      if (!keepCloud) mediaOptions.remove('cloud');
       if (mediaOptions['kind'] == 'text' ||
           (added.any(_video) && mediaOptions['kind'] == 'image')) {
         mediaOptions = Json.from(defaultMedia);
+        if (keepCloud) mediaOptions['cloud'] = true;
       }
       if (multi) mediaOptions['editMode'] = 'studio';
       mediaOptions.remove('fromOriginal');
@@ -2411,12 +2556,17 @@ class AgentController extends ChangeNotifier {
       'requestId': id,
       'config': draft,
       'generate': generate,
+      if (generate && isImageConnection(draft)) 'confirmImageTest': true,
       if (healthOnly) 'healthOnly': true,
     });
     try {
       final result = await completer.future.timeout(
         Duration(
-          seconds: draft['inferenceMode'] == 'local' && generate ? 150 : 30,
+          seconds: generate && isImageConnection(draft)
+              ? 190
+              : draft['inferenceMode'] == 'local' && generate
+              ? 150
+              : 30,
         ),
       );
       if (!healthOnly &&
@@ -2574,8 +2724,12 @@ class AgentController extends ChangeNotifier {
         update();
         return;
       }
-      cloudConnectionId = id;
-      _loadComparison();
+      if (isImageConnection(profile)) {
+        cloudImageId = id;
+      } else {
+        cloudConnectionId = id;
+        _loadComparison();
+      }
       inferenceRoute = 'cloud';
       mode = 'rwkv';
       update();
@@ -2607,10 +2761,17 @@ class AgentController extends ChangeNotifier {
       connections[index] = value;
     }
     if (!activate && id == cloudConnectionId) _loadComparison();
+    if (id == cloudImageId && !isImageConnection(value)) cloudImageId = '';
+    if (id == cloudConnectionId && isImageConnection(value))
+      cloudConnectionId = '';
     if (activate) {
       if (value['executionLocation'] == 'cloud') {
-        cloudConnectionId = id;
-        _loadComparison();
+        if (isImageConnection(value)) {
+          cloudImageId = id;
+        } else {
+          cloudConnectionId = id;
+          _loadComparison();
+        }
         if (!offline) inferenceRoute = 'cloud';
       } else {
         if (inferenceRoute == 'cloud') setInferenceRoute('edge');
@@ -2645,12 +2806,17 @@ class AgentController extends ChangeNotifier {
   Future<void> deleteConnection(String id) async {
     if (busy || exhibition) return;
     connections.removeWhere((item) => item['id'] == id);
+    if (cloudImageId == id) cloudImageId = '';
     prices.remove(id);
     prices.removeWhere((key, _) => key.startsWith('[${jsonEncode(id)},'));
     if (cloudConnectionId == id) {
       cloudConnectionId =
           connections
-              .where((item) => connectionExecutionLocation(item) == 'cloud')
+              .where(
+                (item) =>
+                    connectionExecutionLocation(item) == 'cloud' &&
+                    !isImageConnection(item),
+              )
               .firstOrNull?['id'] ??
           '';
       _loadComparison();
@@ -2705,6 +2871,7 @@ class AgentController extends ChangeNotifier {
           inferenceRoute = saved['inferenceRoute'] as String;
         cloudConnectionId =
             saved['cloudConnectionId'] as String? ?? 'rwkv-cloud-shenzhen';
+        cloudImageId = saved['cloudImageId'] as String? ?? '';
         htmlPageCount = _resolveHtmlPageCount(saved['htmlPageCount']);
         htmlMaxCharacters = _resolveHtmlMaxCharacters(
           saved['htmlMaxCharacters'],
@@ -2741,6 +2908,13 @@ class AgentController extends ChangeNotifier {
           config.addAll(Map<String, dynamic>.from(saved['config'] as Map));
         }
         connections = _maps(saved['connections']);
+        // Older releases stored the active image model in the chat slot.
+        if (connections.any(
+          (p) => p['id'] == cloudConnectionId && isImageConnection(p),
+        )) {
+          if (cloudImageId.isEmpty) cloudImageId = cloudConnectionId;
+          cloudConnectionId = '';
+        }
         for (final profile in connections) {
           final id = profile['id'];
           if (prices[id] is Map) {
@@ -2836,6 +3010,7 @@ class AgentController extends ChangeNotifier {
       'delegateToRwkv': delegateToRwkv,
       'inferenceRoute': inferenceRoute,
       'cloudConnectionId': cloudConnectionId,
+      'cloudImageId': cloudImageId,
       'htmlPageCount': htmlPageCount,
       'htmlMaxCharacters': htmlMaxCharacters,
       'htmlLengthPolicyVersion': htmlLengthPolicyVersion,

@@ -571,7 +571,8 @@ class _WorkspacePageState extends State<WorkspacePage>
         planning ||
         agent.switchingExhibition)
       return;
-    if (agent.photoMode &&
+    if (!agent.cloudMediaMode &&
+        agent.photoMode &&
         agent.mediaEditMode == 'region' &&
         agent.mediaOptions['region'] == null) {
       if (!await _pickRegion() || !mounted) return;
@@ -579,6 +580,64 @@ class _WorkspacePageState extends State<WorkspacePage>
     final question = agent.mediaMode && prompt.text.trim().isEmpty
         ? '分析视频画面与亮点，写一段社媒发布文案。'
         : prompt.text;
+    if (agent.wantsCloudImage(question)) {
+      final model = agent.cloudImage;
+      final previous = agent.usePreviousImage(question);
+      final upload = previous || agent.photoMode;
+      if (model == null || agent.inferenceRoute == 'edge' || agent.offline) {
+        agent.start(question);
+        return;
+      }
+      final reference = previous ? '上轮生成的图片' : agent.selectedFiles.firstOrNull;
+      final host = Uri.tryParse(model['baseUrl'])?.host ?? '';
+      if (!agent.mediaMode || upload) {
+        planning = true;
+        final choice = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(upload ? '确认上传图片并修改？' : '使用云端生图？'),
+            content: Text(
+              '将向 $host 的 ${model['model']} 发送本次描述${upload ? '及参考图（$reference）' : ''}，可能产生费用。',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('取消'),
+              ),
+              if (!agent.mediaMode)
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, 'chat'),
+                  child: const Text('仅文字回答'),
+                ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, 'image'),
+                child: Text(upload ? '确认上传并改图' : '生成图片'),
+              ),
+            ],
+          ),
+        );
+        planning = false;
+        if (!mounted ||
+            choice == null ||
+            agent.busy ||
+            prompt.text != question ||
+            agent.cloudImage != model ||
+            !agent.wantsCloudImage(question) ||
+            previous != agent.usePreviousImage(question) ||
+            (!previous && reference != agent.selectedFiles.firstOrNull))
+          return;
+        agent.startManaged(
+          question,
+          null,
+          confirmImageUpload: upload,
+          chatOnly: choice == 'chat',
+        );
+      } else {
+        agent.start(question);
+      }
+      if (agent.error.isEmpty) prompt.clear();
+      return;
+    }
     final plan = agent.mediaMode
         ? null
         : delegationPlan(
@@ -1787,18 +1846,57 @@ class _WorkspacePageState extends State<WorkspacePage>
           icon: const Icon(Icons.perm_media_outlined, size: 18),
           label: Text(tr(agent.selectedFiles.isEmpty ? '添加图片或视频' : '更换素材')),
         ),
-        if (agent.mediaModel != null &&
-            (!agent.textImageMode || agent.mediaOptions['optimizePrompt'] != false) &&
-            (!agent.hasVideo || agent.studioMode || agent.mediaOptions['poster'] == true))
+        if (agent.textImageMode || agent.photoMode) ...[
+          ChoiceChip(
+            label: Text(tr('本机生图')),
+            selected: !agent.cloudMediaMode,
+            onSelected: agent.busy
+                ? null
+                : (_) {
+                    agent.mediaOptions.remove('cloud');
+                    agent.update();
+                  },
+          ),
+          ChoiceChip(
+            key: const Key('use-cloud-image'),
+            label: Text(tr('云端生图')),
+            selected: agent.cloudMediaMode,
+            onSelected: agent.busy
+                ? null
+                : (_) async {
+                    if (agent.cloudImage == null) await _settings();
+                    if (!mounted || agent.busy || agent.cloudImage == null)
+                      return;
+                    if (agent.inferenceRoute == 'edge') {
+                      agent.error = '当前为全端侧，请先在顶部切换到全云端或智能混合';
+                    } else {
+                      agent.error = '';
+                      agent.mediaOptions['cloud'] = true;
+                      agent.mediaOptions.remove('editMode');
+                      agent.mediaOptions.remove('region');
+                    }
+                    agent.update();
+                  },
+          ),
+        ],
+        if (!agent.cloudMediaMode &&
+            agent.mediaModel != null &&
+            (!agent.textImageMode ||
+                agent.mediaOptions['optimizePrompt'] != false) &&
+            (!agent.hasVideo ||
+                agent.studioMode ||
+                agent.mediaOptions['poster'] == true))
           FilterChip(
             key: const Key('compare-images'),
             label: Text(tr('两版择优')),
             tooltip: tr('最多生成两版，核对后保留一版，耗时更长'),
             selected: agent.mediaOptions['compare'] == true,
-            onSelected: agent.busy ? null : (value) {
-              agent.mediaOptions['compare'] = value;
-              agent.update();
-            },
+            onSelected: agent.busy
+                ? null
+                : (value) {
+                    agent.mediaOptions['compare'] = value;
+                    agent.update();
+                  },
           ),
         if (agent.selectedFiles.isNotEmpty)
           TextButton.icon(
@@ -1807,199 +1905,236 @@ class _WorkspacePageState extends State<WorkspacePage>
             icon: const Icon(Icons.text_fields, size: 17),
             label: Text(tr('切换到文生图')),
           ),
-        if (agent.selectedFiles.isNotEmpty)
+        if (agent.cloudMediaMode) ...[
           DropdownButton<String>(
-            key: const Key('media-edit-mode'),
             isDense: true,
-            value: agent.mediaEditMode,
+            value: agent.mediaOptions['size'] ?? 'auto',
             items: [
-              if (agent.selectedFiles.length == 1)
-                DropdownMenuItem(value: 'auto', child: Text(tr('智能创作'))),
-              if (agent.selectedFiles.length == 1)
-                DropdownMenuItem(value: 'product', child: Text(tr('产品保真'))),
-              DropdownMenuItem(value: 'studio', child: Text(tr('商业精修'))),
-              if (agent.photoMode)
-                DropdownMenuItem(value: 'region', child: Text(tr('局部修改'))),
-              if (agent.selectedFiles.length == 1)
-                DropdownMenuItem(value: 'free', child: Text(tr('自由创作'))),
-            ],
-            onChanged: agent.busy
-                ? null
-                : (value) {
-                    agent.mediaOptions['editMode'] = value;
-                    agent.mediaOptions.remove('region');
-                    agent.update();
-                  },
-          ),
-        if (agent.studioMode && agent.selectedFiles.isNotEmpty) ...[
-          DropdownButton<String>(
-            key: const Key('studio-model'),
-            value: agent.studioModel,
-            isDense: true,
-            hint: Text(tr('未检测到精修模型')),
-            items: [
-              for (final model in agent.studioModels)
-                DropdownMenuItem<String>(
-                  value: model['id'],
-                  child: Text(model['name']),
+              for (final entry in const {
+                'auto': '自动尺寸',
+                '1024x1024': '方形 1:1',
+                '1536x1024': '横向 3:2',
+                '1024x1536': '竖向 2:3',
+              }.entries)
+                DropdownMenuItem(
+                  value: entry.key,
+                  child: Text(tr(entry.value)),
                 ),
             ],
             onChanged: agent.busy
                 ? null
-                : (value) {
-                    agent.mediaOptions['studioModel'] = value;
+                : (size) {
+                    agent.mediaOptions['size'] = size;
                     agent.update();
                   },
           ),
-          for (final entry in {
-            'posterDetail': '高清重绘',
-            if (agent.hasVideo) 'clip': '自动剪辑',
-          }.entries)
+          if (agent.photoMode && agent.hasCloudArtwork)
             FilterChip(
-              label: Text(
-                tr(entry.value),
-                style: const TextStyle(fontSize: 12),
-              ),
-              visualDensity: VisualDensity.compact,
-              selected: agent.mediaOptions[entry.key] == true,
+              label: const Text('从原图修改'),
+              selected: agent.mediaOptions['fromOriginal'] == true,
               onSelected: agent.busy
                   ? null
-                  : (enabled) {
-                      agent.mediaOptions[entry.key] = enabled;
+                  : (v) {
+                      agent.mediaOptions['fromOriginal'] = v;
                       agent.update();
                     },
             ),
-          Text(
-            tr('主图重绘后核对细节，其他视角使用实拍'),
-            style: const TextStyle(fontSize: 11, color: muted),
-          ),
-        ] else if (agent.photoMode) ...[
-          Text(
-            tr('图生图'),
-            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-          ),
-          if (agent.hasPreviousPhoto)
-            DropdownButton<bool>(
-              key: const Key('photo-reference'),
+          const Text('由云端服务商计费', style: TextStyle(fontSize: 11, color: muted)),
+        ] else ...[
+          if (agent.selectedFiles.isNotEmpty)
+            DropdownButton<String>(
+              key: const Key('media-edit-mode'),
               isDense: true,
-              value: agent.mediaOptions['fromOriginal'] == true,
+              value: agent.mediaEditMode,
               items: [
-                DropdownMenuItem(value: false, child: Text(tr('基于上一轮成图'))),
-                DropdownMenuItem(value: true, child: Text(tr('基于上传原图'))),
+                if (agent.selectedFiles.length == 1)
+                  DropdownMenuItem(value: 'auto', child: Text(tr('智能创作'))),
+                if (agent.selectedFiles.length == 1)
+                  DropdownMenuItem(value: 'product', child: Text(tr('产品保真'))),
+                DropdownMenuItem(value: 'studio', child: Text(tr('商业精修'))),
+                if (agent.photoMode)
+                  DropdownMenuItem(value: 'region', child: Text(tr('局部修改'))),
+                if (agent.selectedFiles.length == 1)
+                  DropdownMenuItem(value: 'free', child: Text(tr('自由创作'))),
               ],
               onChanged: agent.busy
                   ? null
                   : (value) {
-                      agent.mediaOptions['fromOriginal'] = value == true;
+                      agent.mediaOptions['editMode'] = value;
                       agent.mediaOptions.remove('region');
                       agent.update();
                     },
             ),
-          if (agent.mediaEditMode == 'region')
-            TextButton.icon(
-              key: const Key('photo-select-region'),
-              onPressed: agent.busy ? null : _pickRegion,
-              icon: const Icon(Icons.crop_free, size: 17),
-              label: Text(
-                tr(
-                  agent.mediaOptions['region'] == null ? '框选修改范围' : '已框选 · 重选',
-                ),
-              ),
-            ),
-          FilterChip(
-            label: Text(tr('高清重绘'), style: const TextStyle(fontSize: 12)),
-            visualDensity: VisualDensity.compact,
-            selected: agent.mediaOptions['posterDetail'] == true,
-            onSelected: agent.busy
-                ? null
-                : (value) {
-                    agent.mediaOptions['posterDetail'] = value;
-                    agent.update();
-                  },
-          ),
-          Text(
-            tr(switch (agent.mediaEditMode) {
-              'auto' => '自动选择保真、精修或重绘，框选请用局部修改',
-              'product' => '默认保留主体，要求人物手持时重绘场景',
-              'region' => '仅修改选区，框外保持不变',
-              _ => '整图重绘，产品细节可能改变',
-            }),
-            style: const TextStyle(fontSize: 11, color: muted),
-          ),
-        ] else if (agent.textImageMode)
-          _posterSettings()
-        else ...[
-          Text(
-            tr('画面分析与文案'),
-            style: const TextStyle(fontSize: 12, color: muted),
-          ),
-          for (final option in const {
-            'cover': '智能封面',
-            'poster': '产品海报',
-            'clip': '自动剪辑',
-          }.entries)
-            FilterChip(
-              label: Text(
-                tr(option.value),
-                style: const TextStyle(fontSize: 12),
-              ),
-              visualDensity: VisualDensity.compact,
-              selected: agent.mediaOptions[option.key] == true,
-              onSelected: agent.busy
+          if (agent.studioMode && agent.selectedFiles.isNotEmpty) ...[
+            DropdownButton<String>(
+              key: const Key('studio-model'),
+              value: agent.studioModel,
+              isDense: true,
+              hint: Text(tr('未检测到精修模型')),
+              items: [
+                for (final model in agent.studioModels)
+                  DropdownMenuItem<String>(
+                    value: model['id'],
+                    child: Text(model['name']),
+                  ),
+              ],
+              onChanged: agent.busy
                   ? null
-                  : (enabled) {
-                      agent.mediaOptions[option.key] = enabled;
+                  : (value) {
+                      agent.mediaOptions['studioModel'] = value;
                       agent.update();
                     },
             ),
-          if (agent.mediaOptions['poster'] == true) _posterSettings(),
-          if (agent.mediaOptions['poster'] == true ||
-              agent.mediaOptions['cover'] == true)
+            for (final entry in {
+              'posterDetail': '高清重绘',
+              if (agent.hasVideo) 'clip': '自动剪辑',
+            }.entries)
+              FilterChip(
+                label: Text(
+                  tr(entry.value),
+                  style: const TextStyle(fontSize: 12),
+                ),
+                visualDensity: VisualDensity.compact,
+                selected: agent.mediaOptions[entry.key] == true,
+                onSelected: agent.busy
+                    ? null
+                    : (enabled) {
+                        agent.mediaOptions[entry.key] = enabled;
+                        agent.update();
+                      },
+              ),
             Text(
-              tr(
-                switch (agent.mediaEditMode) {
+              tr('主图重绘后核对细节，其他视角使用实拍'),
+              style: const TextStyle(fontSize: 11, color: muted),
+            ),
+          ] else if (agent.photoMode) ...[
+            Text(
+              tr('图生图'),
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+            if (agent.hasPreviousPhoto)
+              DropdownButton<bool>(
+                key: const Key('photo-reference'),
+                isDense: true,
+                value: agent.mediaOptions['fromOriginal'] == true,
+                items: [
+                  DropdownMenuItem(value: false, child: Text(tr('基于上一轮成图'))),
+                  DropdownMenuItem(value: true, child: Text(tr('基于上传原图'))),
+                ],
+                onChanged: agent.busy
+                    ? null
+                    : (value) {
+                        agent.mediaOptions['fromOriginal'] = value == true;
+                        agent.mediaOptions.remove('region');
+                        agent.update();
+                      },
+              ),
+            if (agent.mediaEditMode == 'region')
+              TextButton.icon(
+                key: const Key('photo-select-region'),
+                onPressed: agent.busy ? null : _pickRegion,
+                icon: const Icon(Icons.crop_free, size: 17),
+                label: Text(
+                  tr(
+                    agent.mediaOptions['region'] == null
+                        ? '框选修改范围'
+                        : '已框选 · 重选',
+                  ),
+                ),
+              ),
+            FilterChip(
+              label: Text(tr('高清重绘'), style: const TextStyle(fontSize: 12)),
+              visualDensity: VisualDensity.compact,
+              selected: agent.mediaOptions['posterDetail'] == true,
+              onSelected: agent.busy
+                  ? null
+                  : (value) {
+                      agent.mediaOptions['posterDetail'] = value;
+                      agent.update();
+                    },
+            ),
+            Text(
+              tr(switch (agent.mediaEditMode) {
+                'auto' => '自动选择保真、精修或重绘，框选请用局部修改',
+                'product' => '默认保留主体，要求人物手持时重绘场景',
+                'region' => '仅修改选区，框外保持不变',
+                _ => '整图重绘，产品细节可能改变',
+              }),
+              style: const TextStyle(fontSize: 11, color: muted),
+            ),
+          ] else if (agent.textImageMode)
+            _posterSettings()
+          else ...[
+            Text(
+              tr('画面分析与文案'),
+              style: const TextStyle(fontSize: 12, color: muted),
+            ),
+            for (final option in const {
+              'cover': '智能封面',
+              'poster': '产品海报',
+              'clip': '自动剪辑',
+            }.entries)
+              FilterChip(
+                label: Text(
+                  tr(option.value),
+                  style: const TextStyle(fontSize: 12),
+                ),
+                visualDensity: VisualDensity.compact,
+                selected: agent.mediaOptions[option.key] == true,
+                onSelected: agent.busy
+                    ? null
+                    : (enabled) {
+                        agent.mediaOptions[option.key] = enabled;
+                        agent.update();
+                      },
+              ),
+            if (agent.mediaOptions['poster'] == true) _posterSettings(),
+            if (agent.mediaOptions['poster'] == true ||
+                agent.mediaOptions['cover'] == true)
+              Text(
+                tr(switch (agent.mediaEditMode) {
                   'auto' => '自动选择实拍合成、精修或重绘，并核对成图',
                   'product' => '多角度使用实拍帧，要求人物手持时重绘并核对',
                   _ => '改画风或背景时使用 FLUX.2 Klein 重绘主图',
-                },
+                }),
+                style: const TextStyle(fontSize: 11, color: muted),
               ),
-              style: const TextStyle(fontSize: 11, color: muted),
+          ],
+          if (agent.hasVideo && agent.mediaOptions['clip'] == true) ...[
+            FilterChip(
+              key: const Key('video-subtitles'),
+              label: Text(tr('自动字幕'), style: const TextStyle(fontSize: 12)),
+              tooltip: tr('在本机识别口播，添加字幕并导出 SRT'),
+              visualDensity: VisualDensity.compact,
+              selected: agent.mediaOptions['subtitles'] != false,
+              onSelected: agent.busy
+                  ? null
+                  : (enabled) {
+                      agent.mediaOptions['subtitles'] = enabled;
+                      agent.update();
+                    },
             ),
-        ],
-        if (agent.hasVideo && agent.mediaOptions['clip'] == true) ...[
-          FilterChip(
-            key: const Key('video-subtitles'),
-            label: Text(tr('自动字幕'), style: const TextStyle(fontSize: 12)),
-            tooltip: tr('在本机识别口播，添加字幕并导出 SRT'),
-            visualDensity: VisualDensity.compact,
-            selected: agent.mediaOptions['subtitles'] != false,
-            onSelected: agent.busy
-                ? null
-                : (enabled) {
-                    agent.mediaOptions['subtitles'] = enabled;
-                    agent.update();
-                  },
-          ),
-          DropdownButton<int>(
-            value: agent.mediaOptions['seconds'] ?? 15,
-            isDense: true,
-            items: [
-              for (final s in [6, 10, 15, 30, 60])
-                DropdownMenuItem(
-                  value: s,
-                  child: Text(
-                    '$s ${tr("秒")}',
-                    style: const TextStyle(fontSize: 12),
+            DropdownButton<int>(
+              value: agent.mediaOptions['seconds'] ?? 15,
+              isDense: true,
+              items: [
+                for (final s in [6, 10, 15, 30, 60])
+                  DropdownMenuItem(
+                    value: s,
+                    child: Text(
+                      '$s ${tr("秒")}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
                   ),
-                ),
-            ],
-            onChanged: agent.busy
-                ? null
-                : (value) {
-                    if (value != null) agent.mediaOptions['seconds'] = value;
-                    agent.update();
-                  },
-          ),
+              ],
+              onChanged: agent.busy
+                  ? null
+                  : (value) {
+                      if (value != null) agent.mediaOptions['seconds'] = value;
+                      agent.update();
+                    },
+            ),
+          ],
         ],
       ],
     ),
@@ -2204,7 +2339,9 @@ class _WorkspacePageState extends State<WorkspacePage>
                             const SizedBox(width: 6),
                             Flexible(
                               child: Text(
-                                agent.photoMode && !agent.studioMode
+                                agent.cloudMediaMode
+                                    ? '云端生图 · ${agent.cloudImage?['model'] ?? '请配置生图模型'}'
+                                    : agent.photoMode && !agent.studioMode
                                     ? tr('仅本机 · FLUX.2 Klein 4B')
                                     : agent.mediaMode &&
                                           agent.selectedFiles.isEmpty
@@ -2477,11 +2614,14 @@ class _WorkspacePageState extends State<WorkspacePage>
         children: [
           Expanded(
             child: Text(
-              agent.run!['template'] as String? ?? '正在准备任务',
+              agent.run?['media']?['cloud'] == true
+                  ? (agent.run?['media']?['kind'] == 'image' ? '云端改图' : '云端文生图')
+                  : agent.run!['template'] as String? ?? '正在准备任务',
               style: const TextStyle(fontWeight: FontWeight.w600),
             ),
           ),
           if (agent.run!['status'] == 'running' &&
+              agent.run?['media']?['cloud'] != true &&
               (agent.run!['mode'] == 'rwkv' ||
                   agent.traces.any((trace) => trace['kind'] == 'model'))) ...[
             Tooltip(

@@ -15,6 +15,7 @@ import {randomUUID, createHash} from 'node:crypto';
 import {checkAbort, serviceRoot} from './runtime.mjs';
 import {onDevice} from './inference-routing.mjs';
 import {connection} from './connection.mjs';
+import {requestCloudImage,imageTimeoutSeconds} from './cloud-images.mjs';
 import {loopbackFetch} from './loopback-http.mjs';
 import {setTimeout as sleep} from 'node:timers/promises';
 
@@ -617,16 +618,66 @@ async function editPhoto(run,work,file,publish,scene,studio){
   state.status='completed';
 }
 
+async function createCloudImage(run,work,publish) {
+  const {state,router,signal,command}=run;
+  const config=router.cloud;
+  const [file]=state.selectedFiles;
+  const edit=state.media.kind==='image';
+  const previous=state.media.previous===true;
+  if (!['image','text'].includes(state.media.kind) || state.selectedFiles.length>1 ||
+      edit!==Boolean(file || previous) || state.team || state.htmlGeneration)
+    throw Error('云端生图只支持文字描述或单张参考图');
+  if (router.mode!=='cloud' || router.edgeLock || state.privateData || !config)
+    throw Error('当前路由或隐私策略禁止云端生图');
+  if (edit && !command.confirmImageUpload) throw Error('上传参考图前请确认');
+  let reference;
+  if (previous) {
+    const parent=command.mediaParent;
+    if (parent?.artwork?.mode!=='cloud') throw Error('找不到上轮云端成图，请重新选择');
+    reference={bytes:artworkBytes(dirname(run.directory),parent,'创意主图.png'),format:'png'};
+  } else if(file) {
+    const {format}=await inspectReference(file);
+    await ff(work,signal,'-protocol_whitelist','file','-f',format+'_pipe','-max_pixels','40000000',
+      '-i',resolve(file),'-frames:v','1','-map_metadata','-1','reference.png');
+    reference={bytes:await readFile(join(work,'reference.png')),format:'png'};
+  }
+  if (reference?.bytes.length>32*1024*1024)throw Error('转换后的参考图超过 32 MB，请缩小图片');
+  const decision={stage:'image',location:'cloud',model:config.model,reason:edit?'云端改图':'云端文生图'};
+  router.onDecision(decision);
+  const input={purpose:decision.reason,reference:!!reference,referenceBytes:reference?.bytes.length,
+    imageTimeoutSeconds:imageTimeoutSeconds(config)};
+  await run.trace(null,'model',config.model,input,async delta=>{
+    const progress=(phase,bytes=0,httpStatus)=>delta(0,'',{phase,image:{bytes,httpStatus}});
+    const {bytes,format}=await requestCloudImage(config,state.question,signal,{reference,size:state.media.size,progress});
+    checkAbort(signal);
+    progress('image_saving',bytes.length);
+    if (format==='png') await writeFile(join(work,'art.png'),bytes);
+    else {
+      await writeFile(join(work,'received'),bytes);
+      await ff(work,signal,'-protocol_whitelist','file','-f',format+'_pipe','-max_pixels','40000000',
+        '-i','received','-frames:v','1','-map_metadata','-1','art.png');
+    }
+    await publish('art.png','创意主图.png');
+    return {format,bytes:bytes.length};
+  },{route:decision});
+  state.artwork={mode:'cloud',model:config.model,edited:edit};
+  state.template=decision.reason;
+  state.answer=decision.reason+'完成 · '+config.model;
+  run.event('analysis.completed',{answer:state.answer});
+  state.status='completed';
+}
+
 export async function createMedia(run){
   const {state,signal,router}=run;
-  if(!router||router.mode!=='edge'||!onDevice(router.edge)||state.team||state.htmlGeneration)
+  const cloud=state.media?.cloud===true;
+  if(!router || (!cloud && (router.mode!=='edge'||!onDevice(router.edge)))||state.team||state.htmlGeneration)
     throw Error('自媒体创作仅支持本机模型');
   const studio=state.media?.editMode==='studio';
   const textOnly=state.media?.kind==='text';
   if(textOnly){
     if(state.sourceMode!=='text'||state.selectedFiles?.length)throw Error('文生图模式不接受附件');
-  }else if(state.sourceMode!=='files'||!state.selectedFiles?.length||(!studio&&state.selectedFiles.length!==1))throw Error('请一次选择一张图片或一个视频');
-  state.privateData=true;
+  }else if(!(cloud && state.media.previous) && (state.sourceMode!=='files'||!state.selectedFiles?.length||(!studio&&state.selectedFiles.length!==1)))throw Error('请一次选择一张图片或一个视频');
+  if(!cloud)state.privateData=true;
   const [file]=state.selectedFiles??[];
   const options={...state.media};
   const work=join(run.directory,'media-work'),outputs=join(run.directory,'outputs');
@@ -644,6 +695,7 @@ export async function createMedia(run){
       run.event('files.created',{files:[...state.deliverables]});
       return result;
     };
+    if(cloud)return await createCloudImage(run,work,publish);
     if(textOnly)return await createTextImage(run,work,publish);
     const scene=presenterRequest(state.question);
     const editVideo=(path,info,seconds,times,ranked)=>autoEdit(run,work,resolve(path),info,seconds,

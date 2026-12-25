@@ -230,6 +230,21 @@ export class AgentRun {
     const start = Date.now();
     try {
       const result = await operation((length, output, status = {}) => {
+        if (status.image) {
+          if (this.signal.aborted) return;
+          const changed=trace.phase!==status.phase;
+          trace.phase=status.phase;
+          trace.updatedAt=new Date().toISOString();
+          if(changed) trace.phaseStartedAt=trace.updatedAt;
+          trace.imageBytes=status.image.bytes;
+          if(status.image.httpStatus)trace.httpStatus=status.image.httpStatus;
+          const payload={id:trace.id,phase:trace.phase,phaseStartedAt:trace.phaseStartedAt,
+            updatedAt:trace.updatedAt,imageBytes:trace.imageBytes,httpStatus:trace.httpStatus};
+          // Persist stage boundaries for diagnosis, stream byte counts only to the UI.
+          if(changed)this.event('trace.delta',payload,roleId);
+          else this.send({type:'trace.delta',runId:this.id,roleId,payload});
+          return;
+        }
         trace.characters = length;
         trace.preview = output?.slice(0, 24000) || '';
         if (status.phase) trace.phase = status.phase;
@@ -256,7 +271,8 @@ export class AgentRun {
       return result;
     } catch (error) {
       trace.status = this.signal.aborted ? 'cancelled' : 'failed';
-      trace.error = error.message;
+      trace.error = this.signal.aborted && input?.imageTimeoutSeconds
+        ? '本机已停止等待，请先核对云端记录再决定是否重试。' : error.message;
       if (error.code) trace.errorCode = error.code;
       if (error.diagnostics) trace.diagnostics = structuredClone(error.diagnostics);
       if (trace.preview) trace.output = trace.preview;
@@ -1226,5 +1242,9 @@ export class AgentRun {
       : `- [${e.id}] ${e.path}:${e.ranges ? e.ranges.map((r) => `${r.start}-${r.end}`).join(', ') : `${e.start}-${e.end}`}${e.extracted ? '（提取文本行号）' : ''}`), '');
     return lines.join('\n');
   }
-  cancel() { this.controller.abort(); }
+  cancel(source) {
+    if (!this.signal.aborted && this.state.media?.cloud)
+      this.state.cancelSource = source || (this.takeover ? 'takeover' : 'internal');
+    this.controller.abort();
+  }
 }

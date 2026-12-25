@@ -15,6 +15,7 @@ export function connection(config = {}) {
   const protocol = config.protocol || defaultConnection.protocol;
   if (!['rwkv', 'python', 'chat'].includes(protocol)) throw new Error('请选择有效服务协议');
   let path = url.pathname.replace(/\/+$/, '').replace(/\/(?:models|batch\/completions|chat\/completions)$/, '');
+  if (config.executionLocation === 'cloud') path = path.replace(/\/images\/(generations|edits)$/, '');
   // Explicit compatibility roots (e.g. Gemini /v1beta/openai) are already versioned.
   if (!path || (!config.cloudProvider && !/\/(?:v\d+|v1beta\/openai)$/.test(path))) path += '/v1';
   url.pathname = path;

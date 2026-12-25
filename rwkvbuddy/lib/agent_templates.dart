@@ -123,7 +123,7 @@ final agentTemplates = <Json>[
     'id': 'media',
     'industry': '自媒体',
     'name': '自媒体创作助手',
-    'description': '直接输入文字在本机生成图片，或上传图片连续改图。也能分析视频、撰写文案、制作封面和海报、自动剪辑。',
+    'description': '支持本机或云端文生图、单图修改。视频分析、制作封面和海报、自动剪辑在本机完成。',
     'mode': 'single',
     'starter': '生成一张薄荷绿色手机的产品海报，深色背景，柔和的玫瑰金光环，镜面倒影。',
     'members': [

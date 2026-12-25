@@ -38,6 +38,13 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
   bool cloudRouteEditor = false;
   CloudProvider provider = cloudProviders.last;
   bool get cloud => executionLocation == 'cloud';
+  bool manualImage = false;
+  bool get image => cloud && (manualImage || isImageModelId(model.text));
+  bool get newModelType =>
+      cloud &&
+      widget.agent.connections.any(
+        (p) => p['id'] == editing && isImageConnection(p) != image,
+      );
   bool get cloudLocked =>
       widget.agent.offline ||
       widget.agent.privateData ||
@@ -104,6 +111,9 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       inferenceMode = value['inferenceMode'] as String? ?? sourceFilter;
       executionLocation = connectionExecutionLocation(value);
       provider = providerFor(value);
+      manualImage =
+          value['modelType'] == 'image' &&
+          !isImageModelId(value['model'] ?? '');
       if (cloud) sourceFilter = 'cloud';
       supportsVision = value['supportsVision'] != false;
       contextWindow.text = value['contextWindowTokens']?.toString() ?? '';
@@ -200,7 +210,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
           .trim();
     }
     return {
-      if (editing?.isNotEmpty ?? false) 'id': editing,
+      if ((editing?.isNotEmpty ?? false) && !newModelType) 'id': editing,
       'name': name.text.trim().isEmpty ? url.host : name.text.trim(),
       'inferenceMode': inferenceMode,
       'executionLocation': inferenceMode == 'local'
@@ -210,12 +220,13 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       if (window != null) 'contextWindowTokens': window,
       if (executionLocation == 'cloud') ...{
         'cloudProvider': provider.id,
-        'htmlTransport': 'openai-chat',
+        'modelType': image ? 'image' : 'chat',
+        if (!image) 'htmlTransport': 'openai-chat',
         'logprobs': false,
       },
       'baseUrl': address.text.trim(),
       'model': model.text.trim(),
-      'protocol': protocol,
+      'protocol': image ? 'chat' : protocol,
       'apiKey': inferenceMode == 'local' ? '' : token.text.trim(),
       'headers': inferenceMode == 'local' ? <String, String>{} : custom,
       'stateId': stateId.text.trim(),
@@ -245,6 +256,28 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
   Future<void> test(bool generate) async {
     try {
       final value = draft(listOnly: !generate);
+      if (generate && image) {
+        final yes = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('确认测试生图？'),
+            content: Text(
+              '将使用 ${value['model']} 生成一张测试图片，可能产生费用。仅验证接口，不保存测试图片。',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('确认测试'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || yes != true || cannotTest) return;
+      }
       setState(() {
         testing = true;
         result = null;
@@ -279,7 +312,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
       final value = draft();
       setState(() => saving = true);
       await widget.agent.saveConnection(value, activate: activate);
-      if (cloudRouteEditor && !activate) {
+      if (cloudRouteEditor && !activate && !image) {
         widget.agent.setCloudConnection(
           value['id'] as String? ??
               widget.agent.connections.last['id'] as String,
@@ -606,6 +639,9 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
                     ),
                   ),
                   if (sourceFilter == 'cloud' &&
+                      widget.agent.cloudImageId == profile['id'])
+                    Chip(label: Text(ui(widget.agent.uiLanguage, '已选生图模型')))
+                  else if (sourceFilter == 'cloud' &&
                       widget.agent.cloudConnectionId == profile['id'])
                     Chip(label: Text(ui(widget.agent.uiLanguage, '已选云端模型')))
                   else if (sourceFilter != 'cloud' &&
@@ -621,7 +657,9 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
               ),
               const SizedBox(height: 8),
               Text(
-                '${profile['model']} · ${profile['protocol'] == 'chat'
+                '${profile['model']} · ${isImageConnection(profile)
+                    ? 'Images API'
+                    : profile['protocol'] == 'chat'
                     ? 'Chat Completions'
                     : profile['protocol'] == 'python'
                     ? 'Lightning Python'
@@ -650,7 +688,11 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
                     child: Text(
                       ui(
                         widget.agent.uiLanguage,
-                        sourceFilter == 'cloud' ? '切换到全云端' : '使用此连接',
+                        sourceFilter == 'cloud'
+                            ? (isImageConnection(profile)
+                                  ? '启用生图并切换到全云端'
+                                  : '切换到全云端')
+                            : '使用此连接',
                       ),
                     ),
                   ),
@@ -659,9 +701,11 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
                     OutlinedButton(
                       onPressed: widget.agent.busy || cloudLocked
                           ? null
-                          : () => widget.agent.setCloudConnection(
-                              profile['id'] as String,
-                            ),
+                          : () => isImageConnection(profile)
+                                ? widget.agent.selectCloudImage(profile['id'])
+                                : widget.agent.setCloudConnection(
+                                    profile['id'] as String,
+                                  ),
                       child: Text(ui(widget.agent.uiLanguage, '用于智能混合')),
                     ),
                   TextButton(
@@ -744,15 +788,49 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
     const SizedBox(height: 14),
     if (cloud) ...[
       Text(
-        '${ui(widget.agent.uiLanguage, provider.name)} · Chat Completions',
+        '${ui(widget.agent.uiLanguage, provider.name)} · ${image ? "Images API" : "Chat Completions"}',
         style: Theme.of(context).textTheme.titleMedium,
       ),
       if (provider.hint != null)
         Text(ui(widget.agent.uiLanguage, provider.hint!)),
       const SizedBox(height: 16),
       _field(token, 'API Key', secret: true),
+      SegmentedButton<String>(
+        key: const Key('cloud-model-type'),
+        segments: [
+          ButtonSegment(
+            value: 'chat',
+            label: Text(ui(widget.agent.uiLanguage, '对话模型')),
+          ),
+          ButtonSegment(
+            value: 'image',
+            label: Text(ui(widget.agent.uiLanguage, '生图模型')),
+          ),
+        ],
+        selected: {image ? 'image' : 'chat'},
+        onSelectionChanged: testing || saving
+            ? null
+            : (v) => setState(() {
+                manualImage = v.single == 'image';
+                if (manualImage != isImageModelId(model.text)) {
+                  model.text = manualImage
+                      ? (provider.id == 'openai' ? 'gpt-image-1' : '')
+                      : (provider.models.firstOrNull ?? '');
+                }
+                result = null;
+              }),
+      ),
+      if (newModelType) const Text('模型类型已改变，保存时将新建连接，原连接会保留。'),
+      if (image)
+        const Padding(
+          padding: EdgeInsets.only(top: 8),
+          child: Text(
+            '文生图使用 /images/generations，改图使用 /images/edits。服务地址保留到 API 根路径，例如 https://next-token.cc/v1。',
+          ),
+        ),
+      const SizedBox(height: 16),
       _field(model, '模型 ID', hint: ui(widget.agent.uiLanguage, '可手动输入或选择下方模型')),
-      if (provider.models.isNotEmpty && models.isEmpty)
+      if (!image && provider.models.isNotEmpty && models.isEmpty)
         Wrap(
           spacing: 8,
           runSpacing: 6,
@@ -789,7 +867,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
         style: const TextStyle(color: Colors.deepOrange),
       ),
     if (cloud) ..._connectionTests(),
-    ..._protocolOptions(),
+    if (!image) ..._protocolOptions(),
     if (!cloud) ..._connectionTests(),
     ..._generationOptions(),
   ];
@@ -910,11 +988,11 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
         OutlinedButton.icon(
           onPressed: cannotTest ? null : () => test(true),
           icon: const Icon(Icons.play_arrow_outlined),
-          label: Text(ui(widget.agent.uiLanguage, '测试生成')),
+          label: Text(ui(widget.agent.uiLanguage, image ? '测试生图' : '测试生成')),
         ),
       ],
     ),
-    if (cloud)
+    if (cloud && !image)
       Text(
         ui(widget.agent.uiLanguage, '部分服务不提供模型列表，可直接填写模型 ID 测试生成。测试生成可能产生费用。'),
         style: const TextStyle(fontSize: 12, color: Colors.grey),
@@ -965,105 +1043,110 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
     const SizedBox(height: 12),
   ];
 
-  List<Widget> _generationOptions() => [
-    ExpansionTile(
-      title: Text(ui(widget.agent.uiLanguage, '生成与并发参数')),
-      initiallyExpanded: false,
-      children: [
-        WindowsTextEditing(
-          controller: concurrency,
-          enabled: inferenceMode != 'local' && !testing && !saving,
-          child: TextField(
-            key: const Key('model-concurrency'),
-            controller: concurrency,
-            keyboardType: TextInputType.number,
-            enabled: inferenceMode != 'local' && !testing && !saving,
-            decoration: InputDecoration(
-              labelText: '并发模型请求',
-              helperText: inferenceMode == 'local'
-                  ? '本地模型当前固定为 1'
-                  : '填写正整数，例如 4、6、8；实际并发受模型服务能力影响',
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
-        WindowsTextEditing(
-          controller: contextWindow,
-          child: TextField(
-            key: const Key('model-context-window'),
-            controller: contextWindow,
-            keyboardType: TextInputType.number,
-            decoration: InputDecoration(
-              labelText: ui(widget.agent.uiLanguage, '上下文窗口 Token（可选）'),
-              helperText: '留空时优先读取服务报告的窗口，未知时按 32K 估算。文档过长将分批分析。',
-              helperMaxLines: 2,
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
-        DropdownButtonFormField<int>(
-          dropdownColor: Colors.white,
-          borderRadius: BorderRadius.circular(12),
-          elevation: 4,
-          style: const TextStyle(fontSize: 13, color: Color(0xFF252525)),
-          value:
-              [1024, 2048, 4096, 8192, 16384, 32768, 65536].contains(maxTokens)
-              ? maxTokens
-              : 4096,
-          decoration: InputDecoration(
-            labelText: ui(widget.agent.uiLanguage, '单次最大输出 Token'),
-            helperText: '分析文档时最多使用窗口的 1/4，给输入资料保留空间。',
-          ),
-          items: [
-            1024,
-            2048,
-            4096,
-            8192,
-            16384,
-            32768,
-            65536,
-          ].map((n) => DropdownMenuItem(value: n, child: Text('$n'))).toList(),
-          onChanged: (value) => setState(() => maxTokens = value!),
-        ),
-        const SizedBox(height: 12),
-        DropdownButtonFormField<int>(
-          key: const Key('model-request-timeout'),
-          value: requestTimeoutSeconds,
-          decoration: InputDecoration(
-            labelText: ui(widget.agent.uiLanguage, '单次请求超时'),
-            helperText: '包括服务端排队和完整生成；长回答或多角色分析建议至少 15 分钟',
-          ),
-          items:
-              {
-                    ...[120, 300, 600, 900, 1800, 3600],
-                    requestTimeoutSeconds,
-                  }
-                  .map(
-                    (seconds) => DropdownMenuItem(
-                      value: seconds,
-                      child: Text('${seconds ~/ 60} 分钟'),
-                    ),
-                  )
-                  .toList(),
-          onChanged: testing || saving
-              ? null
-              : (value) => setState(() => requestTimeoutSeconds = value!),
-        ),
-        const SizedBox(height: 12),
-        Text('温度：${temperature.toStringAsFixed(1)}'),
-        Slider(
-          value: temperature,
-          min: 0,
-          max: 2,
-          divisions: 20,
-          onChanged: (value) => setState(() => temperature = value),
-        ),
-        if (protocol == 'rwkv') ...[
-          _field(stateId, 'State ID（已在服务器注册，可选）'),
-          _field(adapterId, 'Adapter ID（已在服务器注册，可选）'),
-        ],
-      ],
+  Widget _requestTimeout() => DropdownButtonFormField<int>(
+    key: const Key('model-request-timeout'),
+    initialValue: requestTimeoutSeconds,
+    decoration: InputDecoration(
+      labelText: ui(widget.agent.uiLanguage, '单次请求超时'),
+      helperText: image
+          ? '包含上传、等待云端响应和下载时间。超时后不会自动重发。'
+          : '包括服务端排队和完整生成，长回答或多角色分析建议至少 15 分钟',
+      helperMaxLines: 2,
     ),
+    items: {120, 300, 600, 900, 1800, 3600, requestTimeoutSeconds}
+        .map(
+          (seconds) => DropdownMenuItem(
+            value: seconds,
+            child: Text('${seconds ~/ 60} 分钟'),
+          ),
+        )
+        .toList(),
+    onChanged: testing || saving
+        ? null
+        : (value) => setState(() => requestTimeoutSeconds = value!),
+  );
+
+  List<Widget> _generationOptions() => [
+    if (image) _requestTimeout(),
+    if (!image)
+      ExpansionTile(
+        title: Text(ui(widget.agent.uiLanguage, '生成与并发参数')),
+        initiallyExpanded: false,
+        children: [
+          WindowsTextEditing(
+            controller: concurrency,
+            enabled: inferenceMode != 'local' && !testing && !saving,
+            child: TextField(
+              key: const Key('model-concurrency'),
+              controller: concurrency,
+              keyboardType: TextInputType.number,
+              enabled: inferenceMode != 'local' && !testing && !saving,
+              decoration: InputDecoration(
+                labelText: '并发模型请求',
+                helperText: inferenceMode == 'local'
+                    ? '本地模型当前固定为 1'
+                    : '填写正整数，例如 4、6、8；实际并发受模型服务能力影响',
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          WindowsTextEditing(
+            controller: contextWindow,
+            child: TextField(
+              key: const Key('model-context-window'),
+              controller: contextWindow,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                labelText: ui(widget.agent.uiLanguage, '上下文窗口 Token（可选）'),
+                helperText: '留空时优先读取服务报告的窗口，未知时按 32K 估算。文档过长将分批分析。',
+                helperMaxLines: 2,
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          DropdownButtonFormField<int>(
+            dropdownColor: Colors.white,
+            borderRadius: BorderRadius.circular(12),
+            elevation: 4,
+            style: const TextStyle(fontSize: 13, color: Color(0xFF252525)),
+            value:
+                [
+                  1024,
+                  2048,
+                  4096,
+                  8192,
+                  16384,
+                  32768,
+                  65536,
+                ].contains(maxTokens)
+                ? maxTokens
+                : 4096,
+            decoration: InputDecoration(
+              labelText: ui(widget.agent.uiLanguage, '单次最大输出 Token'),
+              helperText: '分析文档时最多使用窗口的 1/4，给输入资料保留空间。',
+            ),
+            items: [1024, 2048, 4096, 8192, 16384, 32768, 65536]
+                .map((n) => DropdownMenuItem(value: n, child: Text('$n')))
+                .toList(),
+            onChanged: (value) => setState(() => maxTokens = value!),
+          ),
+          const SizedBox(height: 12),
+          _requestTimeout(),
+          const SizedBox(height: 12),
+          Text('温度：${temperature.toStringAsFixed(1)}'),
+          Slider(
+            value: temperature,
+            min: 0,
+            max: 2,
+            divisions: 20,
+            onChanged: (value) => setState(() => temperature = value),
+          ),
+          if (protocol == 'rwkv') ...[
+            _field(stateId, 'State ID（已在服务器注册，可选）'),
+            _field(adapterId, 'Adapter ID（已在服务器注册，可选）'),
+          ],
+        ],
+      ),
     const SizedBox(height: 24),
     if (cloud)
       OutlinedButton(
@@ -1072,7 +1155,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
             : () => save(activate: false),
         child: Text(ui(widget.agent.uiLanguage, '保存配置')),
       ),
-    if (!cloud || !cloudLocked && !cloudRouteEditor)
+    if (!cloud || !cloudLocked && (!cloudRouteEditor || image))
       FilledButton(
         onPressed: testing || saving || widget.agent.busy ? null : () => save(),
         child: Text(
@@ -1087,10 +1170,11 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
         ),
       ),
     const SizedBox(height: 12),
-    const Text(
-      '获取模型成功仅代表列表接口可达；“测试生成”会实际请求一次模型。',
-      style: TextStyle(color: Colors.grey, fontSize: 12),
-    ),
+    if (!image)
+      const Text(
+        '获取模型成功仅代表列表接口可达；“测试生成”会实际请求一次模型。',
+        style: TextStyle(color: Colors.grey, fontSize: 12),
+      ),
   ];
   bool get cannotTest =>
       testing ||
