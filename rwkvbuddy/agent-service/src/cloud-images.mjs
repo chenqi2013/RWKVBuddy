@@ -6,6 +6,8 @@ import { PNG } from 'pngjs';
 import { connection } from './connection.mjs';
 
 const maxImage = 32 * 1024 * 1024;
+export const maxCloudReferences = 6;
+export const maxReferenceBytes = 64 * 1024 * 1024;
 export const imageProfile = config => config?.modelType === 'image' ||
   /^(?:[^/]+\/)?(?:gpt-image(?:-|$)|chatgpt-image-|dall-e-)/i.test(config?.model?.trim() || '');
 
@@ -93,19 +95,25 @@ export function imageTimeoutSeconds(config) {
   return Math.min(3600,Math.max(30,Number(config.requestTimeoutSeconds)||300));
 }
 
-export async function requestCloudImage(config, prompt, signal, {reference, size, progress=()=>{}}={}) {
+export async function requestCloudImage(config, prompt, signal, {references=[], size, progress=()=>{}}={}) {
   if (!imageProfile(config) || !config.model?.trim() || config.executionLocation !== 'cloud' ||
       !config.apiKey || !config.baseUrl) throw Error('请选择云端生图模型并填写 API Key');
   if (!prompt?.trim()) throw Error('请输入图片描述');
   const {baseUrl,headers}=connection(config);
   const fields = { model:config.model.trim(), prompt:prompt.trim(), n:1 };
   if (['1024x1024','1536x1024','1024x1536'].includes(size)) fields.size=size;
-  const endpoint = reference ? '/images/edits' : '/images/generations';
+  if (references.length > maxCloudReferences) throw Error('云端生图最多支持 6 张参考图');
+  const endpoint = references.length ? '/images/edits' : '/images/generations';
   let body;
-  if (reference) {
+  if (references.length) {
     body = new FormData();
     for (const [key,value] of Object.entries(fields)) body.set(key,String(value));
-    body.set('image',new Blob([reference.bytes],{type:'image/'+reference.format}),'input.'+reference.format);
+    const multi = references.length > 1;
+    for (const [index,reference] of references.entries()) {
+      const name = multi ? 'input-'+(index+1) : 'input';
+      body.append(multi ? 'image[]' : 'image',
+        new Blob([reference.bytes],{type:'image/'+reference.format}),name+'.'+reference.format);
+    }
     for (const key of Object.keys(headers)) if(key.toLowerCase()==='content-type') delete headers[key];
   } else body=JSON.stringify(fields);
   const timeout=imageTimeoutSeconds(config);

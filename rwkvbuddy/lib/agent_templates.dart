@@ -123,7 +123,7 @@ final agentTemplates = <Json>[
     'id': 'media',
     'industry': '自媒体',
     'name': '自媒体创作助手',
-    'description': '支持本机或云端文生图、单图修改。视频分析、制作封面和海报、自动剪辑在本机完成。',
+    'description': '支持文生图、多图改图和视频生图。视频在本机分析，可确认关键帧后交给云端生图。自动剪辑在本机完成。',
     'mode': 'single',
     'starter': '生成一张薄荷绿色手机的产品海报，深色背景，柔和的玫瑰金光环，镜面倒影。',
     'members': [

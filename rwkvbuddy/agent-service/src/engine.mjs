@@ -194,6 +194,17 @@ export class AgentRun {
     this.send({type:'routing.offline',runId:this.id,payload:{reason:this.takeover}});
     this.cancel();
   }
+  async confirmVideoUpload(details) {
+    // Previews belong only to the live consent dialog, never the persisted event log.
+    this.extensions ??= new ExternalTools({},this.signal,
+      (type,payload)=>this.send({type,runId:this.id,payload}));
+    try {
+      await this.extensions.confirm({name:'image.videoFrames',action:'上传视频关键帧',...details});
+    } catch (error) {
+      if (this.extensions.denied) this.cancel('client');
+      throw error;
+    }
+  }
   save() {
     const path = join(this.directory, 'run.json');
     writeFileSync(`${path}.tmp`, JSON.stringify(this.state, null, 2));

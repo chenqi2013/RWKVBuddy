@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' show AppExitResponse;
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/scheduler.dart' show Ticker;
@@ -564,7 +565,8 @@ class _WorkspacePageState extends State<WorkspacePage>
     if ((prompt.text.trim().isEmpty &&
             (!agent.mediaMode ||
                 agent.textImageMode ||
-                agent.photoMode ||
+                agent.cloudMediaMode ||
+                agent.hasPhotoReferences ||
                 agent.studioMode)) ||
         !agent.connected ||
         agent.busy ||
@@ -583,12 +585,13 @@ class _WorkspacePageState extends State<WorkspacePage>
     if (agent.wantsCloudImage(question)) {
       final model = agent.cloudImage;
       final previous = agent.usePreviousImage(question);
-      final upload = previous || agent.photoMode;
+      final upload = previous || agent.hasPhotoReferences;
       if (model == null || agent.inferenceRoute == 'edge' || agent.offline) {
         agent.start(question);
         return;
       }
-      final reference = previous ? '上轮生成的图片' : agent.selectedFiles.firstOrNull;
+      final files = List.of(agent.selectedFiles);
+      final runId = agent.runId;
       final host = Uri.tryParse(model['baseUrl'])?.host ?? '';
       if (!agent.mediaMode || upload) {
         planning = true;
@@ -596,8 +599,19 @@ class _WorkspacePageState extends State<WorkspacePage>
           context: context,
           builder: (ctx) => AlertDialog(
             title: Text(upload ? '确认上传图片并修改？' : '使用云端生图？'),
-            content: Text(
-              '将向 $host 的 ${model['model']} 发送本次描述${upload ? '及参考图（$reference）' : ''}，可能产生费用。',
+            content: SingleChildScrollView(
+              child: Text(
+                [
+                  '将向 $host 的 ${model['model']} 发送本次描述，可能产生费用。',
+                  if (previous)
+                    '仅上传上轮生成的图片。'
+                  else if (upload) ...[
+                    '按以下顺序上传 ${files.length} 张参考图，生成 1 张图片。',
+                    for (final (index, path) in files.indexed)
+                      '图 ${index + 1} · $path',
+                  ],
+                ].join('\n'),
+              ),
             ),
             actions: [
               TextButton(
@@ -624,7 +638,8 @@ class _WorkspacePageState extends State<WorkspacePage>
             agent.cloudImage != model ||
             !agent.wantsCloudImage(question) ||
             previous != agent.usePreviousImage(question) ||
-            (!previous && reference != agent.selectedFiles.firstOrNull))
+            runId != agent.runId ||
+            !listEquals(files, agent.selectedFiles))
           return;
         agent.startManaged(
           question,
@@ -1844,9 +1859,17 @@ class _WorkspacePageState extends State<WorkspacePage>
         TextButton.icon(
           onPressed: agent.busy ? null : chooseFiles,
           icon: const Icon(Icons.perm_media_outlined, size: 18),
-          label: Text(tr(agent.selectedFiles.isEmpty ? '添加图片或视频' : '更换素材')),
+          label: Text(
+            tr(
+              agent.cloudMediaMode
+                  ? (agent.selectedFiles.isEmpty ? '添加参考图或视频' : '更换素材')
+                  : agent.selectedFiles.isEmpty
+                  ? '添加图片或视频'
+                  : '更换素材',
+            ),
+          ),
         ),
-        if (agent.textImageMode || agent.photoMode) ...[
+        if (agent.textImageMode || agent.hasMediaReferences) ...[
           ChoiceChip(
             label: Text(tr('本机生图')),
             selected: !agent.cloudMediaMode,
@@ -1928,9 +1951,9 @@ class _WorkspacePageState extends State<WorkspacePage>
                     agent.update();
                   },
           ),
-          if (agent.photoMode && agent.hasCloudArtwork)
+          if (agent.hasMediaReferences && agent.hasCloudArtwork)
             FilterChip(
-              label: const Text('从原图修改'),
+              label: Text(agent.hasVideoReference ? '从原视频重新选帧' : '从原图修改'),
               selected: agent.mediaOptions['fromOriginal'] == true,
               onSelected: agent.busy
                   ? null
@@ -1939,6 +1962,8 @@ class _WorkspacePageState extends State<WorkspacePage>
                       agent.update();
                     },
             ),
+          if (agent.hasVideoReference && !agent.usePreviousImage(''))
+            const Text('本机选帧，确认后仅上传关键帧和描述', style: TextStyle(fontSize: 12)),
           const Text('由云端服务商计费', style: TextStyle(fontSize: 11, color: muted)),
         ] else ...[
           if (agent.selectedFiles.isNotEmpty)
@@ -2140,6 +2165,12 @@ class _WorkspacePageState extends State<WorkspacePage>
     ),
   );
 
+  String _attachmentName(String path) {
+    final name = path.split(RegExp(r'[/\\]')).last;
+    if (!agent.cloudMediaMode || agent.selectedFiles.length < 2) return name;
+    return '图 ${agent.selectedFiles.indexOf(path) + 1} · $name';
+  }
+
   Widget _composer({bool home = false}) => Container(
     decoration: BoxDecoration(
       color: const Color(0xFFF6F6F6),
@@ -2247,7 +2278,7 @@ class _WorkspacePageState extends State<WorkspacePage>
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         Text(
-                                          path.split(RegExp(r'[/\\]')).last,
+                                          _attachmentName(path),
                                           overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(fontSize: 11),
                                         ),
@@ -2294,7 +2325,15 @@ class _WorkspacePageState extends State<WorkspacePage>
                   maxLines: home ? 5 : 3,
                   style: const TextStyle(fontSize: 14, height: 1.8),
                   decoration: InputDecoration(
-                    hintText: agent.studioMode
+                    hintText: agent.cloudMediaMode && agent.hasVideoReference
+                        ? (agent.usePreviousImage('')
+                              ? '描述如何修改上轮成图…'
+                              : '例如，用视频中的手机制作一张简洁的产品海报…')
+                        : agent.cloudMediaMode && agent.selectedFiles.length > 1
+                        ? (agent.usePreviousImage('')
+                              ? '描述如何修改上轮成图…'
+                              : '例如，保留图 1 的产品外观，使用图 2 的背景和光影…')
+                        : agent.studioMode
                         ? tr('描述产品和光影风格，需要多角度展示请注明…')
                         : agent.photoMode
                         ? tr(switch (agent.mediaEditMode) {
@@ -2390,7 +2429,8 @@ class _WorkspacePageState extends State<WorkspacePage>
                             agent.connected &&
                                 (value.text.trim().isNotEmpty ||
                                     agent.mediaMode &&
-                                        !agent.photoMode &&
+                                        !agent.cloudMediaMode &&
+                                        !agent.hasPhotoReferences &&
                                         !agent.studioMode &&
                                         agent.selectedFiles.isNotEmpty)
                             ? submit
@@ -2615,7 +2655,11 @@ class _WorkspacePageState extends State<WorkspacePage>
           Expanded(
             child: Text(
               agent.run?['media']?['cloud'] == true
-                  ? (agent.run?['media']?['kind'] == 'image' ? '云端改图' : '云端文生图')
+                  ? switch (agent.run?['media']?['kind']) {
+                      'video' => '视频生图',
+                      'image' => '云端改图',
+                      _ => '云端文生图',
+                    }
                   : agent.run!['template'] as String? ?? '正在准备任务',
               style: const TextStyle(fontWeight: FontWeight.w600),
             ),

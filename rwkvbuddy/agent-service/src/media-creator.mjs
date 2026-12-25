@@ -15,7 +15,8 @@ import {randomUUID, createHash} from 'node:crypto';
 import {checkAbort, serviceRoot} from './runtime.mjs';
 import {onDevice} from './inference-routing.mjs';
 import {connection} from './connection.mjs';
-import {requestCloudImage,imageTimeoutSeconds} from './cloud-images.mjs';
+import {requestCloudImage,imageTimeoutSeconds,maxCloudReferences,maxReferenceBytes} from './cloud-images.mjs';
+import {prepareVideoReferences} from './video-references.mjs';
 import {loopbackFetch} from './loopback-http.mjs';
 import {setTimeout as sleep} from 'node:timers/promises';
 
@@ -621,34 +622,57 @@ async function editPhoto(run,work,file,publish,scene,studio){
 async function createCloudImage(run,work,publish) {
   const {state,router,signal,command}=run;
   const config=router.cloud;
-  const [file]=state.selectedFiles;
-  const edit=state.media.kind==='image';
+  const files=state.selectedFiles;
+  const video=state.media.kind==='video';
+  const edit=state.media.kind==='image'||video;
   const previous=state.media.previous===true;
-  if (!['image','text'].includes(state.media.kind) || state.selectedFiles.length>1 ||
-      edit!==Boolean(file || previous) || state.team || state.htmlGeneration)
-    throw Error('云端生图只支持文字描述或单张参考图');
+  if (video && (previous || files.length!==1 || !isVideo(files[0])))
+    throw Error('视频生图请单独选择一个本机视频');
+  if (!['image','text','video'].includes(state.media.kind) || files.length>maxCloudReferences ||
+      edit!==Boolean(files.length || previous) || state.team || state.htmlGeneration)
+    throw Error('云端生图支持文字描述、1–6 张参考图或一个视频');
   if (router.mode!=='cloud' || router.edgeLock || state.privateData || !config)
     throw Error('当前路由或隐私策略禁止云端生图');
-  if (edit && !command.confirmImageUpload) throw Error('上传参考图前请确认');
-  let reference;
-  if (previous) {
+  if (edit && !video && !command.confirmImageUpload) throw Error('上传参考图前请确认');
+  let prompt=state.question;
+  const references=[];
+  let referenceBytes=0;
+  if (video) {
+    const prepared=await prepareVideoReferences(run,work,files[0],{ff,frameArgs,probeVideo,withVisionRecovery});
+    references.push(...prepared.references);
+    referenceBytes=prepared.total;
+    prompt=prepared.prompt;
+  } else if (previous) {
     const parent=command.mediaParent;
     if (parent?.artwork?.mode!=='cloud') throw Error('找不到上轮云端成图，请重新选择');
-    reference={bytes:artworkBytes(dirname(run.directory),parent,'创意主图.png'),format:'png'};
-  } else if(file) {
-    const {format}=await inspectReference(file);
-    await ff(work,signal,'-protocol_whitelist','file','-f',format+'_pipe','-max_pixels','40000000',
-      '-i',resolve(file),'-frames:v','1','-map_metadata','-1','reference.png');
-    reference={bytes:await readFile(join(work,'reference.png')),format:'png'};
+    const bytes=artworkBytes(dirname(run.directory),parent,'创意主图.png');
+    referenceBytes=bytes.length;
+    if (referenceBytes>32*1024*1024) throw Error('上轮成图超过 32 MB，请缩小图片');
+    references.push({bytes,format:'png'});
+  } else {
+    // Prepare every file before sending anything. Do not silently drop a failed reference.
+    for (const [index,file] of files.entries()) {
+      checkAbort(signal);
+      const {format}=await inspectReference(file);
+      const name='reference-'+(index+1)+'.png';
+      await ff(work,signal,'-protocol_whitelist','file','-f',format+'_pipe','-max_pixels','40000000',
+        '-i',resolve(file),'-frames:v','1','-map_metadata','-1',name);
+      const path=join(work,name);
+      const {size}=await lstat(path);
+      if (size>32*1024*1024) throw Error('第 '+(index+1)+' 张参考图转换后超过 32 MB，请缩小图片');
+      referenceBytes+=size;
+      if (referenceBytes>maxReferenceBytes) throw Error('参考图转换后合计超过 64 MB，请缩小或减少图片');
+      references.push({bytes:await readFile(path),format:'png'});
+    }
   }
-  if (reference?.bytes.length>32*1024*1024)throw Error('转换后的参考图超过 32 MB，请缩小图片');
-  const decision={stage:'image',location:'cloud',model:config.model,reason:edit?'云端改图':'云端文生图'};
+  checkAbort(signal);
+  const decision={stage:'image',location:'cloud',model:config.model,reason:video?'视频生图':edit?'云端改图':'云端文生图'};
   router.onDecision(decision);
-  const input={purpose:decision.reason,reference:!!reference,referenceBytes:reference?.bytes.length,
+  const input={purpose:decision.reason,reference:edit,referenceCount:references.length,referenceBytes:referenceBytes||undefined,
     imageTimeoutSeconds:imageTimeoutSeconds(config)};
   await run.trace(null,'model',config.model,input,async delta=>{
     const progress=(phase,bytes=0,httpStatus)=>delta(0,'',{phase,image:{bytes,httpStatus}});
-    const {bytes,format}=await requestCloudImage(config,state.question,signal,{reference,size:state.media.size,progress});
+    const {bytes,format}=await requestCloudImage(config,prompt,signal,{references,size:state.media.size,progress});
     checkAbort(signal);
     progress('image_saving',bytes.length);
     if (format==='png') await writeFile(join(work,'art.png'),bytes);
@@ -663,6 +687,7 @@ async function createCloudImage(run,work,publish) {
   state.artwork={mode:'cloud',model:config.model,edited:edit};
   state.template=decision.reason;
   state.answer=decision.reason+'完成 · '+config.model;
+  if (video) state.answer+='\n\n已使用 '+references.length+' 张视频关键帧，原视频和音频未上传。';
   run.event('analysis.completed',{answer:state.answer});
   state.status='completed';
 }
@@ -676,7 +701,7 @@ export async function createMedia(run){
   const textOnly=state.media?.kind==='text';
   if(textOnly){
     if(state.sourceMode!=='text'||state.selectedFiles?.length)throw Error('文生图模式不接受附件');
-  }else if(!(cloud && state.media.previous) && (state.sourceMode!=='files'||!state.selectedFiles?.length||(!studio&&state.selectedFiles.length!==1)))throw Error('请一次选择一张图片或一个视频');
+  }else if(!(cloud && state.media.previous===true) && (state.sourceMode!=='files'||!state.selectedFiles?.length||(!cloud&&!studio&&state.selectedFiles.length!==1)))throw Error('请一次选择一张图片或一个视频');
   if(!cloud)state.privateData=true;
   const [file]=state.selectedFiles??[];
   const options={...state.media};

@@ -867,8 +867,13 @@ class AgentController extends ChangeNotifier {
   bool get mediaMode => !groupChat && persona?['id'] == 'hub_media_0';
   bool get textImageMode => mediaMode && selectedFiles.isEmpty;
 
+  bool get hasPhotoReferences =>
+      mediaMode && selectedFiles.isNotEmpty && selectedFiles.every(_photo);
+  bool get hasVideoReference =>
+      mediaMode && selectedFiles.length == 1 && _video(selectedFiles.single);
+  bool get hasMediaReferences => hasPhotoReferences || hasVideoReference;
   bool get cloudMediaMode =>
-      (textImageMode || photoMode) && mediaOptions['cloud'] == true;
+      (textImageMode || hasMediaReferences) && mediaOptions['cloud'] == true;
   bool get hasCloudArtwork =>
       run?['media']?['cloud'] == true &&
       pendingFiles.isEmpty &&
@@ -880,7 +885,7 @@ class AgentController extends ChangeNotifier {
   bool usePreviousImage(String question) =>
       hasCloudArtwork &&
       (mediaMode ? mediaOptions['fromOriginal'] != true : true) &&
-      (photoMode || requestsImageEdit(question));
+      (hasMediaReferences || requestsImageEdit(question));
 
   bool wantsCloudImage(String question) {
     if (mediaMode) return cloudMediaMode;
@@ -900,11 +905,14 @@ class AgentController extends ChangeNotifier {
   void _startCloudImage(String question, bool uploadConfirmed) {
     final image = cloudImage;
     final previous = usePreviousImage(question);
-    final edit = photoMode || previous;
+    final edit = hasPhotoReferences || previous;
+    final video = hasVideoReference && !previous;
     if (inferenceRoute == 'edge' || offline) {
       error = '当前仅允许本机处理，请先切换到智能混合或全云端';
     } else if (image == null || (image['apiKey'] ?? '').isEmpty) {
       error = '请在模型服务 → 云端 API 中选择生图模型并填写 API Key';
+    } else if (video && mediaModel == null) {
+      error = '视频生图请先配置支持图片的本机 Qwen4 连接（127.0.0.1 或 localhost）';
     } else if (edit && !uploadConfirmed) {
       error = '请在输入框重新提交并确认上传参考图';
     } else {
@@ -921,7 +929,11 @@ class AgentController extends ChangeNotifier {
         if (mediaMode) 'persona': persona,
         'media': {
           'cloud': true,
-          'kind': edit ? 'image' : 'text',
+          'kind': video
+              ? 'video'
+              : edit
+              ? 'image'
+              : 'text',
           if (previous) 'previous': true,
           if (mediaMode) 'size': mediaOptions['size'] ?? 'auto',
         },
@@ -929,8 +941,10 @@ class AgentController extends ChangeNotifier {
         if (pendingFiles.isNotEmpty) 'newMediaInput': true,
         'question': question.trim(),
         'workspace': '',
-        'sourceMode': photoMode ? 'files' : 'text',
-        'selectedFiles': photoMode ? List.of(selectedFiles) : <String>[],
+        'sourceMode': hasMediaReferences ? 'files' : 'text',
+        'selectedFiles': hasMediaReferences
+            ? List.of(selectedFiles)
+            : <String>[],
         if (runId.isNotEmpty) 'parentRunId': runId,
         if (revision != null) 'revision': revision,
         if (exhibition) 'exhibition': true,
@@ -941,6 +955,7 @@ class AgentController extends ChangeNotifier {
         'routing': {
           'mode': 'cloud',
           'deviceOnly': true,
+          if (video) 'edge': mediaModel,
           'cloud': profile,
           'privacyRoots': policies['folders'] ?? [],
           'sensitiveWords': policies['words'] ?? [],
@@ -1004,7 +1019,8 @@ class AgentController extends ChangeNotifier {
   Json mediaOptions = Json.from(defaultMedia);
   List<Json> posterModels = [];
   List<Json> studioModels = [];
-  bool get studioMode => !textImageMode && mediaEditMode == 'studio';
+  bool get studioMode =>
+      !textImageMode && !cloudMediaMode && mediaEditMode == 'studio';
   Json? get textImageModel {
     final id = mediaOptions['posterModel'] ?? 'auto';
     return id == 'auto'
@@ -2427,7 +2443,17 @@ class AgentController extends ChangeNotifier {
     final added = List<String>.from(paths);
     if (added.isEmpty) return;
     if (mediaMode || added.any(_video)) {
-      final multi = mediaMode && (studio || studioMode) && added.length > 1;
+      if (cloudMediaMode &&
+          !(added.length == 1 && _video(added.single)) &&
+          (added.length > 6 || !added.every(_photo))) {
+        error = '云端生图可选择 1–6 张 JPG、PNG 或 WebP 图片，或单独选择一个视频';
+        update();
+        return;
+      }
+      final multi =
+          mediaMode &&
+          (studio || studioMode || cloudMediaMode) &&
+          added.length > 1;
       if (multi &&
           (added.length > 6 ||
               added.where(_video).length > 1 ||
@@ -2458,14 +2484,14 @@ class AgentController extends ChangeNotifier {
         final template = agentTemplates.firstWhere((t) => t['id'] == 'media');
         persona = _maps(template['members']).single;
       }
-      final keepCloud = cloudMediaMode && !added.any(_video) && !multi;
+      final keepCloud = cloudMediaMode;
       if (!keepCloud) mediaOptions.remove('cloud');
       if (mediaOptions['kind'] == 'text' ||
           (added.any(_video) && mediaOptions['kind'] == 'image')) {
         mediaOptions = Json.from(defaultMedia);
         if (keepCloud) mediaOptions['cloud'] = true;
       }
-      if (multi) mediaOptions['editMode'] = 'studio';
+      if (multi && !keepCloud) mediaOptions['editMode'] = 'studio';
       mediaOptions.remove('fromOriginal');
       mediaOptions.remove('region');
       if (added.any(_video) && mediaOptions['editMode'] == 'region') {

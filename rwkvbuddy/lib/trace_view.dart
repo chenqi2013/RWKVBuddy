@@ -509,7 +509,7 @@ class _TraceViewState extends State<TraceView> {
 
   bool _isCloudImage(Json trace) =>
       trace['kind'] == 'model' &&
-      const ['云端改图', '云端文生图'].contains(trace['input']?['purpose']);
+      const ['云端改图', '云端文生图', '视频生图'].contains(trace['input']?['purpose']);
 
   Widget _imageOperation(Json trace, Json input) {
     final running = trace['status'] == 'running';
@@ -535,7 +535,7 @@ class _TraceViewState extends State<TraceView> {
         : '${(n / 1024).ceil()} KB';
     final details = [
       if (input['referenceBytes'] is num)
-        '参考图 ${size(input['referenceBytes'])}',
+        '${input['referenceCount'] ?? 1} 张参考图 · ${size(input['referenceBytes'])}',
       if (trace['httpStatus'] != null) 'HTTP ${trace['httpStatus']}',
       if (bytes > 0)
         '${phase == 'image_receiving' ? '已接收' : '图片'} ${size(bytes)}',

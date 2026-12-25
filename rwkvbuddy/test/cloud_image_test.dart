@@ -186,6 +186,172 @@ void main() {
       expect(agent.error, contains('敏感'));
     },
   );
+  testWidgets(
+    'cloud video is prepared locally, then the live preview confirms only frames',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 850));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      agent.useTemplate(agentTemplates.firstWhere((t) => t['id'] == 'media'));
+      agent.addFiles(['phone.mp4'], studio: true);
+      await tester.pumpWidget(MyApp(controller: agent));
+      await tester.tap(find.byKey(const Key('use-cloud-image')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('本机选帧'), findsOneWidget);
+      expect(agent.cloudMediaMode, true);
+      agent.start('用视频制作海报');
+      expect(agent.error, contains('本机 Qwen4'));
+      agent.connections.add({
+        'id': 'local',
+        'model': 'qwen4-35b-a3b',
+        'baseUrl': 'http://127.0.0.1:8041/v1',
+        'protocol': 'chat',
+        'executionLocation': 'edge',
+        'supportsVision': true,
+      });
+      await tester.enterText(find.byKey(const Key('message-input')), '用视频制作海报');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('send-message')));
+      await tester.pump();
+      final cmd = agent.commands.last;
+      expect(cmd['routing']['edge']['model'], 'qwen4-35b-a3b');
+      expect(cmd['routing']['cloud']['model'], image['model']);
+      expect(cmd['media']['kind'], 'video');
+      expect(cmd['selectedFiles'], ['phone.mp4']);
+      expect(cmd.containsKey('confirmImageUpload'), false);
+      final request = <String, dynamic>{
+        'name': 'image.videoFrames',
+        'target': 'example.test',
+        'model': image['model'],
+        'requestId': 'once',
+        'runId': '',
+        'frames': [
+          {
+            'seconds': 1.5,
+            'preview':
+                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6+0AAAAASUVORK5CYII=',
+          },
+        ],
+        'prompt': '用视频制作海报，保留手机的蓝色外观',
+      };
+      agent.pendingApproval = request;
+      agent.update();
+      await tester.pump();
+      expect(find.text('确认上传 1 张视频关键帧？'), findsOneWidget);
+      expect(find.text('图 1 · 1.5 秒'), findsOneWidget);
+      expect(find.textContaining('保留手机的蓝色外观'), findsOneWidget);
+      await tester.tap(find.text('确认上传并生图'));
+      await tester.pump();
+      expect(agent.commands.last['type'], 'tool.decision');
+      expect(agent.commands.last['approved'], true);
+      expect(agent.pendingApproval, isNull);
+    },
+  );
+  test(
+    'video follow-ups default to the last image and can reselect from the original video',
+    () {
+      agent.connections.add({
+        'id': 'local',
+        'model': 'qwen4',
+        'baseUrl': 'http://localhost:8041/v1',
+        'protocol': 'chat',
+        'executionLocation': 'edge',
+        'supportsVision': true,
+      });
+      agent.useTemplate(agentTemplates.firstWhere((t) => t['id'] == 'media'));
+      agent.mediaOptions['cloud'] = true;
+      agent.addFiles(['camera.mov']);
+      agent.start('提取产品制作海报');
+      expect(agent.commands.last['media']['kind'], 'video');
+      agent.busy = false;
+      agent.run = {
+        'id': 'prev',
+        'media': {'kind': 'video', 'cloud': true},
+        'deliverables': [
+          {'name': '创意主图.png'},
+        ],
+      };
+      agent.startManaged('背景改白', null, confirmImageUpload: true);
+      expect(agent.commands.last['media']['previous'], true);
+      expect(agent.commands.last['media']['kind'], 'image');
+      expect(agent.commands.last['routing'].containsKey('edge'), false);
+      agent.busy = false;
+      agent.mediaOptions['fromOriginal'] = true;
+      agent.start('重新从视频制作海报');
+      expect(agent.commands.last['media']['kind'], 'video');
+      expect(agent.commands.last.containsKey('confirmImageUpload'), false);
+    },
+  );
+  testWidgets(
+    'selecting cloud after multi-select confirms every reference in order',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 850));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      agent.useTemplate(agentTemplates.firstWhere((t) => t['id'] == 'media'));
+      agent.addFiles(['phone.png', 'style.jpg'], studio: true);
+      expect(agent.studioMode, true);
+      await tester.pumpWidget(MyApp(controller: agent));
+      await tester.tap(find.byKey(const Key('use-cloud-image')));
+      await tester.pumpAndSettle();
+      expect(agent.cloudMediaMode, true);
+      expect(agent.studioMode, false);
+      expect(find.text('图 2 · style.jpg'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const Key('message-input')),
+        '图 1 的产品，图 2 的背景',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('send-message')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('上传 2 张参考图'), findsOneWidget);
+      expect(
+        find.textContaining('图 1 · phone.png\n图 2 · style.jpg'),
+        findsOneWidget,
+      );
+      expect(agent.commands.where((c) => c['type'] == 'run'), isEmpty);
+      await tester.tap(find.text('确认上传并改图'));
+      await tester.pumpAndSettle();
+      final cmd = agent.commands.last;
+      expect(cmd['selectedFiles'], ['phone.png', 'style.jpg']);
+      expect(cmd['confirmImageUpload'], true);
+      expect(cmd['media']['kind'], 'image');
+      expect(cmd['media']['cloud'], true);
+      expect(cmd['routing']['mode'], 'cloud');
+    },
+  );
+  test(
+    'cloud keeps all selected photos and distinguishes previous artwork from originals',
+    () {
+      agent.useTemplate(agentTemplates.firstWhere((t) => t['id'] == 'media'));
+      agent.mediaOptions['cloud'] = true;
+      final files = List.generate(6, (i) => 'ref-$i.webp');
+      agent.addFiles([...files, 'other.png'], studio: true);
+      expect(agent.error, contains('1–6'));
+      expect(agent.selectedFiles, isEmpty);
+      agent.addFiles(['clip.mp4', 'other.png'], studio: true);
+      expect(agent.selectedFiles, isEmpty);
+      agent.addFiles(files, studio: true);
+      expect(agent.cloudMediaMode, true);
+      agent.start('按顺序拼接');
+      expect(agent.error, contains('确认上传'));
+      agent.startManaged('按顺序拼接', null, confirmImageUpload: true);
+      expect(agent.commands.last['selectedFiles'], files);
+      agent.busy = false;
+      agent.run = {
+        'id': 'prev',
+        'media': {'kind': 'image', 'cloud': true},
+        'deliverables': [
+          {'name': '创意主图.png'},
+        ],
+      };
+      agent.startManaged('修改', null, confirmImageUpload: true);
+      expect(agent.commands.last['media']['previous'], true);
+      agent.busy = false;
+      agent.mediaOptions['fromOriginal'] = true;
+      agent.startManaged('从头再来', null, confirmImageUpload: true);
+      expect(agent.commands.last['media']['previous'], isNull);
+      expect(agent.commands.last['selectedFiles'], files);
+    },
+  );
   test(
     'previous artwork edits need consent, financial requests are blocked',
     () {

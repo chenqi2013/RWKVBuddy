@@ -42,6 +42,7 @@ class ToolApproval extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (request['name'] == 'image.videoFrames') return _videoFrames();
     final external = (request['name'] as String).startsWith('mcp.');
     return AlertDialog(
       icon: const Icon(Icons.gpp_maybe_outlined, color: Color(0xffb35328)),
@@ -98,6 +99,70 @@ class ToolApproval extends StatelessWidget {
         FilledButton(
           onPressed: () => agent.decideTool(request, true),
           child: Text(ui(agent.uiLanguage, '仅允许本次')),
+        ),
+      ],
+    );
+  }
+
+  Widget _videoFrames() {
+    final frames = (request['frames'] as List).cast<Json>();
+    return AlertDialog(
+      title: Text('确认上传 ${frames.length} 张视频关键帧？'),
+      content: SizedBox(
+        width: 600,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '将向 ${request['target']} 的 ${request['model']} 发送以下画面和描述，生成 1 张图片，可能产生费用。原视频和音频保留在本机。',
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  for (final (index, frame) in frames.indexed)
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Image.memory(
+                          base64Decode(frame['preview']),
+                          width: 172,
+                          height: 112,
+                          fit: BoxFit.contain,
+                        ),
+                        Text(
+                          '图 ${index + 1} · ${frame['seconds']} 秒',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+              const Divider(height: 24),
+              SelectableText(
+                request['prompt'],
+                style: const TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                '请核对画面中的人脸和隐私信息。2 分钟未确认将自动取消。',
+                style: TextStyle(fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          autofocus: true,
+          onPressed: () => agent.decideTool(request, false),
+          child: const Text('取消上传'),
+        ),
+        FilledButton(
+          onPressed: () => agent.decideTool(request, true),
+          child: const Text('确认上传并生图'),
         ),
       ],
     );
